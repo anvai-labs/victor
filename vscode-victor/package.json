@@ -1231,9 +1231,9 @@
     "@types/node": "^24.19.2",
     "@types/vscode": "^1.85.0",
     "@types/ws": "^8.18.2",
-    "@typescript-eslint/eslint-plugin": "^8.72.2",
+    "@typescript-eslint/eslint-plugin": "^8.73.0",
     "@typescript-eslint/parser": "^8.0.0",
-    "@vitest/coverage-v8": "5.1.0",
+    "@vitest/coverage-v8": "5.1.1",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
@@ -1241,7 +1241,7 @@
     "glob": "^14.0.6",
     "mocha": "^12.0.3",
     "typescript": "^6.0.3",
-    "vitest": "5.1.0"
+    "vitest": "5.1.1"
   },
   "dependencies": {
     "axios": "^1.21.1",
