@@ -51,6 +51,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   ambiguous declarations and their members stay out); 9 files remain markers.
   Rebuild with `victor graph index --force`.
 
+## [0.35.1] - Source candidate, 2026-11-29
+
+### Fixed
+
+- Integration CI wedges (three incidents, all passing on rerun, all silent at the job
+  timeout): the per-test timeout cannot reach a between-tests teardown hang, so the
+  unbounded `proc.wait()` teardowns identified as the likely perpetrators are now bounded
+  with kill+abandon semantics, and the shard is armed with faulthandler dumps and an
+  ABRT-before-timeout wrapper — the next wedge produces a stack trace instead of a silent
+  cancel (#2052).
+- Codegraph 0.16.2: header language classification strips comments and strings in one
+  strings-first scan (a `/*` inside a string literal no longer eats the file's signals);
+  C++ template specializations of the same primary get distinct structural keys
+  (concrete arguments participate; parameter-name references still collapse — the primary
+  definition's key is unchanged); the case-insensitive volume probe requires same-inode
+  resolution instead of mere swapcase existence (#2053).
+
+### Changed
+
+- Routine dependency maintenance: 21 Python and 8 JavaScript updates (#2034, #2005);
+  ADR-0050 edge-timeout documentation (#2055).
+
+### Upgrade notes
+
+- **victor-codegraph 0.16.2 is the hard pin** — publishes to PyPI ahead of this release.
+- C++ stable keys change for template specializations — the `victor graph index --force`
+  advisory from 0.16.1 covers this window (Rust keys unchanged from 0.16.1).
+
 ## [0.35.0] - Source candidate, 2026-11-27
 
 ### Added
