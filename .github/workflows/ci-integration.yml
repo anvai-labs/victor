@@ -102,7 +102,7 @@ jobs:
           # left NO diagnostics because the job timeout cancels silently.
           # Worker PIDs (separate processes) can be dumped live via victor's
           # own SIGUSR1 handler (victor/ui/diagnostics.py) if it recurs.
-          timeout --signal=ABRT --kill-after=1m 28m \
+          timeout --signal=ABRT --kill-after=1m 26m \
             pytest ${{ matrix.test-suite.path }} \
             -v \
             --tb=short \
@@ -209,7 +209,7 @@ jobs:
           # (test_external_vertical_install_discovery.py and friends) AND the
           # non-slow suites. A former `-m slow` filter left ~70 tests here running
           # in no workflow, which is how stale circuit-breaker tests rotted (#1471).
-          timeout --signal=ABRT --kill-after=1m 28m \
+          timeout --signal=ABRT --kill-after=1m 26m \
             pytest tests/integration/verticals -q --tb=short --timeout=300 \
             -o faulthandler_timeout=600
 
