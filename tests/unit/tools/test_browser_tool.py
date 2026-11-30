@@ -553,12 +553,28 @@ class TestAgentbrowserContract:
 
 class TestRegistration:
     async def test_browser_tool_discoverable_via_shared_registry(self):
+        # FOU-A5 phase 2 contract: browser_tool lives in victor/tools, so a
+        # FRESH singleton's ambient discovery includes it — AND it is demand-
+        # hydratable by name (it backs an optional dependency and must not
+        # spend bootstrap schema space on bare installs). Both paths must work
+        # from a clean singleton; the fixture-polluted singletons other tests
+        # leave behind are reset first so this test is shard-order-independent.
         from victor.agent.shared_tool_registry import SharedToolRegistry
 
+        SharedToolRegistry.reset_instance()
         registry = SharedToolRegistry.get_instance()
         try:
             tools = registry.get_tool_classes()
-            assert "browser_tool" in tools
+            assert "browser_tool" in tools, (
+                "ambient discovery on a fresh singleton must include "
+                "browser_tool (it lives in victor/tools)"
+            )
+        finally:
+            SharedToolRegistry.reset_instance()
+        registry = SharedToolRegistry.get_instance()
+        try:
+            loaded = registry.get_tools_for_names(["browser_tool"])
+            assert any(getattr(t, "name", "") == "browser_tool" for t in loaded)
         finally:
             SharedToolRegistry.reset_instance()
 
