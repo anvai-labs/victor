@@ -19,6 +19,7 @@ on dispose and on garbage collection, self-expiry after the idle TTL even
 when the owner is SIGKILLed, and a reaper that never touches a live owner.
 """
 
+import warnings
 import gc
 import os
 import signal
@@ -89,10 +90,11 @@ def _bounded_wait(proc, timeout: float = 10.0) -> None:
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            print(
-                f"WARNING: sandbox owner pid {proc.pid} refused to exit after "
-                f"kill + {timeout}s; abandoning it (container cleanup rides the "
-                "reaper)"
+            warnings.warn(
+                f"sandbox owner pid {proc.pid} refused to exit after kill "
+                f"+ {timeout}s; abandoning it (the container self-expires via "
+                "its idle-TTL watchdog + auto_remove; the reaper never claims "
+                "a container whose owner is alive)"
             )
 
 
