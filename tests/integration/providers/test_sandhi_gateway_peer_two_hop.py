@@ -211,7 +211,7 @@ def gateway(tmp_path):
                 try:
                     process.wait(10)
                 except subprocess.TimeoutExpired:
-                    print(
+                    warnings.warn(
                         f"WARNING: gateway fixture pid {process.pid} refused to "
                         "exit after kill + 10s; abandoning it"
                     )
