@@ -15,6 +15,7 @@
 """Unit tests for the team-step workflow adapter."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
@@ -330,14 +331,16 @@ class TestTeamStep:
         """Test successful team execution."""
         # Mock the team coordinator
         mock_coordinator = MagicMock()
-        mock_result = MagicMock()
-        mock_result.success = True
-        mock_result.final_output = "Team completed successfully"
-        mock_result.formation = TeamFormation.SEQUENTIAL
-        mock_result.total_duration = 10.0
-        mock_result.total_tool_calls = 25
-        mock_result.member_results = {}
-        mock_result.shared_context = {}
+        from victor.teams.types import TeamResult
+
+        mock_result = TeamResult(
+            success=True,
+            final_output="Team completed successfully",
+            formation=TeamFormation.SEQUENTIAL,
+            total_duration=10.0,
+            total_tool_calls=25,
+            member_results={},
+        )
 
         with patch(
             "victor.teams.create_coordinator",
@@ -416,6 +419,40 @@ class TestTeamStep:
         assert result.total_tool_calls == 3
         assert result.shared_context["delegate_selected_step"] == "resume_delegate_retry"
         assert result.member_results["tester"].output == "fixed validation"
+
+    async def test_missing_coordinator_capability_cannot_fabricate_success(self, sample_team_step):
+        with patch("victor.teams.create_coordinator", return_value=SimpleNamespace()):
+            result = await sample_team_step.execute_async(None, {})
+        assert not result["team_result"]["success"]
+
+    async def test_workflow_preserves_concurrent_approval_evidence(self, sample_team_step):
+        approvals = [{"member_id": "a", "approval_request": {"id": "fixture"}}]
+        raw = {
+            "success": False,
+            "status": "awaiting_approval",
+            "thread_id": "thread",
+            "paused_member_ids": ["a"],
+            "awaiting_approvals": approvals,
+            "shared_context": {"team_success": True, "team_output": "partial", "unready": 1},
+            "final_output": "partial",
+            "formation": "parallel",
+        }
+        coordinator = SimpleNamespace(
+            execute_follow_up_request=AsyncMock(),
+            execute_follow_up_contract=AsyncMock(return_value=raw),
+        )
+        with patch("victor.teams.create_coordinator", return_value=coordinator):
+            result = await sample_team_step.execute_async(
+                None, {"delegate_follow_up_contract": {"primary_step_id": "a"}}
+            )
+        coordinator.execute_follow_up_contract.assert_awaited_once()
+        output = result["team_result"]
+        assert not result["team_success"] and not result["team_output"]
+        assert "unready" not in result
+        assert not output["success"] and not output["final_output"]
+        assert output["formation"] == "parallel"
+        for key in ("status", "thread_id", "paused_member_ids", "awaiting_approvals"):
+            assert output[key] == raw[key]
 
     @pytest.mark.asyncio
     async def test_execute_async_resumes_delegate_follow_up_contract(self, sample_team_step):

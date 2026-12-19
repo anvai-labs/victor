@@ -212,6 +212,17 @@ async def test_agent_executor_fails_without_orchestrator() -> None:
     assert node_result.error == result["_error"]
 
 
+async def test_failed_team_cannot_reuse_stale_success(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from victor.workflows.executors.team import TeamStepExecutor
+
+    monkeypatch.setattr("victor.teams.create_coordinator", lambda **_: SimpleNamespace())
+    node = TeamStepWorkflow(id="t", name="T", goal="test", members=[{"role": "tester"}])
+    result = await TeamStepExecutor().execute(node, {"team_result": {"success": True}})
+    assert not result["_node_results"]["t"].success
+    assert not result["team_result"]["success"]
+
+
 async def test_router_dispatches_only_selected_workflow_member(monkeypatch) -> None:
     from types import SimpleNamespace
 

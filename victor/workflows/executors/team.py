@@ -81,7 +81,8 @@ class TeamStepExecutor:
                 merged_state["_node_results"] = {}
             merged_state["_node_results"][node.id] = GraphNodeResult(
                 node_id=node.id,
-                success=output.get("success", True),
+                success=output.get("success") is True,
+                error=output.get("error"),
                 output=output,
                 duration_seconds=time.time() - start_time,
             )

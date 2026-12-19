@@ -89,7 +89,22 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
-- **FORM-01 — ACTIVE** (Astra, `fix/team-contract-parity`, `ed515c747`):
+- **FORM-03 — READY**: `PlanningTeamExecutionAdapter._execute_approval_node`
+  currently auto-approves without a callback. Characterize explicit checkpoint
+  policy and wire a trusted decision source before changing the headless contract.
+  Do not conflate checkpoint authorization with whole-plan consent or member pause.
+- **FORM-02 — ACTIVE** (Astra, `fix/plan-team-completion`, `4a41d0f5d`):
+  RED: both typed and mapping results let a paused manager complete two steps;
+  typed concurrent results lost approval lists. GREEN: 711 tests (team adapter,
+  planning runtime and teams); blocked the dependent, preserved pause evidence,
+  kept legacy synthesis recovery. Follow-up RED: missing workflow capability
+  fabricated success, stale output survived errors and delegated pauses lost
+  approval lists. GREEN: 753 team, workflow, YAML and planning adapter tests;
+  shared outcome decoding, no new dispatch API or whole-plan resume.
+  Next: `gh pr list --base develop --head fix/plan-team-completion`; verify
+  reviewed diff, all applicable checks and open threads before merging.
+- **FORM-01 — MERGED** ([#2080](https://github.com/anvai-labs/victor/pull/2080),
+  `4a41d0f5d`, reviewed `5ce949f77`, 2026-12-19; not released):
   RED 11 failures including seven sequential substitutions and tester→executor.
   Local GREEN: framework snapshots, workflow runtime alignment and YAML tests;
   real coordinator router selected only the tester with `allowed_tools=[]` at
@@ -97,8 +112,8 @@ edit. A mock test is not live provider or C5 evidence.
   Review follow-up RED: a misspelled allowlist reached dispatch; blank names
   loaded from YAML. GREEN: both rejected, legacy supervisor restored, 738 tests
   passed across teams, planning adapter, framework step, runtime alignment and
-  YAML loader. Next: `gh pr list --base develop --head fix/team-contract-parity`;
-  verify exact reviewed head and CI before merge. Coding dispatch is unchanged.
+  YAML loader. Independent review PASS; hosted CI `50511611511` (corrected PR
+  title and reran failed checks) and vertical `50511611312` passed. Merge tree verified.
 - **RUNTIME-01 — ACTIVE** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
   one PR with BOARD-04. Baseline startup KPI, characterize selected profile vs
   default validation, embedding outages and optional capability behavior. Design

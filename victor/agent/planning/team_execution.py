@@ -19,6 +19,7 @@ from victor.agent.planning.base import (
 from victor.agent.planning.readable_schema import ReadableTaskPlan, TaskComplexity
 from victor.agent.runtime.naming import build_display_name
 from victor.agent.subagents import SubAgentOrchestrator, SubAgentRole
+from victor.teams.formation_outcome import team_control_metadata, team_stopped
 from victor.teams.types import (
     TeamAgentCategory,
     TeamFormation,
@@ -142,16 +143,10 @@ class PlanningTeamExecutionAdapter:
         if execution in ("approval", "checkpoint"):
             return await self._execute_approval_node(step, context)
 
-        # 6. Team node — explicit multi-agent formation
-        if execution == "team":
-            return await self._execute_team_node(
-                step, execution_plan, team_id, context, resolved_plan_state
-            )
-
-        # 7. Default: single worker (agent)
+        # Only explicit team steps override the single-owner shortcut.
         task = self._task_description_for_step(step, resolved_plan_state)
-        if self._should_execute_step_directly(execution_plan, step):
-            members = self._build_members(execution_plan, team_id, current_step=step)
+        members = self._build_members(execution_plan, team_id, current_step=step)
+        if execution != "team" and self._should_execute_step_directly(execution_plan, step):
             worker = next(
                 member for member_id, member in members.items() if member_id != "plan_manager"
             )
@@ -159,9 +154,7 @@ class PlanningTeamExecutionAdapter:
             return self._member_payload_to_step_result(payload, worker.id)
 
         coordinator = self._create_coordinator()
-        members = self._build_members(execution_plan, team_id, current_step=step)
         supervisor = members["plan_manager"]
-
         coordinator.set_formation(TeamFormation.HIERARCHICAL)
         coordinator.set_supervisor(supervisor)
         for member_id, member in members.items():
@@ -169,7 +162,10 @@ class PlanningTeamExecutionAdapter:
                 coordinator.add_member(member)
 
         result = await coordinator.execute_task(task, context)
-        return self._team_result_to_step_result(result)
+        step_result = self._team_result_to_step_result(result)
+        if execution == "team":
+            step_result.metadata["execution_mode"] = "team_node"
+        return step_result
 
     async def _execute_tool_node(
         self,
@@ -187,29 +183,6 @@ class PlanningTeamExecutionAdapter:
         result = self._member_payload_to_step_result(payload, worker.id)
         result.metadata["execution_mode"] = "tool_node"
         return result
-
-    async def _execute_team_node(
-        self,
-        step: PlanStep,
-        execution_plan: "ExecutionPlan",
-        team_id: str,
-        context: Dict[str, Any],
-        plan_state: Optional[Dict[str, Any]] = None,
-    ) -> StepResult:
-        """Run a step as an explicit team formation."""
-        coordinator = self._create_coordinator()
-        members = self._build_members(execution_plan, team_id, current_step=step)
-        supervisor = members["plan_manager"]
-        coordinator.set_formation(TeamFormation.HIERARCHICAL)
-        coordinator.set_supervisor(supervisor)
-        for member_id, member in members.items():
-            if member_id != supervisor.id:
-                coordinator.add_member(member)
-        task = self._task_description_for_step(step, plan_state)
-        result = await coordinator.execute_task(task, context)
-        step_result = self._team_result_to_step_result(result)
-        step_result.metadata["execution_mode"] = "team_node"
-        return step_result
 
     async def _execute_loop_node(
         self,
@@ -1359,44 +1332,42 @@ class PlanningTeamExecutionAdapter:
 
     @staticmethod
     def _team_result_to_step_result(result: Any) -> StepResult:
+        """Project both coordinator contracts without converting a pause into completion."""
+        data = vars(result) if isinstance(result, TeamResult) else result
+        members = data.get("member_results", {})
+        formation = data.get("formation", TeamFormation.HIERARCHICAL)
+        metadata: Dict[str, Any] = {
+            "execution_mode": "hierarchical_team",
+            "formation": getattr(formation, "value", formation),
+            "member_results": members,
+        }
         if isinstance(result, TeamResult):
-            success = result.success
-            output = result.final_output
-            error = result.error
-            tool_calls = result.total_tool_calls
-            metadata = {
-                "execution_mode": "hierarchical_team",
-                "formation": getattr(result.formation, "value", str(result.formation)),
-                "member_results": {
-                    member_id: {
-                        "success": member.success,
-                        "error": member.error,
-                        "tool_calls_used": member.tool_calls_used,
-                    }
-                    for member_id, member in result.member_results.items()
-                },
+            metadata["member_results"] = {
+                member_id: {
+                    "success": member.success,
+                    "error": member.error,
+                    "tool_calls_used": member.tool_calls_used,
+                }
+                for member_id, member in result.member_results.items()
             }
-            fallback = PlanningTeamExecutionAdapter._successful_worker_fallback(
-                result.member_results
-            )
-            if not success and fallback is not None:
-                success = True
-                output = fallback
-                error = None
-                metadata["used_successful_worker_fallback"] = True
-        else:
-            success = bool(result.get("success"))
-            output = str(result.get("final_output", ""))
-            error = result.get("error")
-            tool_calls = int(result.get("total_tool_calls", 0) or 0)
-            metadata = {
-                "execution_mode": "hierarchical_team",
-                "member_results": result.get("member_results", {}),
-            }
-            fallback = PlanningTeamExecutionAdapter._successful_worker_fallback(
-                result.get("member_results", {})
-            )
-            if not success and fallback is not None:
+        metadata.update(team_control_metadata(data))
+
+        success = data.get("success") is True
+        output = str(data.get("final_output") or "")
+        error = data.get("error")
+        tool_calls = int(data.get("total_tool_calls") or 0)
+        if team_stopped(metadata):
+            # Partial output must not feed produced artifacts or trigger a clarification rescue.
+            success = False
+            output = ""
+            error = error or "Team execution stopped before completion"
+        elif (
+            data.get("success") is False
+            and "status" not in metadata
+            and formation == TeamFormation.HIERARCHICAL
+        ):
+            fallback = PlanningTeamExecutionAdapter._successful_worker_fallback(members)
+            if fallback:
                 success = True
                 output = fallback
                 error = None
@@ -1445,7 +1416,11 @@ class PlanningTeamExecutionAdapter:
     @staticmethod
     def _successful_worker_fallback(member_results: Any) -> Optional[str]:
         """Return worker output when manager failed but every worker succeeded."""
-        if not member_results:
+        if not member_results or "plan_manager" not in member_results:
+            return None
+        manager = member_results["plan_manager"]
+        manager_success = manager.get("success") if isinstance(manager, dict) else manager.success
+        if manager_success is not False:
             return None
         items = dict(member_results).items()
         worker_results = [
@@ -1468,8 +1443,8 @@ class PlanningTeamExecutionAdapter:
     @staticmethod
     def _member_success(member_result: Any) -> bool:
         if isinstance(member_result, dict):
-            return bool(member_result.get("success"))
-        return bool(getattr(member_result, "success", False))
+            return member_result.get("success") is True
+        return getattr(member_result, "success", False) is True
 
     @staticmethod
     def _member_output(member_result: Any) -> str:
