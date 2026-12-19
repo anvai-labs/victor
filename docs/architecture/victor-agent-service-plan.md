@@ -47,6 +47,21 @@ before continuation; stop controls distinguish requested from completed cancella
   Squash feature PRs only after independent review and every applicable CI gate,
   including Vertical Py3.12. Main promotion/release is a separate gated milestone.
 
+### Operational mode qualification
+
+- **MODE-02 — LOCAL_PASS** (2026-12-19, Astra, `fix/plan-execution`, `b9e2afef4`,
+  PR #2074). RED: Review observed Build in concurrent client and detached agent
+  tests, API accepted invalid mode, VS Code lost review/delegate, and production
+  shell rejected Git inspection. GREEN: 2,661 passed / 3 skips, 234 guards,
+  42,819 collected; VS Code 114 unit tests + compile; separate delegate contract/
+  coordinator suites 123 passed. Real shell smoke: staged names, staged diff and
+  log in Review. Independent re-review passed after runner switches, session,
+  resume and workflow scopes and runtime granular Git checks. No claim of full
+  process/global-DI isolation or remote transport support. Next: `gh pr checks 2074`;
+  qualify overlapping real providers, approval recovery and browser/IDE sessions.
+  #2075 owns independent board policy. Local catalogue and JSON timings in PR
+  are diagnostics, not release thresholds or a performance improvement claim.
+
 ## Status semantics
 
 | State | Meaning / required evidence |

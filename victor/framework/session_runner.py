@@ -70,6 +70,8 @@ class FrameworkSessionRunner:
         self._settings = copy.deepcopy(settings)
         self._config = config
         self._client_factory = client_factory
+        self._client: Optional[VictorClient] = None
+        self._pending_mode: Optional[str] = None
 
     @property
     def settings(self) -> Any:
@@ -111,7 +113,12 @@ class FrameworkSessionRunner:
     ) -> "VictorClient":
         """Create a framework client for the prepared session config."""
         factory = self._client_factory or create_victor_client
-        return factory(config or self._config)
+        selected = config or self._config
+        if self._pending_mode:
+            selected = replace(selected, mode=self._pending_mode)
+            self._pending_mode = None
+        self._client = factory(selected)
+        return self._client
 
     async def initialize_client(
         self,
@@ -120,6 +127,10 @@ class FrameworkSessionRunner:
         planning_model: Optional[str] = None,
     ) -> "Agent":
         """Initialize a client and apply agent-level planning overrides."""
+        self._client = client
+        if self._pending_mode:
+            client.switch_mode(self._pending_mode)
+            self._pending_mode = None
         agent = await client.initialize()
         if planning_model:
             agent._planning_model_override = planning_model
@@ -130,14 +141,16 @@ class FrameworkSessionRunner:
         await client.start_embedding_preload()
 
     def apply_agent_mode(self, mode: Optional[str]) -> None:
-        """Switch the global agent mode when explicitly requested."""
+        """Switch this runner's client, or retain the request until admission."""
         if not mode:
             return
+        from victor.core.mode_controller import AgentMode
 
-        from victor.agent.mode_controller import AgentMode, get_mode_controller
-
-        controller = get_mode_controller()
-        controller.switch_mode(AgentMode(mode))
+        selected = AgentMode(mode).value
+        if self._client is None:
+            self._pending_mode = selected
+        else:
+            self._client.switch_mode(selected)
 
     def _normalize_config(self, *, one_shot_mode: bool) -> "SessionConfig":
         if self._config.one_shot_mode is one_shot_mode:

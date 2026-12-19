@@ -376,6 +376,14 @@ class SessionConfig:
         Because the dataclass is frozen, we use ``object.__setattr__``
         to populate the composed configs from flat shorthand fields.
         """
+        if self.mode is not None:
+            from victor.core.mode_controller import AgentMode
+
+            try:
+                AgentMode(self.mode)
+            except ValueError as exc:
+                raise ValueError(f"Unknown agent mode: {self.mode!r}") from exc
+
         if self.agentic_loop is not None and not isinstance(self.agentic_loop, AgenticLoopSettings):
             raise TypeError("agentic_loop must be AgenticLoopSettings or None")
 

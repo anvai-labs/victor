@@ -91,6 +91,23 @@ victor chat --no-planning           # Disable automatic structured planning
 | `delegate` | Prepare worker scopes and merge plans | Sandbox write and edit | Denied |
 | `explore` | Navigate code and research, including web tools | Sandbox write for notes; no edit | Denied |
 
+For inspection, `git_inspect(operation="status")` lists **staged** paths only,
+`diff` shows the staged patch, and `log` shows the last ten commits. There are no
+free-form flags or path arguments. This does not enable the mixed `git` tool or
+shell. An empty staged diff says nothing about unstaged or untracked files.
+
+Use `SessionConfig(mode="review")` to bind a client and `client.switch_mode("plan")`
+to change that client without resetting other sessions. The CLI, embedded browser,
+`POST /agents/start` and VS Code agent picker recognize all five modes. The remote
+browser transport does not yet carry restrictions and rejects non-Build requests.
+Delegate prepares work; selecting it does not launch workers, approve edits or merge.
+For teams, distinguish the returned `delegate_follow_up_contract` (data) from
+`UnifiedTeamCoordinator.execute_follow_up_contract(contract, step_id=...)` (an
+execution request). Inspect the selected task, worker boundaries, validation and
+approval requirements before dispatch. Use an explicit step ID; omission can
+select the primary step. `execute_follow_up_request` takes a task and context,
+not proof of approval. Never feed untrusted model output directly to either API.
+
 The sandbox is `.victor/sandbox/` under the project directory. These are upper
 limits: session enablement, task write policies and tool approvals can further
 restrict access. Selecting `delegate` does not itself spawn workers, and

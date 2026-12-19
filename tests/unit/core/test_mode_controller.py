@@ -70,6 +70,12 @@ class TestSwitching:
 
 
 class TestToolPolicy:
+    def test_git_inspection_requires_every_granular_grant(self, controller, monkeypatch):
+        config = MODE_CONFIGS[AgentMode.REVIEW]
+        monkeypatch.setattr(config, "disallowed_tools", {"git_diff"})
+        controller.switch_mode(AgentMode.REVIEW)
+        assert not controller.is_tool_allowed("git_inspect")
+
     def test_disallowed_beats_allow_all(self, controller):
         config = mock.Mock(disallowed_tools={"write"}, allow_all_tools=True, allowed_tools=set())
         with mock.patch.object(AgentModeController, "config", config):

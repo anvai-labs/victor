@@ -269,6 +269,37 @@ def _fallback_command(args: argparse.Namespace) -> Tuple[str, List[str], bool]:
 
 
 @tool(
+    name="git_inspect",
+    category="git",
+    access_mode=AccessMode.READONLY,
+    danger_level=DangerLevel.SAFE,
+    execution_category=ExecutionCategory.READ_ONLY,
+    priority=Priority.HIGH,
+    keywords=["git", "status", "log", "diff"],
+    task_types=["analysis"],
+)
+async def git_inspect(operation: str) -> str:
+    """Inspect Git: status (staged paths only), diff (staged patch), or log (last ten commits). No arguments."""
+    from victor.core.mode_controller import get_mode_controller
+
+    # Deliberately avoid worktree reads (clean filters), arbitrary pathspecs,
+    # external diff helpers, submodule traversal and the mixed vertical tool.
+    options = ["--cached", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all"]
+    commands = {
+        "status": ["diff", *options, "--name-status", "--"],
+        "diff": ["diff", *options, "--"],
+        "log": ["log", "--no-show-signature", "--no-patch", "--oneline", "-10", "--"],
+    }
+    if operation not in commands or not get_mode_controller().is_tool_allowed(f"git_{operation}"):
+        return "### ❌ ERROR\nUnsupported Git inspection operation"
+    return await _shell_git(
+        "--no-optional-locks",
+        ["--no-pager", "-c", "core.fsmonitor=false", *commands[operation]],
+        readonly=True,
+    )
+
+
+@tool(
     name="git",
     category="git",
     access_mode=AccessMode.MIXED,
@@ -469,4 +500,4 @@ def _attributed_commit_message(message: Optional[str]) -> Optional[str]:
     return append_victor_commit_attribution(message)
 
 
-__all__ = ["git_tool", "create_git_parser"]
+__all__ = ["git_tool", "git_inspect", "create_git_parser"]

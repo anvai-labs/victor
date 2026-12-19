@@ -249,6 +249,32 @@ class TestAgentRun:
     """Tests for Agent.run method."""
 
     @pytest.mark.asyncio
+    async def test_agent_entry_points_observe_live_session_mode(
+        self, mock_orchestrator, monkeypatch
+    ):
+        from victor.core.mode_controller import AgentMode, AgentModeController, get_mode_controller
+
+        from victor.framework.agent import Agent
+
+        outside = get_mode_controller()
+        agent = Agent(mock_orchestrator)
+        agent.mode_controller = AgentModeController(AgentMode.REVIEW)
+
+        async def execute(**kwargs):
+            return get_mode_controller().current_mode
+
+        async def events(**kwargs):
+            yield get_mode_controller().current_mode
+
+        monkeypatch.setattr("victor.framework.agent.execute_message", execute)
+        monkeypatch.setattr("victor.framework.agent.stream_message_events", events)
+        assert await agent.run("hello") == AgentMode.REVIEW
+        agent.mode_controller.switch_mode(AgentMode.PLAN)
+        async for mode in agent.stream("hello"):
+            assert mode == AgentMode.PLAN
+            assert get_mode_controller() is outside
+
+    @pytest.mark.asyncio
     async def test_run_basic(self, mock_orchestrator):
         """run should call the service-backed chat runtime and return TaskResult."""
         from victor.framework.agent import Agent

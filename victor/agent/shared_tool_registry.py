@@ -93,6 +93,7 @@ SCHEMA_HIDDEN_TOOL_NAMES: Set[str] = {
 
 BOOTSTRAP_TOOL_SPECS: Dict[str, tuple[str, str]] = {
     "git": ("victor.tools.unified.git_tool", "git_tool"),
+    "git_inspect": ("victor.tools.unified.git_tool", "git_inspect"),
     "search": ("victor.tools.unified.search_tool", "search_tool"),
     "code": ("victor.tools.unified.code_tool", "code_tool"),
     "web": ("victor.tools.unified.web_tool", "web_tool"),

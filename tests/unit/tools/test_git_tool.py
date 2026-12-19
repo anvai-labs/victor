@@ -34,6 +34,40 @@ from victor.tools.unified.git_tool import (
 from victor.tools.unified.parser import split_command
 
 
+async def test_restricted_git_capability_only_dispatches_fixed_inspections(monkeypatch):
+    from victor.core.mode_controller import AgentMode, AgentModeController
+    from victor.tools.unified import git_tool as module
+    from victor.agent.shared_tool_registry import SharedToolRegistry
+
+    for mode in AgentMode:
+        controller = AgentModeController(mode)
+        assert controller.is_tool_allowed("git_inspect")
+        assert controller.is_tool_allowed("git") == (mode == AgentMode.BUILD)
+    assert SharedToolRegistry.get_instance().get_tools_for_names(["git_inspect"])
+    calls = []
+
+    async def capture(subcommand, args, *, readonly):
+        assert readonly
+        calls.append([subcommand, *args])
+        return "ok"
+
+    monkeypatch.setattr(module, "_shell_git", capture)
+    for operation in ("status", "diff", "log"):
+        assert await module.git_inspect(operation) == "ok"
+    for operation in (
+        "push",
+        "stage",
+        "commit",
+        "diff --output=x",
+        "log; id",
+        "status --ignored",
+        "",
+    ):
+        assert "ERROR" in await module.git_inspect(operation)
+    assert len(calls) == 3
+    assert all("--no-optional-locks" in args for args in calls)
+
+
 def _parse(cmd: str) -> argparse.Namespace:
     """Parse using the real shlex-aware splitter (handles quoted messages)."""
     parser = create_git_parser()

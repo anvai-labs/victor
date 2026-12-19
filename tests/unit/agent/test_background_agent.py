@@ -201,6 +201,27 @@ class TestBackgroundAgentManager:
             max_concurrent=2,
         )
 
+    async def test_detached_modes_never_reconfigure_shared_orchestrator(
+        self, manager, mock_orchestrator
+    ):
+        from victor.core.mode_controller import get_mode_controller
+
+        barrier = asyncio.Barrier(2)
+        seen = {}
+
+        async def stream(task):
+            await barrier.wait()
+            seen[task] = get_mode_controller().current_mode.value
+            yield {"type": "content", "content": "ok"}
+
+        manager._chat_service.stream_chat = stream
+        ids = [await manager.start_agent(task=name, mode=name) for name in ("review", "build")]
+        await asyncio.wait_for(asyncio.gather(*(manager.get_agent(i)._task for i in ids)), 3)
+        assert seen == {"review": "review", "build": "build"}
+        mock_orchestrator.set_mode.assert_not_called()
+        with pytest.raises(ValueError):
+            await manager.start_agent(task="invalid", mode="typo")
+
     def test_init(self, manager):
         """Manager should initialize with correct defaults."""
         assert manager._max_concurrent == 2

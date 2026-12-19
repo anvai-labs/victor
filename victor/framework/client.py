@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextlib import AbstractContextManager, aclosing
 from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator, Dict, List, Optional, TYPE_CHECKING
 
@@ -306,7 +307,11 @@ class VictorClient:
             container: Optional pre-built DI container. If None, one is
                        bootstrapped lazily on first use.
         """
+        from victor.core.mode_controller import AgentMode, AgentModeController
+
         self._config = config
+        mode = getattr(config, "mode", None)
+        self._session_mode = AgentModeController(AgentMode(mode)) if isinstance(mode, str) else None
         self._container = container
         self._agent: Optional["Agent"] = None
         self._context: Optional["RuntimeExecutionContext"] = None
@@ -329,6 +334,23 @@ class VictorClient:
     # ─────────────────────────────────────────────────────────────────────────
     # Lifecycle
     # ─────────────────────────────────────────────────────────────────────────
+
+    def _mode_scope(self) -> AbstractContextManager[None]:
+        from victor.core.mode_controller import execution_mode_scope
+
+        return execution_mode_scope(self._session_mode)
+
+    def switch_mode(self, mode: str) -> None:
+        """Update only this client's controller, including existing agent sessions."""
+        from victor.core.mode_controller import AgentMode, AgentModeController
+
+        selected = AgentMode(mode)
+        if self._session_mode is None:
+            self._session_mode = AgentModeController(selected)
+            if self._agent is not None:
+                self._agent.mode_controller = self._session_mode
+        else:
+            self._session_mode.switch_mode(selected)
 
     async def _ensure_initialized(self) -> "Agent":
         """Lazily initialize agent via Agent.create() with SessionConfig."""
@@ -383,6 +405,8 @@ class VictorClient:
             model=model_name,
             session_config=self._config,  # Pass SessionConfig
         )
+        if self._session_mode is not None:
+            self._agent.mode_controller = self._session_mode
         execution_context = getattr(self._agent, "execution_context", None)
         if execution_context is not None:
             self._context = execution_context
@@ -403,7 +427,8 @@ class VictorClient:
 
     async def initialize(self) -> "Agent":
         """Public initialization hook for UI surfaces."""
-        return await self._ensure_initialized()
+        with self._mode_scope():
+            return await self._ensure_initialized()
 
     def set_approval_handler(self, handler: Any) -> None:
         """Register a policy ASK approval handler for this session.
@@ -574,6 +599,10 @@ class VictorClient:
         Returns:
             TaskResult with response content, tool calls, and metadata
         """
+        with self._mode_scope():
+            return await self._chat_in_mode(message, stream)
+
+    async def _chat_in_mode(self, message: str, stream: bool) -> TaskResult:
         agent = await self._ensure_initialized()
 
         if hasattr(agent, "get_orchestrator"):
@@ -607,6 +636,15 @@ class VictorClient:
         Yields:
             StreamEvent instances (content, thinking, tool_call, etc.)
         """
+        from victor.core.mode_controller import mode_scoped_events
+
+        async with aclosing(
+            mode_scoped_events(self._stream_in_mode(message), self._session_mode)
+        ) as events:
+            async for event in events:
+                yield event
+
+    async def _stream_in_mode(self, message: str) -> AsyncIterator[_StreamEvent]:
         if self._closing:
             raise RuntimeError("VictorClient is closing; cannot start a new stream")
 
@@ -731,8 +769,9 @@ class VictorClient:
         Returns:
             Workflow execution result
         """
-        agent = await self._ensure_initialized()
-        return await agent.run_workflow(workflow_name, inputs=inputs or {})
+        with self._mode_scope():
+            agent = await self._ensure_initialized()
+            return await agent.run_workflow(workflow_name, inputs=inputs or {})
 
     def get_available_workflows(self) -> List[str]:
         """List available workflow names."""
@@ -981,12 +1020,13 @@ class VictorClient:
         if orchestrator is None:
             raise RuntimeError("No orchestrator available to resume the paused run")
 
-        outcome = await resume_paused_run(
-            orchestrator,
-            paused,
-            decision,
-            **({"action_store": store} if durable_actions else {}),
-        )
+        with self._mode_scope():
+            outcome = await resume_paused_run(
+                orchestrator,
+                paused,
+                decision,
+                **({"action_store": store} if durable_actions else {}),
+            )
         metadata = {
             "resumed_run_id": run_id,
             "approved": outcome.approved,
@@ -1025,12 +1065,13 @@ class VictorClient:
         from victor.agent.action_observation import reconcile_action_receipt
         from victor.agent.paused_run_store import get_paused_run_store
 
-        return await reconcile_action_receipt(
-            get_paused_run_store(),
-            run_id,
-            getattr(self._agent, "_orchestrator", None),
-            timeout_seconds=timeout_seconds,
-        )
+        with self._mode_scope():
+            return await reconcile_action_receipt(
+                get_paused_run_store(),
+                run_id,
+                getattr(self._agent, "_orchestrator", None),
+                timeout_seconds=timeout_seconds,
+            )
 
     def get_action_status(self, run_id: str) -> Dict[str, Any]:
         """Read action observations for a paused run in the restored original session.

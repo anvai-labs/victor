@@ -9,6 +9,15 @@ import pytest
 from victor.security.shell_commands import inspection_command
 
 
+def test_git_inspection_can_only_disable_fsmonitor_not_install_a_helper():
+    prefix = ["git", "--no-optional-locks", "--no-pager", "-c"]
+    assert inspection_command([*prefix, "core.fsmonitor=false", "diff", "--cached"])
+    for setting in ("core.fsmonitor=helper", "diff.external=helper", "alias.x=!exec"):
+        assert not inspection_command([*prefix, setting, "diff", "--cached"])
+    for args in (["push"], ["diff", "--output=x"], ["log", "--ext-diff"]):
+        assert not inspection_command([*prefix, "core.fsmonitor=false", *args])
+
+
 @pytest.mark.parametrize(
     "command",
     [

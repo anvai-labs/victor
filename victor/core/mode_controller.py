@@ -20,12 +20,12 @@ and deeper exploration tasks.
 """
 
 import logging
-from collections.abc import Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, TypeVar
 
 from victor.tools.core_tool_aliases import canonicalize_core_tool_name
 
@@ -147,6 +147,10 @@ class OperationalModeConfig:
         self.allowed_tools = {
             canonicalize_core_tool_name(tool) for tool in self.allowed_tools if tool
         }
+        # Only advertise the fixed inspection surface when all its operations
+        # are granted. Never convert these names into the mixed `git` tool.
+        if {"git_status", "git_diff", "git_log"} <= (self.allowed_tools - self.disallowed_tools):
+            self.allowed_tools.add("git_inspect")
         self.disallowed_tools = {
             canonicalize_core_tool_name(tool) for tool in self.disallowed_tools if tool
         }
@@ -591,6 +595,10 @@ class AgentModeController:
         # Check disallowed list first (takes precedence)
         if canonical_tool_name in config.disallowed_tools:
             return False
+        if canonical_tool_name == "git_inspect" and not all(
+            self.is_tool_allowed(name) for name in ("git_status", "git_diff", "git_log")
+        ):
+            return False
 
         # If allow_all_tools, it's allowed unless disallowed
         if config.allow_all_tools:
@@ -656,14 +664,44 @@ _execution_mode: ContextVar[Optional[AgentModeController]] = ContextVar(
 )
 
 
+def scoped_mode_controller() -> Optional[AgentModeController]:
+    """Return only the active execution binding, never a global fallback."""
+    return _execution_mode.get()
+
+
 @contextmanager
-def execution_mode_scope(controller: AgentModeController) -> Iterator[None]:
+def execution_mode_scope(controller: AgentModeController | None) -> Iterator[None]:
     """Expose a bound service controller to nested tools without changing global DI."""
+    if controller is None:
+        yield
+        return
     token = _execution_mode.set(controller)
     try:
         yield
     finally:
         _execution_mode.reset(token)
+
+
+_Event = TypeVar("_Event")
+
+
+async def mode_scoped_events(
+    events: AsyncIterator[_Event], controller: AgentModeController | None
+) -> AsyncGenerator[_Event, None]:
+    """Bind each pull, never the consumer's code between yields."""
+    try:
+        while True:
+            try:
+                with execution_mode_scope(controller):
+                    event = await anext(events)
+            except StopAsyncIteration:
+                return
+            yield event
+    finally:
+        close = getattr(events, "aclose", None)
+        if close is not None:
+            with execution_mode_scope(controller):
+                await close()
 
 
 # Global instance (legacy - prefer DI container)

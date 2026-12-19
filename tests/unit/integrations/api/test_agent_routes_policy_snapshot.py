@@ -52,12 +52,15 @@ async def test_agents_start_binds_server_policy_to_detached_background_run(monke
     server = _create_server(monkeypatch, tmp_path)
     client = TestClient(server.app)
 
-    response = client.post("/agents/start", json={"task": "background task"})
+    invalid = client.post("/agents/start", json={"task": "invalid", "mode": "typo"})
+    assert invalid.status_code == 422
+    response = client.post("/agents/start", json={"task": "background task", "mode": "review"})
 
     assert response.status_code == 200, response.text
     agent_id = response.json()["agent_id"]
     agent = manager.get_agent(agent_id)
     assert agent is not None
+    assert agent.mode == "review"
     await agent._task
     assert captured["policy"] is not None
     assert captured["policy"].effective_policy == "required"

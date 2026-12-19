@@ -55,27 +55,32 @@ class ToolAccessPolicy:
 
     def execution_scope(self) -> AbstractContextManager[None]:
         """Make nested path checks observe the same controller as dispatch."""
+        from victor.core.mode_controller import execution_mode_scope, scoped_mode_controller
+
         controller = self._get_mode_controller()
-        if controller is None:
+        if controller is None or (
+            scoped_mode_controller() is not None and controller.config.allow_all_tools is True
+        ):
             return nullcontext()
-        from victor.core.mode_controller import execution_mode_scope
 
         return execution_mode_scope(controller)
 
     def mode_denial(self, tool_name: str) -> str | None:
         """Evaluate the live controller, not a potentially stale advertised tool set."""
-        controller = self._get_mode_controller()
-        if controller is None:
-            return None
+        from victor.core.mode_controller import scoped_mode_controller
         from victor.tools.core_tool_aliases import canonicalize_core_tool_name
 
-        canonical = canonicalize_core_tool_name(self.resolve_tool_alias(tool_name))
-        if controller.is_tool_allowed(canonical) is True:
+        controllers = (scoped_mode_controller(), self._get_mode_controller())
+        if controllers == (None, None):
             return None
-        return (
-            f"Tool '{tool_name}' is not available because it resolves to '{canonical}', "
-            f"which is not allowed in {controller.current_mode.value.upper()} mode."
-        )
+        canonical = canonicalize_core_tool_name(self.resolve_tool_alias(tool_name))
+        for controller in controllers:
+            if controller is not None and controller.is_tool_allowed(canonical) is not True:
+                return (
+                    f"Tool '{tool_name}' is not available because it resolves to '{canonical}', "
+                    f"which is not allowed in {controller.current_mode.value.upper()} mode."
+                )
+        return None
 
     def is_tool_enabled(self, tool_name: str) -> bool:
         """Require both the session grant and the active operational mode."""
