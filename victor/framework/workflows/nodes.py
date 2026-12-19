@@ -93,7 +93,7 @@ from victor.framework.state_merging import (
     create_merge_strategy,
 )
 from victor.core.async_utils import run_sync
-from victor.teams.types import TeamAgentCategory, TeamConfig, TeamFormation, TeamMember
+from victor.teams.types import TeamConfig, TeamFormation, TeamMember
 
 from victor.workflows.deprecated_aliases import make_deprecated_alias_getattr
 
@@ -564,51 +564,13 @@ class TeamStep:
         }
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "TeamStep":
-        """Deserialize node from dictionary.
-
-        Args:
-            data: Dictionary representation of the node
-
-        Returns:
-            TeamStep instance
-        """
-        from victor.core.shared_types import SubAgentRole
-
-        # Deserialize members
-        members = []
-        for member_data in data.get("members", []):
-            # Map role string to enum
-            role_map = {
-                "researcher": SubAgentRole.RESEARCHER,
-                "planner": SubAgentRole.PLANNER,
-                "executor": SubAgentRole.EXECUTOR,
-                "reviewer": SubAgentRole.REVIEWER,
-                "tester": SubAgentRole.TESTER,
-            }
-            role = role_map.get(member_data["role"].lower(), SubAgentRole.EXECUTOR)
-
-            member = TeamMember(
-                id=member_data["id"],
-                role=role,
-                name=member_data["name"],
-                goal=member_data["goal"],
-                tool_budget=member_data.get("tool_budget", 15),
-                allowed_tools=member_data.get("allowed_tools"),
-                agent_category=TeamAgentCategory(
-                    member_data.get(
-                        "agent_category",
-                        ("supervisor" if member_data.get("is_manager", False) else "specialist"),
-                    )
-                ),
-                can_delegate=member_data.get("can_delegate", False),
-                delegation_targets=member_data.get("delegation_targets"),
-                is_manager=member_data.get("is_manager", False),
-                backstory=member_data.get("backstory", ""),
-                expertise=member_data.get("expertise", []),
-                personality=member_data.get("personality", ""),
-            )
-            members.append(member)
+    def from_dict(cls, data: Dict[str, Any], *, trusted_snapshot: bool = False) -> "TeamStep":
+        """Restore a step. Opt in to routing and memory overrides only for trusted snapshots."""
+        formation = TeamFormation.parse(data["team_formation"])
+        members = [
+            TeamMember.from_dict(member, trusted_snapshot=trusted_snapshot)
+            for member in data.get("members", [])
+        ]
 
         # Deserialize config
         config_data = data.get("config", {})
@@ -621,16 +583,6 @@ class TeamStep:
             validate_before_merge=config_data.get("validate_before_merge", False),
             required_keys=config_data.get("required_keys"),
         )
-
-        # Deserialize formation
-        formation_map = {
-            "sequential": TeamFormation.SEQUENTIAL,
-            "parallel": TeamFormation.PARALLEL,
-            "hierarchical": TeamFormation.HIERARCHICAL,
-            "pipeline": TeamFormation.PIPELINE,
-            "consensus": TeamFormation.CONSENSUS,
-        }
-        formation = formation_map.get(data["team_formation"].lower(), TeamFormation.SEQUENTIAL)
 
         return cls(
             id=data["id"],

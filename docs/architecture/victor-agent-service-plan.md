@@ -89,6 +89,16 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
+- **FORM-01 — ACTIVE** (Astra, `fix/team-contract-parity`, `ed515c747`):
+  RED 11 failures including seven sequential substitutions and tester→executor.
+  Local GREEN: framework snapshots, workflow runtime alignment and YAML tests;
+  real coordinator router selected only the tester with `allowed_tools=[]` at
+  the spawn boundary. No live inference. Retain the five-formation YAML subset.
+  Review follow-up RED: a misspelled allowlist reached dispatch; blank names
+  loaded from YAML. GREEN: both rejected, legacy supervisor restored, 738 tests
+  passed across teams, planning adapter, framework step, runtime alignment and
+  YAML loader. Next: `gh pr list --base develop --head fix/team-contract-parity`;
+  verify exact reviewed head and CI before merge. Coding dispatch is unchanged.
 - **RUNTIME-01 — ACTIVE** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
   one PR with BOARD-04. Baseline startup KPI, characterize selected profile vs
   default validation, embedding outages and optional capability behavior. Design
