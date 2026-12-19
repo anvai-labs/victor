@@ -22,9 +22,11 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from victor.framework.teams import AgentTeam
-from victor.teams.types import TeamFormation, TeamResult
+from victor.teams.types import TeamConfig, TeamFormation, TeamResult
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_TEAM_TOOL_BUDGET: int = TeamConfig.__dataclass_fields__["total_tool_budget"].default
 
 
 @dataclass
@@ -291,7 +293,12 @@ def resolve_configured_team(
     )
     total_tool_budget = _coerce_positive_int(tool_budget)
     if total_tool_budget is None:
-        total_tool_budget = _coerce_positive_int(getattr(team_spec, "total_tool_budget", None)) or 0
+        # Unspecified: the canonical TeamConfig default, never 0 (an enforced zero
+        # budget would refuse every member, including later rounds and synthesis).
+        total_tool_budget = (
+            _coerce_positive_int(getattr(team_spec, "total_tool_budget", None))
+            or _DEFAULT_TEAM_TOOL_BUDGET
+        )
     max_iterations = _coerce_positive_int(getattr(team_spec, "max_iterations", None)) or 50
 
     return ResolvedTeamExecutionPlan(

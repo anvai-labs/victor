@@ -7,7 +7,7 @@ instead of creating a separate multi-agent execution path.
 from __future__ import annotations
 
 import re
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from victor.agent.planning.base import (
     ExecutionPlan,
@@ -20,6 +20,7 @@ from victor.agent.planning.readable_schema import ReadableTaskPlan, TaskComplexi
 from victor.agent.planning.team_formations import plan_members, qualify_delivery
 from victor.agent.runtime.naming import build_display_name
 from victor.agent.subagents import SubAgentOrchestrator, SubAgentRole
+from victor.teams.run_limits import capped_budget
 from victor.teams.formation_outcome import team_control_metadata, team_stopped
 from victor.teams.types import (
     TeamAgentCategory,
@@ -175,6 +176,11 @@ class PlanningTeamExecutionAdapter:
             formation=TeamFormation.HIERARCHICAL,
             members=[participant.member for participant in members.values()],
             shared_context=context,
+            # The supervisor plans and synthesizes, so it may run twice.
+            **self._team_limits(
+                [participant.member for participant in members.values()],
+                supervisor_id="plan_manager",
+            ),
         )
         result = await self._create_coordinator().execute_team_config(
             config, members=list(members.values())
@@ -203,7 +209,7 @@ class PlanningTeamExecutionAdapter:
             goal=task,
             formation=formation,
             members=members,
-            total_tool_budget=step.estimated_tool_calls,
+            **self._team_limits(members),
             shared_context={
                 **context,
                 "formation": formation.value,
@@ -816,6 +822,23 @@ class PlanningTeamExecutionAdapter:
             "step_description": step.description,
         }
 
+    @staticmethod
+    def _member_timeout(tool_budget: int) -> int:
+        return max(300, min(1800, tool_budget * 30))
+
+    @classmethod
+    def _team_limits(
+        cls, members: List[TeamMember], *, supervisor_id: Optional[str] = None
+    ) -> Dict[str, int]:
+        """Explicit TeamConfig limits that admit every run this plan team can make."""
+        runs = [*members, *(m for m in members if m.id == supervisor_id)]
+        return {
+            "total_tool_budget": sum(m.tool_budget for m in runs),
+            "max_iterations": len(runs),
+            # Members are individually bounded; the margin covers coordinator overhead.
+            "timeout_seconds": sum(cls._member_timeout(m.tool_budget) for m in runs) + 60,
+        }
+
     def _create_coordinator(self) -> Any:
         if self._coordinator_factory is not None:
             return self._coordinator_factory(self.orchestrator)
@@ -975,7 +998,7 @@ class PlanningTeamExecutionAdapter:
             result = await subagents.spawn(
                 role=member.role,
                 task=task,
-                tool_budget=member.tool_budget,
+                tool_budget=capped_budget(member.tool_budget, context),
                 allowed_tools=member.allowed_tools,
                 member_id=member.id,
                 agent_id=agent_id,
@@ -985,7 +1008,7 @@ class PlanningTeamExecutionAdapter:
                 plan_step_id=plan_step_id or context.get("plan_step_id"),
                 parent_session_id=parent_session_id,
                 child_session_id=child_session_id,
-                timeout_seconds=max(300, min(1800, member.tool_budget * 30)),
+                timeout_seconds=self._member_timeout(member.tool_budget),
                 **({"retry_chat": False} if formation == TeamFormation.PIPELINE else {}),
             )
             metadata = dict(result.details)

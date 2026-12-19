@@ -89,7 +89,33 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
-- **FORM-05 — ACTIVE** (Astra, `fix/hierarchical-team-config`, `eeb38e512`):
+- **FORM-06 — ACTIVE** (Astra, `fix/team-config-limits`, `0748506cc`):
+  TeamConfig limits are enforced. RED: 14 tests (budget, refund, overrun, run limit,
+  deadline, invalid limits, adapter cap, unspecified runtime budget). `total_tool_budget`,
+  `max_iterations` and `timeout_seconds` were advertised by SDK, workflow and YAML teams
+  but ignored by `execute_team_config`; a 1s deadline ran 30s. GREEN: `TeamRunLimits`
+  guards every member executor at the coordinator's participant seam (reserve
+  min(member, remaining), refund on settle, refuse at zero, fail on overrun, charge the
+  full grant when usage is unreported, raised or cancelled); the deadline cancels members,
+  also fails a late return after swallowed cancellation, and keeps no partial output.
+  Coordinator and planner sub-agent spawns honor the grant. Planner teams set explicit
+  limits covering every possible run (+60s margin); `team_runtime` resolves an
+  unspecified budget to the TeamConfig default instead of 0. Behavior changes: SDK teams
+  stop at their 600s default deadline and their default 100-call budget. Fixed two stale
+  #2079 tests (GENERAL_QUERY has no strategy by design). Pre-existing:
+  `test_planning_pipeline_execution.py` pollutes `test_framework_step_handler.py` on
+  unchanged develop (order-dependent). Review 1 conditional PASS; findings applied.
+  Review 2 bypass check found reflection's context agents (generator/critic) calling raw
+  members outside the guard; RED (6 uncapped runs) then GREEN: context agents now use
+  the same run guard.
+  Vertical spec audit (`build/spec_audit.py`): all 29 specs set total = member budgets;
+  three hierarchical specs omitted the supervisor's synthesis run and were raised by that
+  supervisor's budget (coding refactoring 375->475, dataanalysis reporting 250->375,
+  research synthesis 400->525). Their vertical suites pass. No spec uses reflection,
+  consensus or debate. Final reviews PASS (Python >=3.12; worktree cleanup is synchronous
+  in `finally`, so the deadline cannot interrupt it).
+- **FORM-05 — MERGED** ([#2084](https://github.com/anvai-labs/victor/pull/2084),
+  `0748506cc`, reviewed `551837f88`, 2026-12-19; not released):
   Coordinator entry-point parity. RED: 8 of 9 new coordinator tests and 2 formation
   tests fail on develop (the non-hierarchical guard and planner characterization pass
   on both). `execute_team_config` ignored the
@@ -105,7 +131,7 @@ edit. A mock test is not live provider or C5 evidence.
   characterization unchanged (both entry points already copy caller context). GREEN:
   3,508 broader (7 vertical-workflow failures reproduce on unchanged develop), 377
   selected, 234 guards, 43,020 collected, mypy, docs; exact-diff reviews PASS.
-  Next: hosted checks on the PR, then squash-merge only if every applicable gate passes.
+  Hosted checks including Python 3.12 verticals passed; squash tree identical to reviewed head.
 - **FORM-04 — MERGED** ([#2083](https://github.com/anvai-labs/victor/pull/2083),
   `eeb38e512`, reviewed `af2080ed7`, 2026-12-19; not released):
   Explicit parallel exploration and implementation→review pipeline. RED included ignored

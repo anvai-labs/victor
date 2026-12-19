@@ -509,3 +509,17 @@ def test_vertical_workflow_catalog_helper_methods():
     assert catalog.get("feature") is workflow_specs["feature"]
     assert catalog.get("nonexistent") is None
     assert set(catalog.list_names()) == {"feature", "bugfix", "review"}
+
+
+def test_unspecified_team_budget_resolves_to_the_canonical_default_not_zero():
+    """Zero would make the enforced TeamConfig budget refuse every member."""
+    from victor.teams.types import TeamConfig
+
+    spec = _make_team_spec()
+    spec.total_tool_budget = None
+    orchestrator = SimpleNamespace(get_team_specs=lambda: {"team": spec})
+
+    resolved = resolve_named_team(orchestrator, team_name="team")
+
+    default = TeamConfig.__dataclass_fields__["total_tool_budget"].default
+    assert resolved.total_tool_budget == default > 0
