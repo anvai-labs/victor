@@ -552,11 +552,21 @@ def _supports_keyword_argument(callable_obj: Any, argument: str) -> bool:
     return argument in signature.parameters
 
 
+def _planning_kwargs(handler: Any, use_planning: Optional[bool]) -> Dict[str, Any]:
+    """Explicit planning controls are requirements, not optional runtime hints."""
+    if use_planning is None:
+        return {}
+    if not _supports_keyword_argument(handler, "use_planning"):
+        raise RuntimeError("Chat runtime does not support explicit planning controls")
+    return {"use_planning": use_planning}
+
+
 async def stream_with_events(
     orchestrator: Any,
     prompt: str,
     *,
     response_prompt: Optional[str] = None,
+    use_planning: Optional[bool] = None,
     runtime_context_overrides: Optional[Dict[str, Any]] = None,
     run_context: Optional[Dict[str, Any]] = None,
     caller_run_context: Optional[Any] = None,
@@ -602,7 +612,7 @@ async def stream_with_events(
     try:
         # FEP-0043 streaming parity: sniff before forwarding so legacy
         # stream_chat(message-only) runtimes drop the new kwargs silently.
-        stream_kwargs: Dict[str, Any] = {}
+        stream_kwargs = _planning_kwargs(orchestrator.stream_chat, use_planning)
         if runtime_context_overrides and _supports_keyword_argument(
             orchestrator.stream_chat, "runtime_context_overrides"
         ):

@@ -135,7 +135,7 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
         self._streaming = streaming_coordinator
         self._logger = logging.getLogger(f"{__name__}.{id(self)}")
         self._turn_executor: Optional[Any] = None
-        self._planning_handler: Optional[Callable[[str], Any]] = None
+        self._planning_handler: Optional[Callable[..., Any]] = None
         self._stream_chat_handler: Optional[Callable[..., AsyncIterator[Any]]] = None
         self._turn_runtime: Optional[ChatTurnRuntime] = None
         self._context_accepts_keyword_messages: Optional[bool] = None
@@ -164,7 +164,7 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
         self,
         *,
         turn_executor: Optional[Any] = None,
-        planning_handler: Optional[Callable[[str], Any]] = None,
+        planning_handler: Optional[Callable[..., Any]] = None,
         stream_chat_handler: Optional[Callable[..., AsyncIterator[Any]]] = None,
         turn_runtime: Optional[ChatTurnRuntime] = None,
         stream_turn_lock: Optional[asyncio.Lock] = None,
@@ -279,11 +279,13 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
 
             response: Optional["CompletionResponse"] = None
             try:
-                if self._planning_handler is not None and (
-                    use_planning is True or use_planning is None
+                if use_planning is True or (
+                    use_planning is None and self._planning_handler is not None
                 ):
                     response = await self._run_planning(
-                        user_message, runtime_context_overrides=runtime_context_overrides
+                        user_message,
+                        force=use_planning is True,
+                        runtime_context_overrides=runtime_context_overrides,
                     )
                 else:
                     executor = self._turn_executor
@@ -460,7 +462,7 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
             failure: Optional[BaseException] = None
             terminal_outcome: Optional[bool] = None
             try:
-                if self._planning_handler is not None:
+                if use_planning is True or self._planning_handler is not None:
                     explicit_planning_request = self._is_explicit_planning_request(user_message)
                     should_plan = use_planning is True or (
                         use_planning is None and explicit_planning_request
@@ -468,6 +470,7 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
                     if should_plan:
                         response = await self._run_planning(
                             user_message,
+                            force=use_planning is True,
                             runtime_context_overrides=kwargs.get("runtime_context_overrides"),
                         )
                         if isinstance(response, dict):
@@ -542,7 +545,11 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
         return await self.chat(user_message, use_planning=use_planning)
 
     async def _run_planning(
-        self, user_message: str, *, runtime_context_overrides: Optional[Dict[str, Any]] = None
+        self,
+        user_message: str,
+        *,
+        force: bool,
+        runtime_context_overrides: Optional[Dict[str, Any]] = None,
     ) -> "CompletionResponse":
         """Permit direct fallback only while this task executes the planner."""
         if self._planning_handler is None:
@@ -550,12 +557,18 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
         self._planning_task = asyncio.current_task()
         self._planning_overrides = runtime_context_overrides
         try:
+            # Legacy handlers remain valid for AUTO only. Never retry a forced
+            # call without its flag: the handler may have already performed work.
+            if force:
+                return await self._planning_handler(user_message, force=True)
             return await self._planning_handler(user_message)
         finally:
             self._planning_task = None
             self._planning_overrides = None
 
-    async def execute_direct_in_turn(self, user_message: str) -> "CompletionResponse":
+    async def execute_direct_in_turn(
+        self, user_message: str, *, runtime_context_overrides: Optional[Dict[str, Any]] = None
+    ) -> "CompletionResponse":
         """Continue an owned planning turn without resetting or reframing it.
 
         This is an internal planning collaborator, not a second public chat entry.
@@ -568,10 +581,20 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
             raise RuntimeError("Direct planning fallback requires an active turn")
         if self._turn_executor is None:
             raise RuntimeError("ChatService turn executor is not initialized")
+        # Step prompts are additive. Do not mutate the caller's budget or let
+        # a research overlay leak into the next step on this turn.
+        overrides = self._planning_overrides
+        step_prompts = (runtime_context_overrides or {}).get("prompt_overlays")
+        if step_prompts:
+            overrides = dict(overrides or {})
+            overrides["prompt_overlays"] = [
+                *(overrides.get("prompt_overlays") or []),
+                *step_prompts,
+            ]
         return await self._execute_agentic_loop(
             self._turn_executor,
             user_message,
-            runtime_context_overrides=self._planning_overrides,
+            runtime_context_overrides=overrides,
         )
 
     def reset_conversation(self) -> None:

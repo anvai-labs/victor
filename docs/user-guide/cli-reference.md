@@ -62,7 +62,9 @@ Start an interactive chat session in CLI mode.
 victor chat                         # Default provider/model
 victor chat --provider anthropic --model claude-sonnet-4-5
 victor chat --stream                # Enable streaming (default)
-victor chat --mode plan             # Start in planning mode
+victor chat --mode plan             # Analysis with sandbox-only editing
+victor chat --planning "Review src" # Generate and execute a structured plan
+victor chat --no-planning           # Disable automatic structured planning
 ```
 
 **Options:**
@@ -72,6 +74,7 @@ victor chat --mode plan             # Start in planning mode
 | `--profile, -p` | Use a saved profile |
 | `--provider` | LLM provider (anthropic, openai, ollama, etc.) |
 | `--model, -m` | Model name |
+| `--planning` / `--no-planning` | Force or disable structured plan execution. Independent of `--mode`: planning does not grant additional tool permissions. If forced plan generation fails, the turn fails instead of switching to direct chat. |
 | `--stream/--no-stream` | Enable/disable streaming |
 | `--mode` | Agent mode: build, plan, review, delegate, explore |
 | `--tool-budget` | Override tool call budget |

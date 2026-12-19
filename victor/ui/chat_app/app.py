@@ -134,10 +134,8 @@ def _session_config(
     the runtime by :func:`_apply_agent_mode` when the client is built; UX-02
     explicit mode controls. ``show_reasoning`` defaults ON to preserve the
     always-render reasoning behavior and gates the THINKING render in
-    :func:`_run_turn`. (A "structured planning" switch is deliberately absent:
-    ``SessionConfig.planning_enabled`` has no consumer on the streaming chat
-    path — the CLI session runner owns it — and a config knob nobody reads is
-    control theater.)
+    :func:`_run_turn`. Agent mode controls tool permissions independently of
+    the structured planner; this UI leaves planner selection at its default.
     """
     if not isinstance(approval, bool):
         raise ValueError("Tool approval must be a boolean")
