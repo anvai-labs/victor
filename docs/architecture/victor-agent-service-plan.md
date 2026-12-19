@@ -67,6 +67,15 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
+- **BOARD-03 — RED → GREEN** (Astra, `feat/board-qualification`, `b3eaeaa35`):
+  missing protected-record collector and fixed mode probes reproduced; 55 targeted
+  tests passed. Synthetic live review returned INCOMPLETE (fenced JSON; ZAI 401;
+  second panel InferFlux unavailable). Anthropic Haiku answered 5/5 synthetic mode
+  choices; OpenAI unavailable on first request, four not run. These are provider
+  decisions, not actual tool execution, hosted acceptance or measured bias reduction.
+  Next: `python -m pytest -q tests/unit/scripts/test_{collect_board_evidence,qualify_board_modes}.py`.
+- **BOARD-01/02 — MERGED**: PR #2075, reviewed head `11a8327e1`, all applicable CI
+  including vertical Py3.12 passed. Squash `b3eaeaa35` on `develop`, no release claim.
 - **BOARD-02 — LOCAL_PASS** (P0, Astra, `feat/evidence-board`, `da84a408c`, PR #2075):
   13 RED tests for operator pins and failed-check veto; GREEN 213 selected tests,
   234 guards, 42,790 collected, independent review PASS. Host audits reproduced

@@ -56,6 +56,7 @@ def vote(status="support", quote="42 passed"):
         (vote().replace("C1", "C2"), "INCOMPLETE"),
         (vote().replace('"status":', '"status":"oppose","status":'), "INCOMPLETE"),
         ("not json", "INCOMPLETE"),
+        (f"```json\n{vote()}\n```", "INCOMPLETE"),
         (RuntimeError("secret"), "INCOMPLETE"),
     ],
 )
@@ -71,6 +72,7 @@ async def test_no_majority_override(reply, expected):
     result = await run_board(PACKET, PANEL, ask=ask)
     assert result["verdict"] == expected
     assert len(set(prompts)) == 2
+    assert all("no Markdown" in prompt for prompt in prompts)
     assert len(result["members"]) == 2
     assert "secret" not in json.dumps(result)
 
