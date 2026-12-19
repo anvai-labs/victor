@@ -603,6 +603,22 @@ class TestSubAgentOrchestrator:
         orchestrator = SubAgentOrchestrator(mock_parent)
         assert orchestrator.get_active_count() == 0
 
+    async def test_refused_spawn_does_not_install_child_constraints(self, mock_parent):
+        from victor.tools.write_path_policy import get_active_write_policy
+        from victor.workflows.definition import ComputeOnlyConstraints
+
+        orchestrator = SubAgentOrchestrator(mock_parent)
+        before = get_active_write_policy()
+        result = await orchestrator.spawn(
+            role=SubAgentRole.RESEARCHER,
+            task="refused",
+            allowed_tools=["spawn_subagent"],
+            constraints=ComputeOnlyConstraints(),
+            can_spawn_subagents=False,
+        )
+        assert not result.success
+        assert get_active_write_policy() is before
+
     @pytest.mark.asyncio
     async def test_spawn_propagates_identity_metadata_to_result(self, mock_parent):
         """Test spawn carries team/session identity into SubAgentConfig and result details."""

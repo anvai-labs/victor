@@ -11,6 +11,7 @@ Research basis:
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -47,14 +48,15 @@ class ConstraintActivationService:
 
     Singleton pattern — use get_constraint_activator() to access.
 
-    Thread-safe: Uses instance-level state isolation.
+    The singleton holds no shared active grant. Nested scopes restore their parent.
     """
 
     _instance: Optional[ConstraintActivationService] = None
 
     def __init__(self) -> None:
-        self._active_policy: Optional[WritePathPolicy] = None
-        self._active_constraints: Optional[ConstraintsProtocol] = None
+        self._frames: ContextVar[
+            tuple[tuple[ConstraintsProtocol | None, WritePathPolicy | None], ...]
+        ] = ContextVar("victor_constraint_frames", default=())
 
     @classmethod
     def get_instance(cls) -> ConstraintActivationService:
@@ -87,45 +89,24 @@ class ConstraintActivationService:
         Returns:
             ActivationResult with policy and isolation config
         """
-        from victor.tools.write_path_policy import (
-            get_active_write_policy,
-            set_active_write_policy,
-        )
+        from victor.tools.write_path_policy import WritePathPolicy, set_active_write_policy
 
-        # Store constraints
-        self._active_constraints = constraints
-
-        # If no constraints, use vertical default
-        if constraints is None:
-            logger.debug(f"No constraints provided, using vertical default: {vertical}")
-            from victor.workflows.isolation import IsolationMapper
-
-            isolation = IsolationMapper.get_vertical_default(vertical)
-
-            # Set default policy
-            default_policy = self._infer_policy_from_isolation(isolation)
-            if default_policy:
-                set_active_write_policy(default_policy)
-                self._active_policy = default_policy
-
-            return ActivationResult(
-                success=True,
-                write_path_policy=default_policy,
-                isolation_config=isolation.to_dict() if isolation else None,
-            )
-
-        # Use IsolationMapper to map constraints to isolation
+        parent = self.get_active_policy()
+        self._frames.set((*self._frames.get(), (constraints, parent)))
         try:
             from victor.workflows.isolation import IsolationMapper
 
-            isolation = IsolationMapper.from_constraints(
-                constraints=constraints,
-                vertical=vertical,
-            )
-
-            # Get the activated policy (set by IsolationMapper)
-            current_policy = get_active_write_policy()
-            self._active_policy = current_policy
+            if constraints is None:
+                isolation = IsolationMapper.get_vertical_default(vertical)
+                policy = self._infer_policy_from_isolation(isolation)
+            else:
+                isolation = IsolationMapper.from_constraints(
+                    constraints=constraints, vertical=vertical
+                )
+                # The mapper installs the requested policy in this context.
+                policy = self.get_active_policy()
+            current_policy = parent.intersect(policy) if parent and policy else parent or policy
+            set_active_write_policy(current_policy)
 
             logger.info(
                 f"Constraints activated: policy={current_policy}, "
@@ -139,6 +120,9 @@ class ConstraintActivationService:
             )
 
         except Exception as e:
+            # Some turn owners report activation failure and continue. Do not
+            # leave them with a partially installed, potentially broader grant.
+            set_active_write_policy(WritePathPolicy.read_only())
             error_msg = f"Constraint activation failed: {e}"
             logger.error(error_msg)
             return ActivationResult(
@@ -155,9 +139,11 @@ class ConstraintActivationService:
         """
         from victor.tools.write_path_policy import set_active_write_policy
 
-        self._active_constraints = None
-        self._active_policy = None
-        set_active_write_policy(None)
+        frames = self._frames.get()
+        if not frames:
+            return
+        self._frames.set(frames[:-1])
+        set_active_write_policy(frames[-1][1])
         logger.debug("Constraints deactivated")
 
     def get_active_policy(self) -> Optional[WritePathPolicy]:
@@ -166,7 +152,9 @@ class ConstraintActivationService:
         Returns:
             Active WritePathPolicy or None
         """
-        return self._active_policy
+        from victor.tools.write_path_policy import get_active_write_policy
+
+        return get_active_write_policy()
 
     def get_active_constraints(self) -> Optional[ConstraintsProtocol]:
         """Get the currently active constraints.
@@ -174,7 +162,8 @@ class ConstraintActivationService:
         Returns:
             Active ConstraintsProtocol or None
         """
-        return self._active_constraints
+        frames = self._frames.get()
+        return frames[-1][0] if frames else None
 
     def _infer_policy_from_isolation(
         self,

@@ -166,6 +166,32 @@ async def test_agent_executor_uses_output_key_and_runtime_graph_node_result() ->
             assert node_result.tool_calls_used == 2
 
 
+async def test_agent_constructor_failure_restores_parent_write_policy():
+    from unittest.mock import patch
+    from victor.tools.write_path_policy import get_active_write_policy
+    from victor.workflows.definition import ComputeOnlyConstraints
+
+    executor = AgentNodeExecutor(context=None)
+    node = AgentNode(
+        id="review",
+        name="Review",
+        role="researcher",
+        goal="Inspect",
+    )
+    node.constraints = ComputeOnlyConstraints()
+    before = get_active_write_policy()
+    with (
+        patch.object(executor, "_get_orchestrator", return_value=SimpleNamespace()),
+        patch(
+            "victor.agent.subagents.orchestrator.SubAgentOrchestrator",
+            side_effect=RuntimeError("setup"),
+        ),
+    ):
+        result = await executor.execute(node, {})
+    assert result["_error"] == "setup"
+    assert get_active_write_policy() is before
+
+
 @pytest.mark.asyncio
 async def test_agent_executor_fails_without_orchestrator() -> None:
     executor = AgentNodeExecutor(context=None)

@@ -131,6 +131,16 @@ class TestPromptOrchestrator:
 
         assert success is True
 
+    def test_failed_activation_unwinds_its_frame(self, monkeypatch):
+        from unittest.mock import Mock
+
+        orchestrator = PromptOrchestrator()
+        activator = Mock()
+        activator.activate_constraints.return_value.success = False
+        monkeypatch.setattr(orchestrator, "_get_constraint_activator", lambda: activator)
+        assert not orchestrator.activate_constraints(Mock(), "coding")
+        activator.deactivate_constraints.assert_called_once_with()
+
     def test_activate_constraints_disabled(self):
         """Test constraint activation when disabled."""
         from victor.workflows.definition import FullAccessConstraints
