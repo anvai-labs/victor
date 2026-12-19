@@ -160,7 +160,9 @@ async def _run_review(
 @review_app.command("board")
 def review_board(
     packet: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True),
-    reviewers: str = typer.Option(..., "--reviewers", help="2-6 distinct provider:model pairs."),
+    reviewers: str = typer.Option(
+        ..., "--reviewers", help="2-6 comma-separated provider:model or @profile routes."
+    ),
     timeout_seconds: int = typer.Option(180, "--timeout", min=1),
     policy: Optional[Path] = typer.Option(
         None,
@@ -175,7 +177,7 @@ def review_board(
 ) -> None:
     """Evaluate a JSON evidence packet. Exit 0 only for approved completed work."""
     import json
-    from victor.framework.evidence_board import MAX_BYTES, run_board
+    from victor.framework.evidence_board import MAX_BYTES, parse_board_routes, run_board
 
     def read_input(path: Path) -> str:
         if not path.is_file():
@@ -183,8 +185,8 @@ def review_board(
         with path.open("rb") as stream:
             return stream.read(MAX_BYTES + 1).decode("utf-8")
 
-    specs = _parse_reviewers(reviewers)
     try:
+        specs = parse_board_routes(reviewers.split(","))
         result = asyncio.run(
             run_board(
                 read_input(packet),

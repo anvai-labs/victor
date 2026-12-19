@@ -630,6 +630,16 @@ class TestFulfillmentConfig:
 # ============================================================================
 
 
+async def test_general_query_is_not_verified_work(caplog):
+    result = await FulfillmentDetector().check_fulfillment(
+        "general_query", {}, {"response": "Hello"}
+    )
+    assert result.status == FulfillmentStatus.UNKNOWN
+    assert not result.is_fulfilled
+    assert "No fulfillment strategy" not in caplog.text
+    assert result.metadata["applicable"] is False
+
+
 class TestFulfillmentConfigWeights:
     """Wave 5: config weights must be respected by strategies."""
 

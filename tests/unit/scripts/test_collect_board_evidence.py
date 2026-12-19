@@ -10,7 +10,7 @@ from victor.framework.review import ReviewerSpec
 from victor.providers.base import CompletionResponse
 
 HEAD = "a" * 40
-ROUTES = [ReviewerSpec("lmstudio", "alpha"), ReviewerSpec("vllm", "beta")]
+ROUTES = [ReviewerSpec("zai", "glm-5.3"), ReviewerSpec("anthropic", "beta")]
 
 
 def record():
@@ -107,7 +107,7 @@ def test_invalid_records_rejected(case):
     if case == "missing":
         del data["sources"]["ci"]["text"]
     if case == "same_family":
-        data["routes"][1]["family"] = "alpha"
+        data["routes"][1]["family"] = ROUTES[0].model
     raw = json.dumps(data)
     if case == "duplicate":
         raw = raw.replace('"exit_code":', '"exit_code":1,"exit_code":')

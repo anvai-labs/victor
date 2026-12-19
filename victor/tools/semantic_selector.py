@@ -141,6 +141,10 @@ COST_TIER_WARNINGS = {
 }
 
 
+class EmbeddingUnavailable(RuntimeError):
+    """A ranker must fall back, not fabricate semantic evidence."""
+
+
 class SemanticToolSelector:
     """Select relevant tools using embedding-based semantic similarity.
 
@@ -314,15 +318,16 @@ class SemanticToolSelector:
             f"(model: {self.embedding_model})"
         )
 
+        # Publish only a complete batch, including on cancellation.
+        vectors = {}
+        dimension = None
         for tool in tools.list_tools():
-            # Create semantic description of tool
-            tool_text = self._create_tool_text(tool)
-
-            # Generate embedding
-            embedding = await self._get_embedding(tool_text)
-
-            # Cache it in memory
-            self._tool_embedding_cache[tool.name] = embedding
+            embedding = await self._get_embedding(self._create_tool_text(tool), rebuilding=True)
+            if dimension is not None and embedding.size != dimension:
+                raise EmbeddingUnavailable("Inconsistent embedding dimensions")
+            dimension = embedding.size
+            vectors[tool.name] = embedding
+        self._tool_embedding_cache = vectors
 
         # Save to disk
         self._save_to_cache(tools_hash)
@@ -367,7 +372,7 @@ class SemanticToolSelector:
 
     # Cache version - aligned with Victor version, increment on breaking cache format changes
     # Format: "{victor_version}.{cache_revision}" e.g., "0.2.0.1" for first revision of 0.2.0
-    CACHE_VERSION = "0.2.0"
+    CACHE_VERSION = "0.3.0"  # Older caches can contain fabricated vectors.
 
     @staticmethod
     def _get_project_hash() -> str:
@@ -412,8 +417,8 @@ class SemanticToolSelector:
         # Include tool count, names, and cache version in hash for robustness
         # This ensures ANY change (add, remove, rename, modify) triggers rebuild
         combined = (
-            f"v{self.CACHE_VERSION}|count:{tool_count}|names:{','.join(tool_names)}|"
-            + "|".join(tool_strings)
+            f"v{self.CACHE_VERSION}|provider:{self.embedding_provider}|"
+            f"count:{tool_count}|names:{','.join(tool_names)}|" + "|".join(tool_strings)
         )
         return hashlib.sha256(combined.encode()).hexdigest()
 
@@ -1684,7 +1689,7 @@ class SemanticToolSelector:
             for tool, _ in selected_tools
         ]
 
-    async def _get_embedding(self, text: str) -> np.ndarray:
+    async def _get_embedding(self, text: str, *, rebuilding: bool = False) -> np.ndarray:
         """Get embedding vector for text.
 
         Args:
@@ -1694,11 +1699,23 @@ class SemanticToolSelector:
             Embedding vector as numpy array
         """
         if self.embedding_provider == "sentence-transformers":
-            return await self._get_sentence_transformer_embedding(text)
+            vector = await self._get_sentence_transformer_embedding(text)
         elif self.embedding_provider in ["ollama", "vllm", "lmstudio"]:
-            return await self._get_api_embedding(text)
+            vector = await self._get_api_embedding(text)
         else:
             raise NotImplementedError(f"Provider {self.embedding_provider} not yet supported")
+        np = _ensure_numpy()
+        try:
+            vector = np.asarray(vector, dtype=np.float32)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise EmbeddingUnavailable("Malformed vector") from exc
+        if vector.ndim != 1 or not vector.size or not np.isfinite(vector).all():
+            raise EmbeddingUnavailable("Invalid embedding response")
+        # A replacement index validates its own batch, not the previous model.
+        cached = None if rebuilding else next(iter(self._tool_embedding_cache.values()), None)
+        if cached is not None and len(cached) != vector.size:
+            raise EmbeddingUnavailable("Embedding dimension does not match the active index")
+        return vector
 
     async def _get_sentence_transformer_embedding(self, text: str) -> np.ndarray:
         """Get embedding from sentence-transformers using shared EmbeddingService.
@@ -1719,12 +1736,8 @@ class SemanticToolSelector:
             )
             return await embedding_service.embed_text(text)
 
-        except Exception as e:
-            logger.warning(f"Failed to get embedding from EmbeddingService: {e}")
-            # Fall back to random embedding (better than crashing)
-            logger.warning("Falling back to random embedding")
-            np = _ensure_numpy()
-            return np.random.randn(384).astype(np.float32)
+        except Exception as exc:
+            raise EmbeddingUnavailable("Local embedding service unavailable") from exc
 
     async def _get_api_embedding(self, text: str) -> np.ndarray:
         """Get embedding from Ollama/vLLM/LMStudio API.
@@ -1745,11 +1758,8 @@ class SemanticToolSelector:
             np = _ensure_numpy()
             return np.array(data["embedding"], dtype=np.float32)
 
-        except Exception as e:
-            logger.warning(f"Failed to get embedding from {self.embedding_provider}: {e}")
-            # Fallback to random embedding (better than crashing)
-            np = _ensure_numpy()
-            return np.random.randn(768).astype(np.float32)
+        except Exception as exc:
+            raise EmbeddingUnavailable("Embedding endpoint unavailable") from exc
 
     async def _score_candidate_tools(
         self, query_embedding: np.ndarray, candidate_tools: List[Any]

@@ -60,14 +60,23 @@ Synthetic `packet.json` (replace **all** example evidence with real artifacts):
 
 Configure [providers](providers.md) first. Substitute actual installed model IDs.
 Use distinct families and verify the routes with your gateway or provider logs.
-The board resolves provider settings, not named chat profiles. It rejects duplicate
+Use `provider:model` for provider defaults or `@profile` to use a named profile's
+model, account, endpoint and gateway. For example, with a configured Z.AI Coding
+Plan profile and Claude Haiku 4.5, use `--reviewers '@zai-glm53-direct,@haiku'`.
+These are example local names, not required defaults. The
+mode qualification script accepts the same tokens as separate arguments. For
+pinned reviews, set `profile` to the exact name without `@` on the matching route.
+Only the operator's arguments select profiles. Keep the profile store and account
+configuration trusted: names alone do not attest to upstream identity.
+
+The board rejects duplicate
 registered provider aliases and case-insensitive duplicate model labels. It checks
 Victor's normalized completion model, **not** the upstream model's identity. Some
 adapters fill missing response IDs with the requested ID. Aliases, proxies and
 quantizations may conceal the same model. A mismatch can also mean a versioned ID.
 
 ```bash
-panel='lmstudio:YOUR_MODEL_A,vllm:YOUR_MODEL_B'
+panel='@zai-glm53-direct,@haiku'
 code=0
 victor review board packet.json --reviewers "$panel" --timeout 180 > report.json || code=$?
 printf 'board exit: %s\n' "$code"
@@ -116,7 +125,7 @@ victor review board packet.json --reviewers "$panel" \
 
 A protected collector should assemble a separate manifest from the actual checkout,
 check results and route inventory. This is its shape for the example above (replace
-placeholders, including both model IDs):
+placeholders and verify the exact profile names, model IDs and upstreams):
 
 ```json
 {
@@ -128,8 +137,8 @@ placeholders, including both model IDs):
   },
   "bindings":{"C1":"patch","C2":"ci"},
   "routes":[
-    {"provider":"lmstudio","model":"YOUR_MODEL_A","family":"family-a","upstream":"host-a"},
-    {"provider":"vllm","model":"YOUR_MODEL_B","family":"family-b","upstream":"host-b"}
+    {"provider":"zai","profile":"zai-glm53-direct","model":"glm-5.3","family":"glm","upstream":"host-a"},
+    {"provider":"anthropic","profile":"haiku","model":"claude-haiku-4-5-20251001","family":"claude","upstream":"host-b"}
   ]
 }
 ```
@@ -182,8 +191,15 @@ in prompts; do not put secrets in any of them.
 
 ## Probe provider behavior independently
 
+A single profile is sufficient for a diagnostic, not a board verdict. Use a
+trusted Z.AI profile with `coding_plan: true` and its named account. Never put
+keys in the command, evidence packet or policy. This example makes up to five
+requests to the configured Coding Plan endpoint.
+
 ```bash
-python -m scripts.qualify_board_modes --live lmstudio:YOUR_MODEL_A vllm:YOUR_MODEL_B
+python -m scripts.qualify_board_modes --live @zai-glm53-direct
+# Run separately to distinguish outages and control spend:
+python -m scripts.qualify_board_modes --live @haiku
 ```
 
 This optional diagnostic can incur inference charges. It sends only mode descriptions
@@ -204,7 +220,8 @@ From a development checkout with the Sandhi binding installed:
 python -m pytest -q tests/integration/providers/sandhi_transport/test_evidence_board.py tests/unit/framework/test_evidence_board.py tests/unit/ui/test_review_cli.py tests/unit/framework/test_review.py
 ```
 
-The integration test exercises CLI routing through two real provider adapters and
-local fixture servers. It checks distinct requests and no tool exposure or peer
+The integration test runs the Z.AI Coding Plan and InferFlux adapters against
+temporary loopback fixtures. It does not require a running edge model or live
+credentials. It checks distinct requests and no tool exposure or peer
 transcripts. A skip is not a pass. The fixtures do not test model quality, live
 credentials, vendor availability or statistically independent reasoning.

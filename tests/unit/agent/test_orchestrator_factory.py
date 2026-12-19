@@ -125,6 +125,39 @@ def factory(mock_settings, mock_provider, mock_container):
     return f
 
 
+def test_checkpoint_default_optional_but_explicit_enable_requires_backend(monkeypatch, caplog):
+    from types import SimpleNamespace
+    from victor.config.settings import Settings
+    from victor.agent.factory.infrastructure_builders import InfrastructureBuildersMixin
+    from victor.storage.checkpoints.backends import sqlite_backend
+
+    monkeypatch.setattr(sqlite_backend, "aiosqlite", None)
+    create = InfrastructureBuildersMixin.create_checkpoint_manager
+    assert create(SimpleNamespace(settings=Settings())) is None
+    assert "Failed to create ConversationCheckpointManager" not in caplog.text
+    assert create(SimpleNamespace(settings=Settings(checkpoint_enabled=False))) is None
+    with pytest.raises(RuntimeError, match="aiosqlite"):
+        create(SimpleNamespace(settings=Settings(checkpoint_enabled=True)))
+
+
+def test_checkpoint_backend_failure_is_not_an_optional_dependency(caplog):
+    from types import SimpleNamespace
+    from victor.config.settings import Settings
+    from victor.agent.factory.infrastructure_builders import InfrastructureBuildersMixin
+
+    with patch(
+        "victor.storage.checkpoints.SQLiteCheckpointBackend",
+        side_effect=PermissionError("sensitive path"),
+    ):
+        assert (
+            InfrastructureBuildersMixin.create_checkpoint_manager(
+                SimpleNamespace(settings=Settings())
+            )
+            is None
+        )
+    assert "PermissionError" in caplog.text and "sensitive path" not in caplog.text
+
+
 class TestOrchestratorFactoryInit:
     """Tests for OrchestratorFactory initialization."""
 

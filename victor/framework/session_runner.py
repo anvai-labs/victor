@@ -105,7 +105,30 @@ class FrameworkSessionRunner:
         """Validate the resolved default model for the prepared session."""
         from victor.config.settings import validate_default_model
 
-        return validate_default_model(self._settings)
+        override = self._config.provider_override
+        name = self._config.agent_profile
+        profile = self._settings.load_profiles().get(name) if name else None
+        if name and name != "default" and profile is None:
+            raise ValueError("Selected profile not found")
+        # A local binary cannot validate a remote endpoint or an unresolved
+        # provider-only SDK switch. CLI overrides already supply a model.
+        if (
+            override.endpoint
+            or getattr(profile, "gateway", None)
+            or getattr(profile, "base_url", None)
+        ):
+            return True, None
+        if (
+            override.provider
+            and not override.model
+            and override.provider != getattr(profile, "provider", None)
+        ):
+            return True, None
+        return validate_default_model(
+            self._settings,
+            provider=override.provider or getattr(profile, "provider", None),
+            model=override.model or getattr(profile, "model", None),
+        )
 
     def create_client(
         self,

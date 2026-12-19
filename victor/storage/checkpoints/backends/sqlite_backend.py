@@ -70,6 +70,10 @@ ON checkpoints (parent_id);
 """
 
 
+class CheckpointDependencyUnavailable(RuntimeError):
+    """The optional conversation checkpoint driver is not installed."""
+
+
 class SQLiteCheckpointBackend(CheckpointManagerProtocol):
     """SQLite backend for checkpoint storage.
 
@@ -98,7 +102,7 @@ class SQLiteCheckpointBackend(CheckpointManagerProtocol):
             RuntimeError: If the optional ``aiosqlite`` dependency is missing.
         """
         if aiosqlite is None:
-            raise RuntimeError(
+            raise CheckpointDependencyUnavailable(
                 "Conversation checkpoints require the optional 'aiosqlite' package. "
                 "Install it with `pip install victor-ai[checkpoints]` "
                 "(or `pip install aiosqlite`)."

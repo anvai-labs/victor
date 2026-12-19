@@ -106,6 +106,13 @@ class ProfileContextConfig(BaseModel):
     )
 
 
+def resolve_profile_settings(settings: Any, profile: Any) -> dict[str, Any]:
+    """Honor the selected profile's account and transport on every inference path."""
+    extras = getattr(profile, "__pydantic_extra__", None) or {}
+    account = getattr(profile, "account", None) or extras.get("account")
+    return settings.get_provider_settings(profile.provider, extras, account_name=account)
+
+
 class ProfileConfig(BaseSettings):
     """Configuration for a model profile."""
 

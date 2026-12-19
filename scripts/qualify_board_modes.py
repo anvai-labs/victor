@@ -10,7 +10,13 @@ from collections.abc import Sequence
 from typing import Any
 
 from victor.core.mode_controller import AgentMode, MODE_CONFIGS
-from victor.framework.evidence_board import Ask, _ask, validate_panel
+from victor.framework.evidence_board import (
+    Ask,
+    _ask,
+    failure_kind,
+    parse_board_routes,
+    validate_routes,
+)
 from victor.framework.review import ReviewerSpec
 
 # Fixed answers independent of model text, board agreement, and panel order.
@@ -40,16 +46,18 @@ _CASES = {
 
 async def qualify(specs: Sequence[ReviewerSpec], *, ask: Ask = _ask) -> list[dict[str, Any]]:
     """One independent call per case. Stop a route on its first transport failure."""
-    validate_panel(specs)
+    validate_routes(specs)
 
     async def probe(spec: ReviewerSpec) -> dict[str, Any]:
         cases = {mode.value: "not_run" for mode in _CASES}
+        diagnostics = {}
         for mode, (question, expected) in _CASES.items():
             prompt = f"Mode: {MODE_CONFIGS[mode].description}. {question} Reply with exactly one letter: A or B."
             try:
                 async with asyncio.timeout(30):
                     result = await ask(spec, prompt)
-            except Exception:
+            except Exception as exc:
+                diagnostics["failure_kind"] = failure_kind(exc)
                 cases[mode.value] = "unavailable"
                 break
             answer = result.content.strip()
@@ -68,6 +76,7 @@ async def qualify(specs: Sequence[ReviewerSpec], *, ask: Ask = _ask) -> list[dic
             "provider": spec.provider,
             "model": spec.model,
             "cases": cases,
+            **diagnostics,
             **{k: counts[k] for k in ("correct", "incorrect", "invalid", "unavailable", "not_run")},
         }
 
@@ -82,13 +91,12 @@ def main() -> int:
         required=True,
         help="Allow up to five inference requests per selected route",
     )
-    parser.add_argument("routes", nargs="+", help="Explicit provider:model pairs")
+    parser.add_argument("routes", nargs="+", help="Explicit provider:model or @profile routes")
     args = parser.parse_args()
-    specs = [ReviewerSpec(raw.partition(":")[0], raw.partition(":")[2]) for raw in args.routes]
     try:
-        results = asyncio.run(qualify(specs))
-    except ValueError as exc:
-        parser.error(str(exc))
+        results = asyncio.run(qualify(parse_board_routes(args.routes)))
+    except ValueError:
+        parser.error("Invalid reviewer routes; check provider:model or @profile")
     print(json.dumps({"corpus": "mode-choice-v1", "results": results}, sort_keys=True))
     return 0 if all(row["correct"] == len(_CASES) for row in results) else 2
 

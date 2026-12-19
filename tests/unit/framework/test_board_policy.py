@@ -11,7 +11,7 @@ from victor.framework.review import ReviewerSpec
 from victor.providers.base import CompletionResponse
 from victor.ui.commands.review import review_app
 
-ROUTES = [ReviewerSpec("lmstudio", "a"), ReviewerSpec("vllm", "b")]
+ROUTES = [ReviewerSpec("zai", "glm-5.3"), ReviewerSpec("anthropic", "b")]
 SHA = "a" * 40
 PACKET = json.dumps(
     {
@@ -43,8 +43,8 @@ def policy():
         },
         "bindings": {"C": "log"},
         "routes": [
-            {"provider": "lmstudio", "model": "a", "family": "one", "upstream": "east"},
-            {"provider": "vllm", "model": "b", "family": "two", "upstream": "west"},
+            {"provider": "zai", "model": "glm-5.3", "family": "one", "upstream": "east"},
+            {"provider": "anthropic", "model": "b", "family": "two", "upstream": "west"},
         ],
     }
 
@@ -71,6 +71,22 @@ async def ask(spec, prompt):
 
 async def run(p, invoke=ask, revision=SHA):
     return await run_board(PACKET, ROUTES, policy_raw=json.dumps(p), revision=revision, ask=invoke)
+
+
+async def test_policy_cannot_select_local_profile():
+    from victor.framework.board_policy import ProfileReviewer
+
+    trusted = policy()
+    trusted["routes"][0]["profile"] = "reviewer-a"
+    with pytest.raises(ValueError, match="route order"):
+        await run(trusted, lambda *_: pytest.fail("dispatched"))
+    specs = [ProfileReviewer("zai", "glm-5.3", profile_name="reviewer-a"), ROUTES[1]]
+    report = await run_board(PACKET, specs, policy_raw=json.dumps(trusted), revision=SHA, ask=ask)
+    assert report["verdict"] == "APPROVE"
+    assert report["members"][0]["profile"] == "reviewer-a"
+    assert report["provenance"]["routes"][0]["profile"] == "reviewer-a"
+    with pytest.raises(ValueError, match="route order"):
+        await run_board(PACKET, specs, policy_raw=json.dumps(policy()), revision=SHA, ask=ask)
 
 
 async def test_pinned_report():
@@ -145,7 +161,7 @@ def test_failed_check_blocks_before_provider_setup(tmp_path):
             "--revision",
             SHA,
             "--reviewers",
-            "lmstudio:a,vllm:b",
+            "zai:glm-5.3,anthropic:b",
         ],
     )
     assert result.exit_code == 1, result.output

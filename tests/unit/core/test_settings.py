@@ -464,7 +464,8 @@ providers:
         """Test getting settings for Anthropic provider."""
         settings = Settings(anthropic_api_key="test_anthropic_key")
 
-        provider_settings = settings.get_provider_settings("anthropic")
+        with patch.object(Settings, "load_provider_config", return_value=None):
+            provider_settings = settings.get_provider_settings("anthropic")
 
         assert provider_settings["api_key"] == "test_anthropic_key"
         assert provider_settings["base_url"] == "https://api.anthropic.com"
@@ -484,7 +485,8 @@ providers:
         """Test getting settings for Google provider."""
         settings = Settings(google_api_key="test_google_key")
 
-        provider_settings = settings.get_provider_settings("google")
+        with patch.object(Settings, "load_provider_config", return_value=None):
+            provider_settings = settings.get_provider_settings("google")
 
         assert provider_settings["api_key"] == "test_google_key"
 

@@ -113,6 +113,24 @@ class TestDoctorChecks:
         )
         assert has_checks
 
+    def test_optional_runtime_packages_have_actionable_diagnostics(self):
+        doctor = DoctorChecks()
+        with patch.object(
+            doctor,
+            "check_pip_package",
+            side_effect=lambda name: name not in {"aiosqlite", "sentence-transformers"},
+        ):
+            doctor.check_dependencies()
+        by_name = {check.name: check for check in doctor.checks}
+        for package, capability in [
+            ("aiosqlite", "checkpoints"),
+            ("sentence-transformers", "embeddings"),
+        ]:
+            result = by_name[f"Optional: {package}"]
+            assert result.severity == Severity.INFO
+            assert capability in result.message and package in result.suggestion
+            assert "provider" not in result.suggestion
+
     def test_run_all_checks(self):
         """Running all checks executes all check methods."""
         doctor = DoctorChecks()

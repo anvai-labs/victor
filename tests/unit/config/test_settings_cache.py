@@ -131,7 +131,8 @@ class TestAdversarialGuarantees:
         from victor.framework.session_runner import FrameworkSessionRunner
 
         snapshot = load_settings()
-        config = SessionConfig.from_cli_flags(mode="default")
+        # The five-mode contract uses Build, not the old "default" pseudo-mode.
+        config = SessionConfig.from_cli_flags(mode="build")
         runner = FrameworkSessionRunner(load_settings(), config)
         assert runner.settings is not snapshot, "runner must adopt a private copy"
 
