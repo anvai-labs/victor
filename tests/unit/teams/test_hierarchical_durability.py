@@ -424,3 +424,28 @@ async def test_checkpoint_failure_does_not_advance_hierarchy_or_publish_pause(bo
     assert supervisor.synth_calls == int(boundary == "synthesis_pause")
     assert "member_awaiting_approval" not in events
     assert "__awaiting_approval__" not in ctx.shared_state
+
+
+class _Candidate:
+    def __init__(self, member_id: str, delegates: bool) -> None:
+        self.id = member_id
+        self.is_supervisor = delegates
+        self.can_delegate = delegates
+
+
+async def test_ambiguous_supervisor_candidates_keep_every_member() -> None:
+    """Previously the last candidate won and earlier ones vanished from the run."""
+    agents = [_Candidate(mid, mid in {"a", "b"}) for mid in ("c", "a", "b")]
+    context = await _context()
+    del context.shared_state["explicit_supervisor_id"]
+    supervisor, specialists = HierarchicalFormation()._resolve_supervisor(agents, context)
+    assert supervisor.id == "a"
+    assert [agent.id for agent in specialists] == ["c", "b"]
+
+
+async def test_unknown_explicit_supervisor_fails_instead_of_using_first_agent() -> None:
+    context = await _context()
+    context.shared_state["explicit_supervisor_id"] = "missing"
+    agents = [_Candidate(mid, False) for mid in ("a", "b")]
+    with pytest.raises(ValueError, match="supervisor"):
+        HierarchicalFormation()._resolve_supervisor(agents, context)

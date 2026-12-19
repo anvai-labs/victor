@@ -89,19 +89,31 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
-- **FORM-04 — ACTIVE** (Astra, `fix/plan-formation-dispatch`, `f00bc8839`):
-  Local RED: 17 initial failures; follow-ups reproduced excess concurrency, cancellation
-  before cleanup, a digest completing a bare PASS, trimmed prerequisites, unknown types
-  becoming implementation, and three local writes after a lost response. Independent review
-  prompted two more RED cases: a digest replaced missing reader and implementer reports.
-  Both now fail before advancing the pipeline. A generated typo also escaped conversion;
-  execution now returns a sanitized failed result without dispatch. GREEN: 88 focused
-  including real coordinator strategies, controlled child workers, temporary-file handoff
-  and subagent retry tests. Broader 1,315 passed before final strict-type changes. Parallel
-  exploration requires both readers; pipeline requires implementation and a reviewer report.
-  No live inference, correctness guarantee, rollback or durable continuation claim.
-  Next: run `python -m pytest tests/unit/agent/planning/test_team_formations.py` and
-  changed-file gates, then resolve exact-diff review findings before a develop PR.
+- **FORM-05 — ACTIVE** (Astra, `fix/hierarchical-team-config`, `eeb38e512`):
+  Coordinator entry-point parity. RED: 8 of 9 new coordinator tests and 2 formation
+  tests fail on develop (the non-hierarchical guard and planner characterization pass
+  on both). `execute_team_config` ignored the
+  TeamConfig supervisor, so a worker advertising delegation inverted roles, two
+  candidates silently dropped the declared manager while reporting success, and
+  mismatched prebuilt rosters bypassed config validation. HierarchicalFormation
+  overwrote earlier candidates and fell back to the first agent for an unknown
+  explicit supervisor. GREEN: config supervisor pinned (same `explicit_supervisor_id`
+  as `execute_task`), roster mismatch rejected before dispatch, undeclared ambiguity
+  keeps every member. Behavior change: an unknown explicit supervisor id now fails
+  instead of silently using the first agent. Planner hierarchical steps
+  now use `execute_team_config` without mutating coordinator state; real-coordinator
+  characterization unchanged (both entry points already copy caller context). GREEN:
+  3,508 broader (7 vertical-workflow failures reproduce on unchanged develop), 377
+  selected, 234 guards, 43,020 collected, mypy, docs; exact-diff reviews PASS.
+  Next: hosted checks on the PR, then squash-merge only if every applicable gate passes.
+- **FORM-04 — MERGED** ([#2083](https://github.com/anvai-labs/victor/pull/2083),
+  `eeb38e512`, reviewed `af2080ed7`, 2026-12-19; not released):
+  Explicit parallel exploration and implementation→review pipeline. RED included ignored
+  declarations, unbounded readers, premature cancellation, digest-only reports, lost
+  dependencies, and repeated writes on response loss. Final static review PASS. Local
+  GREEN: 88 focused, 1,322 broader, 539 selected/smoke, 234 guards; 43,007 collected.
+  Hosted checks including Python 3.12 verticals passed; squash tree identical to reviewed head.
+  No live inference, rollback, release or exactly-once claim.
 - **FORM-03 — MERGED** ([#2082](https://github.com/anvai-labs/victor/pull/2082),
   `f00bc8839`, reviewed `af1b60020`, 2026-12-19; not released):
   RED: missing handlers approved, inferred checkpoints reached autonomous
