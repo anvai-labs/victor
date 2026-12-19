@@ -550,7 +550,7 @@ class PlanningRuntimeService:
         config: Optional[PlanningConfig] = None,
         renderer: Optional["StreamRenderer"] = None,  # NEW: Inject renderer for consistent UI
         *,
-        direct_chat: Optional[Callable[[str], Awaitable[CompletionResponse]]] = None,
+        direct_chat: Optional[Callable[..., Awaitable[CompletionResponse]]] = None,
     ):
         """Initialize the planning coordinator.
 
@@ -600,6 +600,7 @@ class PlanningRuntimeService:
             CompletionResponse from the model
         """
         self._planning_mode = mode
+        self.active_plan = None
 
         # Step 1: Analyze if planning is needed
         should_plan = self._should_use_planning(user_message, task_analysis)
@@ -617,20 +618,27 @@ class PlanningRuntimeService:
             self.active_plan = plan
         except Exception as e:
             logger.error(f"Plan generation failed: {e}")
-            if self.config.fallback_on_planning_failure:
+            if mode is PlanningMode.AUTO and self.config.fallback_on_planning_failure:
                 logger.info("Falling back to direct chat")
                 return await self._direct_chat(user_message)
             raise
 
         # Step 3: Show plan and potentially wait for approval
-        user_approved = True
-        if self.config.show_plan_before_execution:
+        # Hiding the preview must never grant authority to execute.
+        user_approved = self.config.auto_approve
+        if self.config.show_plan_before_execution or not self.config.auto_approve:
             approval = await self._show_plan_to_user(plan)
             if not approval.proceed:
                 # User rejected the plan
                 logger.info("Plan rejected by user")
                 # Return a response explaining the plan was rejected
-                return await self._generate_plan_rejected_response(plan)
+                response = await self._generate_plan_rejected_response(plan)
+                response.metadata = {
+                    **(response.metadata or {}),
+                    "agentic_loop_success": False,
+                    "agentic_loop_error": "Plan execution was not approved.",
+                }
+                return response
             user_approved = approval.user_approved_execution
 
         # Step 4: Execute plan (only if approved)
@@ -1228,8 +1236,8 @@ class PlanningRuntimeService:
         Default answer is YES so that pressing Enter (the natural "looks good,
         proceed" gesture) executes the plan rather than silently rejecting it.
 
-        Falls back to auto-approve when stdin is non-interactive (e.g. pipes,
-        EOF on Ctrl-D) so the agent never hangs in headless mode.
+        Explicit approval requires a live decision. Headless callers must
+        configure auto-approval separately; EOF is not consent.
 
         Args:
             plan: Plan to approve
@@ -1242,13 +1250,11 @@ class PlanningRuntimeService:
 
         console.print()
 
-        # Non-interactive stdin (pipe / redirect / headless): auto-approve and proceed.
-        if not sys.stdin.isatty():
-            console.print("[dim yellow]Non-interactive stdin: auto-approving plan[/]")
-            logger.info("Plan auto-approved (non-interactive stdin)")
-            return True
-
         try:
+            if not sys.stdin or not sys.stdin.isatty():
+                console.print("[yellow]Plan requires approval; no interactive stdin.[/]")
+                return False
+
             # Off-load blocking stdin read to a thread pool so the event loop
             # can continue processing (e.g. CLI keep-alive tasks, signal handlers).
             console.print(
@@ -1265,14 +1271,9 @@ class PlanningRuntimeService:
                 default=True,  # Enter = yes; matches user intent when asking to "plan then implement"
                 console=console,
             )
-        except EOFError:
-            # Ctrl-D or stdin closed: treat as implicit approval to avoid silent failure.
-            console.print("[dim yellow]stdin closed: auto-approving plan[/]")
-            logger.info("Plan auto-approved (stdin EOF)")
-            approved = True
         except Exception as exc:
-            logger.warning("Plan approval prompt failed (%s): auto-approving", exc)
-            approved = True
+            logger.warning("Plan approval unavailable (%s); refusing execution", exc)
+            return False
 
         if approved:
             console.print("[green]✓ Plan approved. Executing...[/]")
@@ -1357,13 +1358,13 @@ class PlanningRuntimeService:
         if team_adapter.should_use_team(plan):
             return await self._execute_plan_via_team_adapter(plan, team_adapter)
 
-        planner = AutonomousPlanner(self.orchestrator)
+        planner = AutonomousPlanner(self.orchestrator, step_chat=self._direct_chat_handler)
 
         # Convert to execution plan
         execution_plan = plan.to_execution_plan()
 
-        # If user explicitly approved the plan, auto-approve all steps
-        # Otherwise, use config setting (which defaults to False for safety)
+        # An approved plan skips duplicate step prompts in AutonomousPlanner.
+        # Tool-level policy checks remain the responsibility of the turn executor.
         auto_approve = user_approved or self.config.auto_approve
 
         progress_display = self._create_plan_progress_display(plan, execution_plan)

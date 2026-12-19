@@ -583,8 +583,11 @@ class VictorClient:
                 user_message=message,
                 stream=stream,
                 forward_stream_option=True,
+                use_planning=self._config.planning_enabled,
             )
         else:
+            if self._config.planning_enabled is not None:
+                raise RuntimeError("Legacy agent does not support explicit planning controls")
             result = await agent.run(message)
 
         return _enrich_task_result(result, self._config)
@@ -615,10 +618,13 @@ class VictorClient:
                     orchestrator=agent.get_orchestrator(),
                     execution_context=self._context,
                     user_message=message,
+                    use_planning=self._config.planning_enabled,
                 ):
                     yield _to_stream_event(event)
                 return
 
+            if self._config.planning_enabled is not None:
+                raise RuntimeError("Legacy agent does not support explicit planning controls")
             async for event in iter_runtime_stream_events(agent, message):
                 yield _to_stream_event(event)
         finally:

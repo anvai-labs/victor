@@ -32,6 +32,44 @@ def _make_orchestrator() -> AgentOrchestratorMock:
     return orchestrator
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_explicit_planning_does_not_run_unsupported_runtime(enabled):
+    from victor.framework.message_execution import execute_message, stream_message_events
+
+    calls = []
+
+    class Legacy:
+        async def chat(self, message):
+            calls.append(message)
+            return CompletionResponse(content="direct", role="assistant")
+
+        async def stream_chat(self, message):
+            calls.append(message)
+            yield None
+
+    options = {
+        "orchestrator": _make_orchestrator(),
+        "execution_context": SimpleNamespace(services=SimpleNamespace(chat=Legacy())),
+        "user_message": "hello",
+        "use_planning": enabled,
+    }
+    result = await execute_message(**options)
+    assert not result.success and "planning" in result.error
+    events = [event async for event in stream_message_events(**options)]
+    assert events[-1].type is EventType.STREAM_END and events[-1].success is False
+    assert not calls
+
+    client = VictorClient(SessionConfig(planning_enabled=enabled), container=object())
+    client._initialized = True
+    client._agent = SimpleNamespace(run=AsyncMock(), stream=Legacy().stream_chat)
+    with pytest.raises(RuntimeError, match="planning"):
+        await client.chat("hello")
+    with pytest.raises(RuntimeError, match="planning"):
+        await anext(client.stream("hello"))
+    client._agent.run.assert_not_awaited()
+    assert not calls
+
+
 def test_prepare_message_prepends_context_but_preserves_response_message() -> None:
     from victor.framework.message_execution import prepare_message
 
@@ -484,6 +522,7 @@ async def test_victor_client_chat_delegates_to_shared_message_executor() -> None
         user_message="ping",
         stream=True,
         forward_stream_option=True,
+        use_planning=None,
     )
 
 

@@ -26,9 +26,9 @@ class PlanningChatRuntime:
             return instance_dict["_orchestrator"]
         return runtime_host
 
-    async def run(self, user_message: str) -> CompletionResponse:
+    async def run(self, user_message: str, force: bool = False) -> CompletionResponse:
         """Run one planning-enabled chat turn."""
-        from victor.agent.services.planning_runtime import PlanningRuntimeService
+        from victor.agent.services.planning_runtime import PlanningMode, PlanningRuntimeService
 
         runtime = self._runtime
         state_host = self._get_runtime_state_host(runtime)
@@ -38,13 +38,14 @@ class PlanningChatRuntime:
             planning_coordinator = PlanningRuntimeService(
                 runtime, direct_chat=runtime._chat_service.execute_direct_in_turn
             )
-            runtime._service_planning_coordinator = planning_coordinator
+            state_host._service_planning_coordinator = planning_coordinator
 
         task_analysis = runtime.task_analyzer.analyze(user_message)
         initial_message_count = runtime._get_conversation_message_count()
         response = await planning_coordinator.chat_with_planning(
             user_message,
             task_analysis=task_analysis,
+            **({"mode": PlanningMode.ALWAYS} if force else {}),
         )
 
         if runtime._get_conversation_message_count() > initial_message_count:

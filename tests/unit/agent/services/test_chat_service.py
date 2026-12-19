@@ -806,7 +806,10 @@ class TestChatServicePlanningStreaming(BaseChatServiceTest):
             assert response.usage == planning_response.usage
             assert response.stop_reason == planning_response.stop_reason
         assert finished == [success]
-        planning_handler.assert_awaited_once_with(prompt)
+        if delivery == "buffered":
+            planning_handler.assert_awaited_once_with(prompt, force=True)
+        else:
+            planning_handler.assert_awaited_once_with(prompt)
 
     @pytest.mark.asyncio
     async def test_stream_chat_preserves_live_streaming_for_auto_complexity_requests(
@@ -893,7 +896,7 @@ class TestChatServicePlanningStreaming(BaseChatServiceTest):
         )
 
         assert response.content == "planned"
-        planning_handler.assert_awaited_once_with("quick prompt")
+        planning_handler.assert_awaited_once_with("quick prompt", force=True)
         assert stream_handler_called is False
 
     @pytest.mark.parametrize("verdicts", [[False, True], [True, False], ["false"], [None], [1]])
@@ -1802,6 +1805,96 @@ class TestRuntimeIdentityScope(BaseChatServiceTest):
 
 
 class TestOwnedPlanningFallback(BaseChatServiceTest):
+    @pytest.mark.parametrize("entry", ["chat", "aggregate", "stream"])
+    @pytest.mark.parametrize("enabled", [True, False, None])
+    async def test_client_planning_selection_reaches_execution(self, entry, enabled):
+        from types import SimpleNamespace
+        from victor.agent.services.planning_chat_runtime import PlanningChatRuntime
+        from victor.agent.services.planning_runtime import PlanningRuntimeService
+        from victor.agent.planning.readable_schema import ReadableTaskPlan, TaskComplexity
+        from victor.config.sandbox_settings import SandboxSettings
+        from victor.framework.client import VictorClient
+        from victor.framework.session_config import SessionConfig
+        from victor.providers.base import StreamChunk
+
+        service = self._create_test_service()
+        host = SimpleNamespace(
+            settings=SimpleNamespace(
+                governance=SimpleNamespace(durable=False), sandbox=SandboxSettings()
+            ),
+            _chat_service=service,
+            task_analyzer=SimpleNamespace(analyze=lambda _: None),
+            _get_conversation_message_count=lambda: 1,
+            _system_added=True,
+            add_message=mock.Mock(),
+        )
+        planner = host._service_planning_coordinator = PlanningRuntimeService(
+            host, direct_chat=service.execute_direct_in_turn
+        )
+        plan = ReadableTaskPlan(
+            name="Inspect",
+            desc="Review",
+            complexity=TaskComplexity.SIMPLE,
+            steps=[["1", "research", "Inspect victor/framework/client.py", "read"]],
+        )
+        host.chat = service.chat
+        host.tool_calls_used = 0
+        planner._create_plan_progress_display = mock.Mock(return_value=mock.Mock())
+        planner._compact_context_if_needed = mock.AsyncMock()
+        planner._generate_plan = mock.AsyncMock(return_value=plan)
+        planner._show_plan_to_user = mock.AsyncMock(
+            return_value=SimpleNamespace(proceed=True, user_approved_execution=False)
+        )
+        planner._execute_plan = mock.AsyncMock(wraps=planner._execute_plan)
+        planner._generate_final_response = mock.AsyncMock(
+            return_value=CompletionResponse(content="planned", role="assistant")
+        )
+
+        async def direct_stream(message, **kwargs):
+            yield StreamChunk(content="direct", is_final=True)
+
+        async def execute_step(message, **kwargs):
+            host.tool_calls_used += 1
+            return CompletionResponse(
+                content=(
+                    "victor/framework/client.py:559 defines VictorClient.chat and delegates to execute_message."
+                    if enabled
+                    else "direct"
+                ),
+                role="assistant",
+            )
+
+        execute = mock.AsyncMock(side_effect=execute_step)
+        service.bind_runtime_components(
+            planning_handler=PlanningChatRuntime(host).run,
+            turn_executor=SimpleNamespace(execute_agentic_loop=execute),
+            stream_chat_handler=direct_stream,
+        )
+        client = VictorClient(SessionConfig(planning_enabled=enabled), container=object())
+        client._agent = SimpleNamespace(get_orchestrator=lambda: host)
+        client._initialized = True
+        client._context = SimpleNamespace(services=SimpleNamespace(chat=service))
+        message = "Give me a plan" if enabled is False else "hello"
+        async with asyncio.timeout(3):
+            if entry == "stream":
+                events = [event async for event in client.stream(message)]
+                assert not any(e.event_type == "error" for e in events)
+                content = "".join(e.content or "" for e in events if e.event_type == "content")
+            else:
+                result = await client.chat(message, stream=entry == "aggregate")
+                assert result.success, result.error
+                content = result.content
+        if enabled:
+            planner._execute_plan.assert_awaited_once_with(plan, user_approved=False)
+            execute.assert_awaited_once()
+            assert "Inspect victor/framework/client.py" in execute.await_args.args[0]
+            overrides = execute.await_args.kwargs["runtime_context_overrides"]
+            assert overrides["prompt_overlays"][0]["name"] == "planner.research_step"
+            assert content == "planned"
+        else:
+            planner._generate_plan.assert_not_awaited()
+            assert content == "direct"
+
     @pytest.mark.parametrize("entry", ["chat", "planning", "stream", "aggregate"])
     @pytest.mark.parametrize("fallback", ["simple", "generation_failure"])
     async def test_planning_fallback_uses_one_owned_turn(self, entry, fallback, monkeypatch):
@@ -1849,24 +1942,24 @@ class TestOwnedPlanningFallback(BaseChatServiceTest):
                     [
                         c.content
                         async for c in service.stream_chat(
-                            "hello", use_planning=True, runtime_context_overrides=options
+                            "make a plan", use_planning=None, runtime_context_overrides=options
                         )
                     ]
                 )
             if entry == "planning":
-                return (await service.chat_with_planning("hello", True)).content
+                return (await service.chat_with_planning("make a plan")).content
             return (
                 await service.chat(
-                    "hello",
+                    "make a plan",
                     stream=entry == "aggregate",
-                    use_planning=True,
+                    use_planning=None,
                     runtime_context_overrides=options,
                 )
             ).content
 
         assert await asyncio.wait_for(invoke(), 1) == "direct result"
         expected = {} if entry == "planning" else {"runtime_context_overrides": options}
-        executor.execute_agentic_loop.assert_awaited_once_with("hello", **expected)
+        executor.execute_agentic_loop.assert_awaited_once_with("make a plan", **expected)
         assert events == ["enter", "start", "finish", "exit"]
         assert service._tools.turn_resets == 1
         assert not service._turn_lock.locked()
@@ -1887,7 +1980,8 @@ class TestOwnedPlanningFallback(BaseChatServiceTest):
                 raise asyncio.CancelledError()
             return CompletionResponse(content="ok", role="assistant")
 
-        async def planning(message):
+        async def planning(message, *, force):
+            assert force
             with pytest.raises(RuntimeError, match="owning task"):
                 await asyncio.create_task(service.execute_direct_in_turn("intruder"))
             return await service.execute_direct_in_turn(message)
@@ -1907,6 +2001,57 @@ class TestOwnedPlanningFallback(BaseChatServiceTest):
         with pytest.raises(RuntimeError, match="owning task"):
             await service.execute_direct_in_turn("after")
         assert not service._turn_lock.locked()
+
+    async def test_step_overlays_are_local_and_cannot_expand_turn_budget(self):
+        from types import SimpleNamespace
+
+        service = self._create_test_service()
+        options = {"tool_budget": 3, "prompt_overlays": [{"name": "caller"}]}
+        executor = mock.AsyncMock(return_value=CompletionResponse(content="ok", role="assistant"))
+
+        async def planning(message, *, force):
+            assert force
+            await service.execute_direct_in_turn(
+                "research",
+                runtime_context_overrides={
+                    "tool_budget": 100,
+                    "prompt_overlays": [{"name": "step"}],
+                },
+            )
+            return await service.execute_direct_in_turn("report")
+
+        service.bind_runtime_components(
+            turn_executor=SimpleNamespace(execute_agentic_loop=executor), planning_handler=planning
+        )
+        await service.chat("inspect", use_planning=True, runtime_context_overrides=options)
+        first, second = executor.await_args_list
+        assert first.kwargs["runtime_context_overrides"] == {
+            "tool_budget": 3,
+            "prompt_overlays": [{"name": "caller"}, {"name": "step"}],
+        }
+        assert second.kwargs["runtime_context_overrides"] == options
+        assert options["prompt_overlays"] == [{"name": "caller"}]
+
+    @pytest.mark.parametrize("stream", [True, False])
+    async def test_missing_forced_planner_does_not_execute_directly(self, stream):
+        service = self._create_test_service()
+        with pytest.raises(RuntimeError, match="Planning handler"):
+            await service.chat("hello", stream=stream, use_planning=True)
+        assert not service._turn_lock.locked()
+
+    async def test_legacy_planner_only_handles_auto_mode(self):
+        service = self._create_test_service()
+        calls = []
+
+        async def legacy(message):
+            calls.append(message)
+            return CompletionResponse(content="legacy", role="assistant")
+
+        service.bind_runtime_components(planning_handler=legacy)
+        with pytest.raises(TypeError, match="force"):
+            await service.chat("forced", use_planning=True)
+        await service.chat_with_planning("auto")
+        assert calls == ["auto"]
 
     async def test_planning_alias_waits_for_existing_turn(self):
         service = self._create_test_service()

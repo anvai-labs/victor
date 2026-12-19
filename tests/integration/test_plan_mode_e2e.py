@@ -345,9 +345,10 @@ class TestPlanModeRenderingIntegration:
             steps=[[1, "test", "Test step", "test"]],
         )
 
-        with patch("rich.prompt.Confirm") as mock_confirm:
-            mock_confirm.ask.return_value = True
-
+        with (
+            patch("sys.stdin.isatty", return_value=True),
+            patch("rich.prompt.Confirm.ask", return_value=True),
+        ):
             decision = await coordinator._show_plan_to_user(plan)
 
             # Verify renderer was used
@@ -410,9 +411,10 @@ class TestPlanModeRenderingIntegration:
             ],
         )
 
-        with patch("rich.prompt.Confirm") as mock_confirm:
-            mock_confirm.ask.return_value = True
-
+        with (
+            patch("sys.stdin.isatty", return_value=True),
+            patch("rich.prompt.Confirm.ask", return_value=True),
+        ):
             decision = await coordinator._show_plan_to_user(plan)
 
             # Console.print should have been called for table display
@@ -568,9 +570,10 @@ class TestPlanModeEndToEnd:
             ],
         )
 
-        with patch("rich.prompt.Confirm") as mock_confirm:
-            mock_confirm.ask.return_value = True
-
+        with (
+            patch("sys.stdin.isatty", return_value=True),
+            patch("rich.prompt.Confirm.ask", return_value=True),
+        ):
             decision = await coordinator._show_plan_to_user(plan)
 
             # Should handle large plans without issues

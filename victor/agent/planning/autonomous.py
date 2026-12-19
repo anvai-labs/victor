@@ -47,7 +47,7 @@ from json import JSONDecodeError
 import logging
 import time
 import uuid
-from typing import TYPE_CHECKING, Callable, List, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, List, Optional
 
 from victor.agent.prompt_pipeline import prompt_overlay_runtime_overrides
 from victor.agent.planning.base import (
@@ -66,6 +66,7 @@ from victor.agent.planning.readable_schema import (
 
 if TYPE_CHECKING:
     from victor.agent.orchestrator import AgentOrchestrator
+    from victor.core.provider_messages import CompletionResponse
     from victor.agent.subagents import SubAgentOrchestrator, SubAgentRole
 
 logger = logging.getLogger(__name__)
@@ -143,6 +144,8 @@ class AutonomousPlanner:
         orchestrator: "AgentOrchestrator",
         sub_agent_orchestrator: Optional["SubAgentOrchestrator"] = None,
         approval_callback: Optional[Callable[[str], bool]] = None,
+        *,
+        step_chat: Optional[Callable[..., Awaitable[CompletionResponse]]] = None,
     ):
         """Initialize the autonomous planner.
 
@@ -150,10 +153,13 @@ class AutonomousPlanner:
             orchestrator: Parent orchestrator for LLM calls and tool execution
             sub_agent_orchestrator: Optional orchestrator for delegating to sub-agents
             approval_callback: Optional callback for user approval prompts
+            step_chat: Owned-turn executor for inline steps. Standalone planners
+                enter the public chat boundary instead.
         """
         self.orchestrator = orchestrator
         self.sub_agent_orchestrator = sub_agent_orchestrator
         self.approval_callback = approval_callback or self._default_approval
+        self._step_chat = step_chat
         self.active_plan: Optional[ExecutionPlan] = None
         self._plan_history: List[ExecutionPlan] = []
 
@@ -702,24 +708,28 @@ class AutonomousPlanner:
             prompt = self._build_step_prompt(step)
 
             # Execute via orchestrator
-            chat_kwargs = {}
+            chat_kwargs: dict[str, Any] = {}
             if step.step_type == StepType.RESEARCH:
                 chat_kwargs["runtime_context_overrides"] = prompt_overlay_runtime_overrides(
                     "planner.research_step",
                     RESEARCH_STEP_SYSTEM_PROMPT,
                 )
-            response = await self.orchestrator.chat(prompt, **chat_kwargs)
+            # Re-entering public chat from a plan would wait on our own turn lock.
+            chat = self._step_chat if self._step_chat is not None else self.orchestrator.chat
+            response = await chat(prompt, **chat_kwargs)
             output = response.content if hasattr(response, "content") else str(response)
             response_metadata = getattr(response, "metadata", None) or {}
-            loop_success = response_metadata.get("agentic_loop_success")
+            # Legacy responses omit the verdict. An explicit malformed verdict
+            # must never turn a failed step into an executable dependency.
+            loop_success = response_metadata.get("agentic_loop_success", True) is True
             loop_error = response_metadata.get("agentic_loop_error")
 
             tool_calls = getattr(self.orchestrator, "tool_calls_used", 0) - tool_calls_before
 
             return StepResult(
-                success=loop_success is not False,
+                success=loop_success,
                 output=output[:1000],  # Truncate long outputs
-                error=loop_error if loop_success is False else None,
+                error=None if loop_success else (loop_error or "Plan step did not succeed"),
                 tool_calls_used=tool_calls,
                 duration_seconds=time.time() - start_time,
             )

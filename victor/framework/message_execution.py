@@ -18,7 +18,11 @@ from dataclasses import dataclass
 from typing import Any, AsyncIterator, Dict, Mapping, Optional
 
 from victor.core.errors import CancellationError
-from victor.framework._internal import _supports_keyword_argument, format_context_message
+from victor.framework._internal import (
+    _planning_kwargs,
+    _supports_keyword_argument,
+    format_context_message,
+)
 from victor.framework.task import DirectResponseOutputState, TaskResult
 from victor.providers.base import CompletionResponse
 from victor.runtime.chat_runtime import resolve_chat_runtime as _resolve_chat_runtime
@@ -349,13 +353,14 @@ async def _invoke_chat(
     *,
     stream: bool = False,
     forward_stream_option: bool = False,
+    use_planning: Optional[bool] = None,
     runtime_context_overrides: Optional[Mapping[str, Any]] = None,
     run_context: Optional[Mapping[str, Any]] = None,
     caller_run_context: Optional[Any] = None,
 ) -> Any:
     """Invoke the runtime chat entrypoint with compatibility-aware kwargs."""
     chat_callable = runtime.chat
-    kwargs = {}
+    kwargs = _planning_kwargs(chat_callable, use_planning)
 
     # Consolidation PR 4: forward the structured CallerRunContext object to
     # runtimes that accept it; legacy runtimes drop it silently. The legacy
@@ -390,6 +395,7 @@ async def execute_message(
     context: Optional[Mapping[str, Any]] = None,
     stream: bool = False,
     forward_stream_option: bool = False,
+    use_planning: Optional[bool] = None,
     runtime_context_overrides: Optional[Mapping[str, Any]] = None,
     caller_run_context: Optional[Any] = None,
 ) -> TaskResult:
@@ -420,6 +426,7 @@ async def execute_message(
                     prepared.runtime_message,
                     stream=stream,
                     forward_stream_option=forward_stream_option,
+                    use_planning=use_planning,
                     runtime_context_overrides=runtime_context_overrides,
                     run_context=context,
                     caller_run_context=caller_run_context,
@@ -515,6 +522,7 @@ async def stream_message_events(
     execution_context: Any = None,
     user_message: str,
     context: Optional[Mapping[str, Any]] = None,
+    use_planning: Optional[bool] = None,
     runtime_context_overrides: Optional[Mapping[str, Any]] = None,
     caller_run_context: Optional[Any] = None,
 ) -> AsyncIterator[Any]:
@@ -551,6 +559,7 @@ async def stream_message_events(
                 chat_runtime,
                 prepared.runtime_message,
                 response_prompt=prepared.response_message,
+                use_planning=use_planning,
                 runtime_context_overrides=runtime_context_overrides,
                 run_context=context,
                 caller_run_context=caller_run_context,

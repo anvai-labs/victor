@@ -765,13 +765,14 @@ Let me know if you need changes."""
         assert "previous_findings" in prompt
 
     @pytest.mark.asyncio
-    async def test_execute_step_preserves_agentic_loop_failure(self, mock_orchestrator):
+    @pytest.mark.parametrize("verdict", [False, None, 0, 1, "false"])
+    async def test_execute_step_preserves_agentic_loop_failure(self, mock_orchestrator, verdict):
         """Test failed inner agentic loops fail the plan step."""
         mock_orchestrator.chat = AsyncMock(
             return_value=MagicMock(
                 content="Partial work",
                 metadata={
-                    "agentic_loop_success": False,
+                    "agentic_loop_success": verdict,
                     "agentic_loop_error": "Insufficient progress",
                 },
             )
