@@ -56,7 +56,6 @@ dependencies = [
     "pydantic-settings>=2.0",
     "python-dotenv>=1.0",
     "typing-extensions>=4.9",  # Shared typing helpers used by runtime and contracts
-    "orjson>=3.9.0",  # Fast JSON serialization (Rust-backed, 5-10x faster than stdlib)
     # Typed provider runtime and wire transport; Sandhi is a core boundary, not an extra.
     # 0.26+ required for OpenaiChatCompletions endpoint_profile (max_completion_tokens dialect)
     "sandhi-gateway>=0.26.0",
