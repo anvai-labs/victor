@@ -93,13 +93,18 @@ from victor.framework.state_merging import (
     create_merge_strategy,
 )
 from victor.core.async_utils import run_sync
-from victor.teams.types import TeamConfig, TeamFormation, TeamMember
+from victor.teams.formation_outcome import (
+    team_control_metadata,
+    team_result_from_mapping,
+    team_stopped,
+)
+from victor.teams.types import TeamConfig, TeamFormation, TeamMember, TeamResult
 
 from victor.workflows.deprecated_aliases import make_deprecated_alias_getattr
 
 if TYPE_CHECKING:
     from victor.agent.orchestrator import AgentOrchestrator
-    from victor.teams import ITeamCoordinator, TeamResult
+    from victor.teams import ITeamCoordinator
 
 logger = logging.getLogger(__name__)
 
@@ -260,24 +265,29 @@ class TeamStep:
             else:
                 team_result = await self._execute_team(coordinator, team_config)
 
-            # Merge team result into graph state
-            merged_state = self._merge_team_result(state, team_result)
+            control = team_control_metadata(vars(team_result))
+            stopped = team_stopped(control)
+            if stopped:
+                # A paused wave has not committed outputs or shared context to the graph.
+                merged_state = {**state, "team_success": False, "team_output": ""}
+            else:
+                merged_state = self._merge_team_result(state, team_result)
 
             # Store team result
             output_key = self.config.output_key
             merged_state[output_key] = {
-                "success": team_result.success,
-                "final_output": team_result.final_output,
+                "success": team_result.success and not stopped,
+                "final_output": "" if stopped else team_result.final_output,
                 "formation": team_result.formation.value,
                 "total_duration": team_result.total_duration,
                 "total_tool_calls": team_result.total_tool_calls,
                 "member_count": len(team_result.member_results),
+                **control,
             }
 
-            # Log success
             duration = time.time() - start_time
             logger.info(
-                f"Team step '{self.id}' completed successfully in {duration:.2f}s "
+                f"Team step '{self.id}' finished in {duration:.2f}s (success={merged_state[output_key]['success']}) "
                 f"({len(team_result.member_results)} members)"
             )
 
@@ -288,37 +298,26 @@ class TeamStep:
             error_msg = f"Team step '{self.id}' timed out after {duration:.2f}s"
             logger.warning(error_msg)
 
-            if self.config.continue_on_error:
-                state["_error"] = error_msg
-                state["_timeout"] = True
-                if "_node_results" not in state:
-                    state["_node_results"] = {}
-                state["_node_results"][self.id] = {
-                    "success": False,
-                    "error": error_msg,
-                    "duration_seconds": duration,
-                }
-                return state
-            else:
+            if not self.config.continue_on_error:
                 raise
+            state["_timeout"] = True
+            error = error_msg
 
         except Exception as e:
             duration = time.time() - start_time
             error_msg = f"Team step '{self.id}' failed: {e}"
             logger.error(error_msg, exc_info=True)
 
-            if self.config.continue_on_error:
-                state["_error"] = error_msg
-                if "_node_results" not in state:
-                    state["_node_results"] = {}
-                state["_node_results"][self.id] = {
-                    "success": False,
-                    "error": str(e),
-                    "duration_seconds": duration,
-                }
-                return state
-            else:
+            if not self.config.continue_on_error:
                 raise
+            error = str(e)
+
+        # Overwrite stale results even when the graph is allowed to continue.
+        failure = {"success": False, "error": error, "duration_seconds": duration}
+        state.update(_error=error_msg, team_success=False, team_output="")
+        state.setdefault("_node_results", {})[self.id] = failure
+        state[self.config.output_key] = dict(failure)
+        return state
 
     def _build_goal(self, graph_state: Dict[str, Any]) -> str:
         """Build goal with context substitution.
@@ -391,79 +390,22 @@ class TeamStep:
                     return candidate
             return None
 
-        execute_team_config = _get_explicit_callable("execute_team_config")
-        if execute_team_config is not None:
-            result = execute_team_config(team_config)
-            if inspect.isawaitable(result):
-                return await result
-            return result
-
-        run = _get_explicit_callable("run")
-        if run is not None:
-            result = run(team_config)
-            if inspect.isawaitable(result):
-                return await result
-            return result
-
-        # Fallback for lightweight coordinators
-        from victor.teams.types import TeamResult, MemberResult
-
-        return TeamResult(
-            success=True,
-            final_output=f"Team '{team_config.name}' executed with {len(team_config.members)} members",
-            member_results={
-                m.id: MemberResult(
-                    member_id=m.id,
-                    success=True,
-                    output=f"Member {m.name} completed task",
-                )
-                for m in team_config.members
-            },
-            formation=team_config.formation,
-        )
+        execute = _get_explicit_callable("execute_team_config") or _get_explicit_callable("run")
+        if execute is None:
+            raise TypeError("Team coordinator has no execution capability")
+        result = execute(team_config)
+        if inspect.isawaitable(result):
+            result = await result
+        return self._coerce_team_result(result, formation=team_config.formation)
 
     @staticmethod
     def _coerce_team_result(result: Any, *, formation: TeamFormation) -> "TeamResult":
-        """Normalize follow-up execution results into workflow ``TeamResult``."""
-        from victor.teams.types import MemberResult, TeamResult
-
+        """Normalize coordinator results into workflow ``TeamResult``."""
         if isinstance(result, TeamResult):
             return result
         if not isinstance(result, Mapping):
-            raise TypeError("team follow-up execution must return a mapping or TeamResult")
-
-        raw_member_results = result.get("member_results", {})
-        member_results: Dict[str, MemberResult] = {}
-        if isinstance(raw_member_results, Mapping):
-            for member_id, member_result in raw_member_results.items():
-                key = str(member_id)
-                if isinstance(member_result, MemberResult):
-                    member_results[key] = member_result
-                elif isinstance(member_result, Mapping):
-                    member_results[key] = MemberResult(
-                        member_id=str(member_result.get("member_id") or key),
-                        success=bool(member_result.get("success", False)),
-                        output=str(member_result.get("output", "")),
-                        error=member_result.get("error"),
-                        metadata=dict(member_result.get("metadata") or {}),
-                        tool_calls_used=int(member_result.get("tool_calls_used", 0)),
-                        duration_seconds=float(member_result.get("duration_seconds", 0.0)),
-                        discoveries=list(member_result.get("discoveries") or []),
-                    )
-
-        return TeamResult(
-            success=bool(result.get("success", False)),
-            final_output=str(result.get("final_output", "")),
-            member_results=member_results,
-            formation=formation,
-            total_tool_calls=int(result.get("total_tool_calls", 0)),
-            total_duration=float(result.get("total_duration", 0.0)),
-            communication_log=list(result.get("communication_log", [])),
-            shared_context=dict(result.get("shared_context", {})),
-            consensus_achieved=result.get("consensus_achieved"),
-            consensus_rounds=result.get("consensus_rounds"),
-            error=result.get("error"),
-        )
+            raise TypeError("team execution must return a mapping or TeamResult")
+        return team_result_from_mapping(result, formation=formation)
 
     def _merge_team_result(
         self,

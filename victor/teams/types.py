@@ -967,6 +967,8 @@ class TeamResult:
     paused_member_id: Optional[str] = None
     approval_request: Optional[Dict[str, Any]] = None
     thread_id: Optional[str] = None
+    paused_member_ids: Optional[List[str]] = None
+    awaiting_approvals: Optional[List[Dict[str, Any]]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -988,6 +990,10 @@ class TeamResult:
                 approval_request=self.approval_request,
                 thread_id=self.thread_id,
             )
+        if self.paused_member_ids is not None:
+            result["paused_member_ids"] = self.paused_member_ids
+        if self.awaiting_approvals is not None:
+            result["awaiting_approvals"] = self.awaiting_approvals
         return result
 
 

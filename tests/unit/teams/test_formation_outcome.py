@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from victor.teams.formation_outcome import aggregate_member_results, apply_pause_status
+from victor.teams.formation_outcome import (
+    aggregate_member_results,
+    apply_pause_status,
+    team_control_metadata,
+)
 from victor.teams.types import MemberResult, TeamFormation
 
 
@@ -85,6 +89,23 @@ class TestAggregation:
 
 
 class TestPauseStatus:
+    def test_terminal_status_is_not_reopened_by_stale_approval_data(self):
+        result = {"status": "cancelled", "paused_member_id": "one", "thread_id": "ab"}
+        assert team_control_metadata(result) == result
+
+    def test_non_durable_concurrent_members_preserve_each_request(self):
+        members = {
+            key: {"metadata": {"awaiting_approval": True, "approval_request": {"id": key}}}
+            for key in ("one", "two")
+        }
+        control = team_control_metadata({"member_results": members})
+        assert control["status"] == "awaiting_approval"
+        assert control["paused_member_ids"] == ["one", "two"]
+        assert [item["approval_request"]["id"] for item in control["awaiting_approvals"]] == [
+            "one",
+            "two",
+        ]
+
     def test_single_member_pause(self):
         result = {"success": True}
         apply_pause_status(

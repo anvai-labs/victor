@@ -79,7 +79,11 @@ from victor.teams.workspace_isolation import (
     WorkspaceMaterializationOutcome,
 )
 from victor.teams import delegate_contracts
-from victor.teams.formation_outcome import aggregate_member_results, apply_pause_status
+from victor.teams.formation_outcome import (
+    aggregate_member_results,
+    apply_pause_status,
+    team_result_from_mapping,
+)
 from victor.teams.worktree_runtime import (
     WorktreeExecutionPlan,
     WorktreeMaterializationSession,
@@ -1928,32 +1932,7 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
         formation: TeamFormation,
     ) -> TeamResult:
         """Convert ``execute_task``'s dict result into a ``TeamResult``."""
-        raw_formation = result.get("formation")
-        try:
-            effective_formation = (
-                raw_formation
-                if isinstance(raw_formation, TeamFormation)
-                else TeamFormation(str(raw_formation))
-            )
-        except (TypeError, ValueError):
-            effective_formation = formation
-        return TeamResult(
-            success=bool(result.get("success", False)),
-            final_output=str(result.get("final_output", "")),
-            member_results=dict(result.get("member_results", {})),
-            formation=effective_formation,
-            total_tool_calls=int(result.get("total_tool_calls", 0)),
-            total_duration=float(result.get("total_duration", 0.0)),
-            communication_log=list(result.get("communication_log", [])),
-            shared_context=dict(result.get("shared_context", {})),
-            consensus_achieved=result.get("consensus_achieved"),
-            consensus_rounds=result.get("consensus_rounds"),
-            error=result.get("error"),
-            status=result.get("status"),
-            paused_member_id=result.get("paused_member_id"),
-            approval_request=result.get("approval_request"),
-            thread_id=result.get("thread_id"),
-        )
+        return team_result_from_mapping(result, formation=formation)
 
     async def execute_team_config(
         self,
