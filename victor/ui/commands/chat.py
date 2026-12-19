@@ -921,7 +921,7 @@ def chat(
     enable_planning: Optional[bool] = typer.Option(
         None,
         "--planning/--no-planning",
-        help="Enable structured planning for complex multi-step tasks.",
+        help="Force structured planning on every turn, or disable it. Omit for automatic selection.",
         rich_help_panel="Advanced Agent Behavior",
     ),
     planning_model: Optional[str] = typer.Option(

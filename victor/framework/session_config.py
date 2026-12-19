@@ -323,7 +323,7 @@ class SessionConfig:
         compaction: Compaction threshold overrides.
         smart_routing: Smart provider routing overrides.
         tool_output: Tool output preview/pruning overrides.
-        planning_enabled: Enable structured planning for complex tasks.
+        planning_enabled: True forces every turn, False disables planning, None selects automatically.
         planning_model: Override model for planning tasks.
         mode: Initial operational mode (build, plan, review, delegate, explore).
         show_reasoning: Show LLM reasoning/thinking content.
@@ -479,7 +479,7 @@ class SessionConfig:
             fallback_chain: Fallback provider chain.
             tool_preview: Show tool output previews.
             enable_pruning: Enable broader tool output pruning.
-            planning_enabled: Enable structured planning.
+            planning_enabled: Force structured planning, disable it, or omit for AUTO.
             planning_model: Override model for planning.
             mode: Operational mode (build, plan, review, delegate, explore).
             show_reasoning: Show LLM reasoning.

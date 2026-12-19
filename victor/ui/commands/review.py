@@ -157,6 +157,52 @@ async def _run_review(
     return 2
 
 
+@review_app.command("board")
+def review_board(
+    packet: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True),
+    reviewers: str = typer.Option(..., "--reviewers", help="2-6 distinct provider:model pairs."),
+    timeout_seconds: int = typer.Option(180, "--timeout", min=1),
+    policy: Optional[Path] = typer.Option(
+        None,
+        "--policy",
+        exists=True,
+        dir_okay=False,
+        help="Trusted review policy outside the candidate checkout.",
+    ),
+    revision: Optional[str] = typer.Option(
+        None, "--revision", help="Expected full revision from trusted CI."
+    ),
+) -> None:
+    """Evaluate a JSON evidence packet. Exit 0 only for approved completed work."""
+    import json
+    from victor.framework.evidence_board import MAX_BYTES, run_board
+
+    def read_input(path: Path) -> str:
+        if not path.is_file():
+            raise ValueError("regular file required")
+        with path.open("rb") as stream:
+            return stream.read(MAX_BYTES + 1).decode("utf-8")
+
+    specs = _parse_reviewers(reviewers)
+    try:
+        result = asyncio.run(
+            run_board(
+                read_input(packet),
+                specs,
+                timeout_seconds=timeout_seconds,
+                policy_raw=read_input(policy) if policy is not None else None,
+                revision=revision,
+            )
+        )
+    except (OSError, ValueError, RecursionError, RuntimeError) as exc:
+        typer.echo(f"board incomplete: {type(exc).__name__}; check packet and routes", err=True)
+        raise typer.Exit(2) from exc
+    typer.echo(json.dumps(result, sort_keys=True))
+    raise typer.Exit(
+        {"APPROVE": 0, "REQUEST_CHANGES": 1, "CANDIDATES": 3}.get(result["verdict"], 2)
+    )
+
+
 @review_app.command("pr")
 def review_pr(
     pr_number: int = typer.Argument(..., help="Pull request number."),

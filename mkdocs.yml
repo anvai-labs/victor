@@ -166,6 +166,7 @@ nav:
   - User Guide:
       - user-guide/index.md
       - CLI Reference: user-guide/cli-reference.md
+      - Evidence Board: user-guide/evidence-board.md
       - Providers: user-guide/providers.md
       - Tools: user-guide/tools.md
       - Workflows: user-guide/workflows.md
