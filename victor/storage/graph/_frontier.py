@@ -4,7 +4,7 @@
 `DuckDBGraphStore._select_frontier_edges` were byte-identical 41-line copies
 (jscpd + supervised dedup, round 7) differing in exactly three tokens: the
 connection type, the edge-table name, and the metadata decoder (stdlib json
-vs orjson). The one implementation lives here, parameterized by those three
+vs Victor's JSON facade). The implementation is parameterized by those three
 differences; each store keeps a one-line delegate so signatures, connection
 typing, and the stores' differing caller-wrapping (worker offload vs
 direct-under-lock) are unchanged.
@@ -30,7 +30,7 @@ def select_frontier_edges(
     """One-hop edges FROM the frontier nodes, as (edge, neighbor_id) pairs.
 
     ``table`` is the edge table name; ``decode_metadata`` decodes the
-    metadata column (orjson for duckdb, stdlib json for sqlite — both
+    metadata column (Victor's strict decoder for duckdb, stdlib json for sqlite — both
     backends must keep their existing decoder, not silently share one).
     """
 
