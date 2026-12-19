@@ -102,6 +102,56 @@ For consequential decisions, require independently reproduced checks and account
 human review. Measure false approvals, missed defects and abstentions on known-good
 and deliberately broken examples before treating diversity as an improvement.
 
+## Pin a completed-work decision in trusted CI
+
+For release decisions, **require both flags** below in a protected job. Without them
+`board` remains an advisory review and can return exit 0 without provenance. Run a
+trusted installation, not code supplied by the candidate. Use the exact head SHA
+from the CI event, not an identifier chosen by the packet author.
+
+```bash
+victor review board packet.json --reviewers "$panel" \
+  --policy "$TRUSTED_POLICY" --revision "$EXPECTED_HEAD" > report.json
+```
+
+A protected collector should assemble a separate manifest from the actual checkout,
+check results and route inventory. This is its shape for the example above (replace
+placeholders, including both model IDs):
+
+```json
+{
+  "repository":"owner/repo", "revision":"FULL_LOWERCASE_HEAD_SHA",
+  "packet_sha256":"SHA256_OF_EXACT_PACKET_BYTES",
+  "sources": {
+    "patch":{"kind":"artifact","location":"validator.py:9-10","sha256":"PATCH_TEXT_SHA256"},
+    "ci":{"kind":"check","command":"pytest -q tests/test_validator.py::test_empty_no_save","exit_code":0,"sha256":"CI_TEXT_SHA256"}
+  },
+  "bindings":{"C1":"patch","C2":"ci"},
+  "routes":[
+    {"provider":"lmstudio","model":"YOUR_MODEL_A","family":"family-a","upstream":"host-a"},
+    {"provider":"vllm","model":"YOUR_MODEL_B","family":"family-b","upstream":"host-b"}
+  ]
+}
+```
+
+Use lowercase hex SHA-256 of the trusted excerpt's UTF-8 bytes (no JSON quoting
+or added newline). Do not generate trusted checksums from an untrusted packet.
+The policy is bounded to 65,536 bytes. Pin every source and bind each criterion
+to one required supporting source. At least one bound source must be a check.
+Any nonzero check exit blocks **before** inference, even if other checks passed.
+Use actual pass/fail gate outcomes, not raw expected-negative command exits.
+Contrary evidence can come from any source. A packet, revision, route order,
+source or diversity mismatch fails closed. Family and upstream labels are distinct
+within each dimension; use canonical lowercase inventory IDs, not credential URLs.
+
+The report's `provenance` records the policy digest, repository, revision, failed
+check IDs and declared route identities. Verify the expected repository, packet
+and trusted policy digests independently before accepting an approval. An absent
+`provenance` is **not** a pinned review. Keep the manifest and original CI records.
+Victor never executes manifest commands or dereferences locations. This verifies
+consistency with the trusted record, not signatures, live execution or the actual
+upstream identity. A forged or stale trusted record invalidates the decision.
+
 ## Reproduce the offline smoke
 
 From a development checkout with the Sandhi binding installed:

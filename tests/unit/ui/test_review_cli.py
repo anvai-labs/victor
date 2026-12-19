@@ -30,7 +30,8 @@ def test_board_cli(tmp_path, monkeypatch, decision, code):
     import json
     from victor.framework import evidence_board
 
-    async def fake(raw, specs, *, timeout_seconds):
+    async def fake(raw, specs, *, timeout_seconds, policy_raw, revision):
+        assert policy_raw is None and revision is None
         assert raw == "packet" and len(specs) == 2 and timeout_seconds == 9
         return {"verdict": decision}
 

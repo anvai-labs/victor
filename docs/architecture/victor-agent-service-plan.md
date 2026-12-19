@@ -67,6 +67,19 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
+- **BOARD-02 — LOCAL_PASS** (P0, Astra, `feat/evidence-board`, `da84a408c`, PR #2075):
+  13 RED tests for operator pins and failed-check veto; GREEN 213 selected tests,
+  234 guards, 42,790 collected, independent review PASS. Host audits reproduced
+  the orjson and cross-spawn advisories; reused the byte-identical reviewed fixes
+  from #2074. Next: `gh pr checks 2075`. Route family and upstream remain operator
+  declarations, not runtime attestation; preserve CI artifacts outside the checkout.
+- **MODE-03 — TODO** (P1 after MODE-02): web/CLI/API/VS Code mode parity;
+  separate delegation preparation from authorized execution. Require provider-backed
+  completion/adherence trials for all five modes, with independent evidence review.
+- **MODE-04 — TODO** (P2): profile policy and JSON serialization on representative
+  workloads before decomposing runtime services by policy, execution, presentation
+  and evidence ownership. Preserve guard limits and compare end-to-end latency.
+
 - **BOARD-01 — LOCAL_PASS** (2026-12-19): operator evidence panel, owner
   Astra, `feat/evidence-board` from fetched `origin/develop` `7dd599f56`.
   Independent of #2074. RED: missing module, four CLI failures, then a late

@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from victor.framework.board_policy import BoardPolicy
 from victor.framework.review import (
     ReviewerSpec,
     _unique_object,
@@ -56,9 +57,12 @@ _TASKS = {
 _LENSES = ("requirements", "counterexamples", "operability", "security", "cost", "maintainability")
 
 
-def _prompt(packet: Packet, lens: str) -> str:
+def _prompt(packet: Packet, lens: str, policy: BoardPolicy | None) -> str:
+    rules = ""
+    if policy:
+        rules = f"For support use these required criterion-to-source IDs: {json.dumps(policy.bindings)}. "
     return (
-        f"{_TASKS[packet.stage]} Focus on {lens}, but assess every criterion. "
+        rules + f"{_TASKS[packet.stage]} Focus on {lens}, but assess every criterion. "
         'Return only JSON: {"analysis":"your independent answer","checks":{"criterion ID":'
         '{"status":"support|oppose|unknown","source":"source ID","quote":"verbatim excerpt",'
         '"reason":"explanation"}}}. Use exactly one check per criterion. Support only if the '
@@ -68,7 +72,9 @@ def _prompt(packet: Packet, lens: str) -> str:
     )
 
 
-def _verified(packet: Packet, spec: ReviewerSpec, response: CompletionResponse) -> Assessment:
+def _verified(
+    packet: Packet, spec: ReviewerSpec, response: CompletionResponse, policy: BoardPolicy | None
+) -> Assessment:
     if (
         response.model != spec.model
         or response.tool_calls
@@ -82,7 +88,9 @@ def _verified(packet: Packet, spec: ReviewerSpec, response: CompletionResponse) 
     )
     if assessment.checks.keys() != packet.criteria.keys():
         raise ValueError("incomplete coverage")
-    for check in assessment.checks.values():
+    for key, check in assessment.checks.items():
+        if policy and check.status == "support" and check.source != policy.bindings[key]:
+            raise ValueError("support from unbound source")
         if check.quote not in packet.sources.get(check.source, ""):
             raise ValueError("unverified citation")
     return assessment
@@ -109,7 +117,13 @@ async def _ask(spec: ReviewerSpec, prompt: str) -> CompletionResponse:
 
 
 async def run_board(
-    raw: str, reviewers: Sequence[ReviewerSpec], *, timeout_seconds: int = 180, ask: Ask = _ask
+    raw: str,
+    reviewers: Sequence[ReviewerSpec],
+    *,
+    timeout_seconds: int = 180,
+    ask: Ask = _ask,
+    policy_raw: str | None = None,
+    revision: str | None = None,
 ) -> dict[str, Any]:
     """Preserve dissent and incomplete seats; never synthesize a vote from prose."""
     specs = tuple(reviewers)
@@ -126,6 +140,23 @@ async def run_board(
     ):
         raise ValueError("use distinct registered providers and model IDs")
     packet = Packet.model_validate(json.loads(raw, object_pairs_hook=_unique_object))
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    report: dict[str, Any] = {"version": 1, "stage": packet.stage, "packet_sha256": digest}
+    policy = None
+    if policy_raw is not None or revision is not None:
+        if not policy_raw or not revision or packet.stage != "review":
+            raise ValueError("pinned review requires policy and revision")
+        policy = BoardPolicy.verify(
+            policy_raw,
+            revision=revision,
+            packet_sha256=digest,
+            sources=packet.sources,
+            criteria=packet.criteria,
+            reviewers=specs,
+        )
+        report["provenance"] = policy.provenance(policy_raw)
+        if report["provenance"]["failed_checks"]:
+            return {**report, "verdict": "REQUEST_CHANGES", "members": []}
     members = [
         {"provider": s.provider, "model": s.model, "lens": _LENSES[i], "error": "timeout"}
         for i, s in enumerate(specs)
@@ -138,8 +169,8 @@ async def run_board(
     async def assess(index: int, spec: ReviewerSpec) -> None:
         member = members[index]
         try:
-            response = await ask(spec, _prompt(packet, member["lens"]))
-            assessment = _verified(packet, spec, response)
+            response = await ask(spec, _prompt(packet, member["lens"], policy))
+            assessment = _verified(packet, spec, response, policy)
             # A transport may finish during cancellation or suppress it. A late
             # response is not a vote, even if it contains perfectly valid JSON.
             if budget.expired() or loop.time() >= deadline:
@@ -164,10 +195,4 @@ async def run_board(
         s == "support" for s in statuses
     ):
         verdict = "APPROVE" if packet.stage == "review" else "CANDIDATES"
-    return {
-        "version": 1,
-        "stage": packet.stage,
-        "packet_sha256": hashlib.sha256(raw.encode()).hexdigest(),
-        "verdict": verdict,
-        "members": members,
-    }
+    return {**report, "verdict": verdict, "members": members}
