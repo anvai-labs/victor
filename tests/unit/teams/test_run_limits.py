@@ -238,3 +238,12 @@ async def test_reflection_context_agents_are_bounded_by_the_team_budget():
 
     assert [cap for _, cap in log] == [5, 5, 2]
     assert not result.success
+
+
+async def test_limit_violation_outranks_the_member_error_it_caused():
+    """Budget exhaustion is the root cause even when the formation also reports a failure."""
+    log: List[Any] = []
+    ids = ["a", "b"]
+    result = await _run(_config(ids, total_tool_budget=5), [_Worker(i, log) for i in ids])
+    assert result.member_results["b"].error == "Team tool budget exhausted"
+    assert not result.success and result.error == "Team tool budget exhausted"
