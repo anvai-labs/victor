@@ -89,7 +89,23 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
-- **FORM-07 — ACTIVE** (Astra, `feat/plan-reflection`, `e4a802f99`):
+- **FORM-08 — ACTIVE** (Astra, `fix/formation-failure-semantics`, `168337a0d`):
+  Debate, handoff, group chat and dynamic routing qualified through the real
+  coordinator. Their success semantics were already strict (JSON turn contracts, failed
+  members raise, debate requires a judge), but every failed team result had an empty
+  `error`, and conversations/ensembles returned the failure reason or last partial turn
+  as `final_output`. RED: 17 (aggregation contract plus coordinator scenarios: handoff
+  max_turns, malformed JSON, failed debate speaker, failed routed member). GREEN:
+  `aggregate_member_results` returns an error for every failure (first failed member,
+  all for PARALLEL, consensus, or the formation reason) and empty output for failed
+  conversations/ensembles; other partial outputs unchanged. Decision: no plan presets for
+  debate/routing/handoff; they need member JSON contracts planner subagents do not emit
+  and no coding use case yet justifies them. Review 1 blocks resolved: conversation output
+  becomes the error only for error/capture_error terminations (member failures otherwise
+  reported); a declared-limit violation now outranks the member error it caused (not a
+  deadline); docs narrowed (PARALLEL keeps its failure summary output).
+- **FORM-07 — MERGED** ([#2086](https://github.com/anvai-labs/victor/pull/2086),
+  `168337a0d`, reviewed `58c5c1de8`, 2026-12-19; not released):
   Opt-in coding-plan reflection with bounded acceptance. Probe of the real coordinator:
   a generator whose run reported failure was critiqued and accepted (team success), and
   exhausted unsatisfied rounds still reported success. RED: 6 tests. GREEN: context

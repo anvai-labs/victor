@@ -879,7 +879,7 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
                 worktree_session=worktree_session,
             )
 
-            success, final_output, total_tool_calls = aggregate_member_results(
+            success, final_output, total_tool_calls, error = aggregate_member_results(
                 active_formation, member_results_list, effective_context
             )
 
@@ -888,6 +888,7 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
                 "success": success,
                 "member_results": member_results,
                 "final_output": final_output,
+                **({"error": error} if error else {}),
                 "formation": active_formation.value,
                 "total_tool_calls": total_tool_calls,
                 "communication_log": list(self._active_message_history()),
@@ -2019,7 +2020,9 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
         except TimeoutError:
             if not deadline.expired():
                 raise
-        if result is None or deadline.expired():
+        # Decided once: the timeout result and limit precedence must agree.
+        timed_out = result is None or deadline.expired()
+        if timed_out:
             # Also covers a member that swallowed cancellation and returned late.
             # Partial output after the deadline is not a completed team result.
             result = {
@@ -2030,12 +2033,11 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
                 "formation": config.formation.value,
                 "total_tool_calls": limits.tool_calls,
             }
-        if limits.violation and result.get("success") is not False:
+        if limits.violation and not timed_out:
             # A refused or over-budget member run means the team did not complete its work
             # within its declared limits, even when a formation tolerates partial success.
+            # The declared limit is the root cause, so it outranks any other error.
             result = {**result, "success": False, "error": limits.violation}
-        elif limits.violation and not result.get("error"):
-            result = {**result, "error": limits.violation}
         return self._dict_result_to_team_result(result, formation=config.formation)
 
     # =========================================================================

@@ -38,8 +38,13 @@ def aggregate_member_results(
     active_formation: TeamFormation,
     member_results_list: List[MemberResult],
     effective_context: Mapping[str, Any],
-) -> Tuple[bool, str, int]:
-    """Return ``(success, final_output, total_tool_calls)`` for a formation run."""
+) -> Tuple[bool, str, int, Optional[str]]:
+    """Return ``(success, final_output, total_tool_calls, error)`` for a formation run.
+
+    A failed outcome always carries an ``error``. Failure reasons are never returned as
+    ``final_output``; formations whose failure has no completed product (conversations,
+    ensembles) return an empty output.
+    """
     # Build final output
     if not member_results_list:
         success = False
@@ -77,17 +82,28 @@ def aggregate_member_results(
         if "consensus_decision" in metadata:
             final_output = metadata["consensus_decision"]
 
+    reason: Optional[str] = None
     if member_results_list and "ensemble_success" in member_results_list[0].metadata:
         metadata = member_results_list[0].metadata
         success = bool(metadata["ensemble_success"]) and all(r.success for r in member_results_list)
-        final_output = metadata["ensemble_decision"] if success else metadata["ensemble_error"]
+        final_output = metadata["ensemble_decision"] if success else ""
+        reason = None if success else str(metadata.get("ensemble_error") or "Ensemble failed")
 
     if member_results_list and "conversation_success" in member_results_list[0].metadata:
         metadata = member_results_list[0].metadata
         success = bool(metadata["conversation_success"]) and all(
             r.success for r in member_results_list
         )
-        final_output = metadata["conversation_output"]
+        final_output = metadata["conversation_output"] if success else ""
+        termination = metadata.get("conversation_termination")
+        if success:
+            reason = None
+        elif termination == "max_turns":
+            reason = "Conversation ended at max_turns without completion"
+        elif termination in ("error", "capture_error"):
+            # Only these terminations store the failure reason in conversation_output;
+            # otherwise it is turn content and the failed member explains the outcome.
+            reason = str(metadata.get("conversation_output") or "Conversation failed")
 
     if (
         active_formation == TeamFormation.REFLECTION
@@ -101,7 +117,20 @@ def aggregate_member_results(
         )
         final_output = metadata["reflection_output"]
 
-    return success, final_output, total_tool_calls
+    error = None if success else (reason or _failure_reason(active_formation, member_results_list))
+    return success, final_output, total_tool_calls, error
+
+
+def _failure_reason(formation: TeamFormation, results: List[MemberResult]) -> str:
+    """Explain a failed outcome from the members that did not deliver."""
+    if not results:
+        return "Team produced no member results"
+    failed = [f"{r.member_id}: {r.error or 'execution failed'}" for r in results if not r.success]
+    if failed:
+        return failed[0] if formation != TeamFormation.PARALLEL else "; ".join(failed)
+    if formation == TeamFormation.CONSENSUS:
+        return "Consensus was not achieved"
+    return "Team did not complete"
 
 
 def team_result_from_mapping(result: Mapping[str, Any], *, formation: TeamFormation) -> TeamResult:

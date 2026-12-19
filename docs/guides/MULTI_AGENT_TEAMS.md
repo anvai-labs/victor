@@ -53,6 +53,15 @@ a critique: with `reflection_verdict_format: json` it fails the team, while the 
 format records the round as not satisfied. Coding-plan reflection steps always use JSON
 verdicts and additionally require the critic's acceptance (see the CLI reference).
 
+A failed `TeamResult` always explains itself in `error`. In order of precedence: a
+violated team limit (budget, run limit or deadline), a conversation or ensemble failure
+reason (for example "Conversation ended at max_turns without completion"), the first
+failed member as `member_id: error` (every failed member for `PARALLEL`), or "Consensus
+was not achieved". Conversation formations (`GROUP_CHAT`, `DEBATE`, `HANDOFF`) and
+ensembles return an empty `final_output` when they fail; the transcript remains in the
+member results. Other formations keep their documented partial output on failure: the
+successful sequential stages, or the `PARALLEL` member-failure summary.
+
 ## Team configuration
 
 `Agent.create_team` takes `name`, `goal`, and a list of `TeamMemberSpec` objects.
