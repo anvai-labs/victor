@@ -285,6 +285,23 @@ class TestExecutionPlan:
         step = sample_plan.get_step("nonexistent")
         assert step is None
 
+    def test_checkpoint_waits_for_prior_work_and_runs_alone(self):
+        first = PlanStep(id="first", description="Investigate")
+        gate = PlanStep(id="gate", description="Confirm", execution="approval")
+        later = PlanStep(id="later", description="Implement")
+        plan = ExecutionPlan(id="p", goal="Check", steps=[first, gate, later])
+        assert plan.get_ready_steps() == [first]
+        first.status = StepStatus.IN_PROGRESS
+        assert plan.get_ready_steps() == []
+        first.status = StepStatus.COMPLETED
+        assert plan.get_ready_steps() == [gate]
+        gate.status = StepStatus.IN_PROGRESS
+        assert plan.get_ready_steps() == []
+        gate.status = StepStatus.FAILED
+        assert plan.get_ready_steps() == []
+        gate.status = StepStatus.COMPLETED
+        assert plan.get_ready_steps() == [later]
+
     def test_get_ready_steps_initial(self, sample_plan):
         """Test ready steps at start (only step without deps)."""
         ready = sample_plan.get_ready_steps()
@@ -511,6 +528,23 @@ class TestAutonomousPlanner:
         mock.set_system_prompt = MagicMock()
         mock.chat = AsyncMock()
         return mock
+
+    @pytest.mark.parametrize("parallel", [False, True])
+    async def test_standalone_planner_refuses_checkpoint_as_ordinary_work(
+        self, mock_orchestrator, parallel
+    ):
+        planner = AutonomousPlanner(mock_orchestrator)
+        plan = ExecutionPlan(
+            id="test",
+            goal="Approve",
+            steps=[
+                PlanStep(id="gate", description="Approve", execution="checkpoint"),
+            ],
+        )
+        result = await planner.execute_plan(plan, auto_approve=True, parallel=parallel)
+        assert not result.success
+        assert "checkpoint" in result.final_output.lower()
+        mock_orchestrator.chat.assert_not_awaited()
 
     def test_initialization(self, mock_orchestrator):
         """Test planner initialization."""

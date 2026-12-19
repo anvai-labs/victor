@@ -763,6 +763,12 @@ class ReadableTaskPlan(BaseModel):
         for step in result:
             if not isinstance(step, dict):
                 continue
+            checkpoint = PlanStep.checkpoint_kind(
+                step.get("exec"), step.get("execution"), step.get("type")
+            )
+            if checkpoint:
+                step["exec"] = checkpoint
+                continue
             if step.get("exec") or step.get("execution"):
                 continue
             desc = str(step.get("desc", step.get("description", "")))
@@ -1503,9 +1509,8 @@ class ReadableTaskPlan(BaseModel):
                 dependencies = [str(d) for d in deps if str(d) != step_id]
 
         # Optional 6th element: explicit execution node type
-        execution = ""
-        if len(step_data) > 5:
-            execution = str(step_data[5]).lower()
+        execution = str(step_data[5]).lower() if len(step_data) > 5 else ""
+        execution = PlanStep.checkpoint_kind(execution, step_type_str) or execution
         if not execution and step_type == StepType.REVIEW:
             execution = _infer_exec_type(description) or ""
 

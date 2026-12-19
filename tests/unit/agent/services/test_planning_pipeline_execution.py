@@ -69,7 +69,7 @@ class _ScriptedAdapter:
         self.script = {k: list(v) for k, v in script.items()}
         self.calls = []
 
-    def should_use_team(self, plan):
+    def should_use_team(self, plan, *, execution_plan):
         return True
 
     async def execute_step(self, *, plan, execution_plan, step, root_session_id, plan_state):
@@ -83,7 +83,11 @@ class _ScriptedAdapter:
 def _install_adapter(monkeypatch, adapter):
     import victor.agent.planning.team_execution as team_execution_module
 
-    monkeypatch.setattr(team_execution_module, "PlanningTeamExecutionAdapter", lambda orch: adapter)
+    def make_adapter(orch, *, approval_callback):
+        assert approval_callback is None
+        return adapter
+
+    monkeypatch.setattr(team_execution_module, "PlanningTeamExecutionAdapter", make_adapter)
 
 
 class TestTeamPipelineExecution:
@@ -741,7 +745,7 @@ class TestFailedDependencySkipping:
 
 
 class TestPlanApprovalPrompt:
-    async def test_non_interactive_stdin_auto_approves(self, monkeypatch):
+    async def test_required_prompt_denies_non_interactive_stdin(self, monkeypatch):
         import io
 
         coordinator, _ = _coordinator()
@@ -751,5 +755,5 @@ class TestPlanApprovalPrompt:
 
         approved = await coordinator._request_plan_approval(plan, console)
 
-        assert approved is True
-        console.print.assert_called()
+        assert approved is False
+        console.print.assert_called_with("[yellow]Plan requires approval; no interactive stdin.[/]")

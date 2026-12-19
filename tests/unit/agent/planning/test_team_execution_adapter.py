@@ -1655,8 +1655,9 @@ async def test_loop_node_no_early_stop_without_exit_criteria():
 
 
 @pytest.mark.asyncio
-async def test_approval_node_auto_approves_when_no_callback():
-    """Approval node succeeds immediately (auto-approve) when no callback is set."""
+@pytest.mark.parametrize("execution", ["approval", "compute", "tool"])
+async def test_approval_node_denies_when_no_callback(execution):
+    """Headless operation is not consent, even for a previously approved plan."""
     from victor.agent.planning.base import PlanStep, StepType
 
     adapter = PlanningTeamExecutionAdapter(orchestrator=SimpleNamespace())
@@ -1664,7 +1665,8 @@ async def test_approval_node_auto_approves_when_no_callback():
         id="A",
         description="Review findings before applying fixes",
         step_type=StepType.REVIEW,
-        execution="approval",
+        execution=execution,
+        context={"execution": "checkpoint"},
     )
     plan = ReadableTaskPlan(
         name="ap",
@@ -1674,11 +1676,30 @@ async def test_approval_node_auto_approves_when_no_callback():
     )
     ep = plan.to_execution_plan()
 
-    result = await adapter._execute_approval_node(step, {})
+    result = await adapter.execute_step(plan=plan, execution_plan=ep, step=step)
 
-    assert result.success is True
-    assert result.metadata["approved"] is True
-    assert result.metadata["auto_approved"] is True
+    assert result.success is False
+    assert result.metadata["approved"] is False
+    assert "unavailable" in result.error.lower()
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [("false", ""), (1, ""), (True, None), [True, ""], None, RuntimeError("private-detail")],
+)
+async def test_checkpoint_rejects_invalid_or_failed_decisions(decision):
+    async def decide(step, context):
+        if isinstance(decision, Exception):
+            raise decision
+        return decision
+
+    adapter = PlanningTeamExecutionAdapter(SimpleNamespace(), approval_callback=decide)
+    step = PlanStep(id="g", description="Check", step_type=StepType.REVIEW, execution="checkpoint")
+    result = await adapter._execute_approval_node(step, {})
+    assert result.success is False
+    assert result.metadata["approved"] is False
+    assert not result.output
+    assert "private-detail" not in str(result)
 
 
 @pytest.mark.asyncio

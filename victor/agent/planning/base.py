@@ -156,6 +156,19 @@ class PlanStep:
                 tool.strip() for tool in self.allowed_tools.split(",") if tool.strip()
             ]
 
+    @staticmethod
+    def checkpoint_kind(*declarations: object) -> str:
+        """Never let another execution alias mask an explicit decision node."""
+        for value in declarations:
+            if isinstance(value, str) and value.strip().lower() in {"approval", "checkpoint"}:
+                return value.strip().lower()
+        return ""
+
+    @property
+    def is_checkpoint(self) -> bool:
+        """A human decision node is distinct from ordinary plan-level approval."""
+        return bool(self.checkpoint_kind(self.execution, self.context.get("execution")))
+
     def is_ready(
         self,
         completed_steps: Set[str],
@@ -358,7 +371,21 @@ class ExecutionPlan:
         # the LLM referencing a base ID like "7" when the plan only has branch IDs "7a"/"7b".
         # Pass 7 of _enrich_step_dicts normalizes these at parse time; this is the fallback.
         valid_ids = {s.id for s in self.steps}
-        return [s for s in self.steps if s.is_ready(satisfied, valid_ids)]
+        ready = []
+        prior_complete = True
+        for step in self.steps:
+            if step.is_checkpoint and step.status != StepStatus.COMPLETED:
+                # A checkpoint is an ordered barrier, not just another parallel task.
+                # Earlier work drains first. A failed or blocked decision never releases
+                # later steps, even if the generated plan omitted dependency edges.
+                if prior_complete and step.is_ready(satisfied, valid_ids):
+                    ready.append(step)
+                break
+            if step.status not in (StepStatus.COMPLETED, StepStatus.SKIPPED):
+                prior_complete = False
+            if step.is_ready(satisfied, valid_ids):
+                ready.append(step)
+        return ready
 
     def get_completed_steps(self) -> List[PlanStep]:
         """Get all completed steps."""

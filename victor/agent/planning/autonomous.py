@@ -467,6 +467,15 @@ class AutonomousPlanner:
         """
         logger.info(f"Executing plan {plan.id} ({len(plan.steps)} steps)")
 
+        if any(step.is_checkpoint for step in plan.steps):
+            # This executor only supports ordinary step prompts, not decision nodes.
+            return PlanResult(
+                plan_id=plan.id,
+                success=False,
+                total_steps=len(plan.steps),
+                final_output="Plan checkpoints require the planning team adapter",
+            )
+
         self.active_plan = plan
         start_time = time.time()
 
