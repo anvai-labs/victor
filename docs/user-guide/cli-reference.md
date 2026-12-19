@@ -111,10 +111,24 @@ workflow nodes or new CLI flags:
   A passing review requires `PASS` on its own first line and a rationale. This
   checks delivery, not the truth of the review or whether tests actually passed.
 
-The two presets split 2–40 total tool calls between fixed members.
+- `reflection` alternates one implementer and one read-only reviewer for up to
+  `rounds` (1–3, default 2) rounds. The step must declare its acceptance criteria in
+  `exit`. Each round the reviewer returns a strict JSON verdict
+  (`{"verdict":"satisfied"|"needs_work","feedback":...}`); its feedback drives the
+  next revision. The step completes only when the reviewer accepts within the declared
+  rounds. Exhausted rounds, a non-JSON verdict, or a failed member run fail the step
+  without output. Acceptance is the reviewer's judgment, not proof that the criteria
+  hold.
+
+  ```json
+  {"id":"fix", "type":"feature", "desc":"Correct EOF handling", "exec":"team", "formation":"reflection", "rounds":2, "tools":["read","edit"], "tool_calls":12, "exit":["Parser accepts EOF","A regression test covers EOF"]}
+  ```
+
+The presets split 2–40 total tool calls between fixed members; reflection divides
+them evenly across its rounds (at least two per round).
 They require parent-enabled tools, never grant permissions, and run apart from
 other steps. Both members must report tool use within budget. A failed review
-blocks dependents; it does not roll back edits. Pipeline workers do not retry
+blocks dependents; it does not roll back edits. Pipeline and reflection workers do not retry
 whole chats, and the planner does not repeat a team to repair missing evidence.
 Use one formation field (`formation` or `team_formation`), not a custom roster.
 

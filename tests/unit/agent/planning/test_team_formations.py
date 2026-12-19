@@ -423,3 +423,147 @@ async def test_plan_team_limits_admit_every_run_and_cap_each_member(formation):
     assert sum(call["tool_budget"] for call in workers.calls) <= (
         9 + 10 if formation is None else 9
     )
+
+
+NEEDS_WORK = '{"verdict":"needs_work","feedback":"No test covers EOF."}'
+ACCEPTED = '{"verdict":"satisfied","feedback":"EOF handled; test added."}'
+
+
+def reflection_plan(**overrides):
+    step = {
+        "exec": "team",
+        "type": "feature",
+        "tools": ["read", "edit"],
+        "tool_calls": 12,
+        "exit": ["Parser accepts EOF", "A regression test covers EOF"],
+        **overrides,
+    }
+    return plan_for("reflection", **step)
+
+
+class Reflectors:
+    """Executor changes code; reviewer returns queued JSON verdicts."""
+
+    def __init__(self, verdicts):
+        self.calls, self.verdicts = [], list(verdicts)
+
+    async def spawn(self, **request):
+        self.calls.append(request)
+        role = request["role"].value
+        if role == "reviewer":
+            # An exhausted queue keeps asking for work rather than crashing the member.
+            output = self.verdicts.pop(0) if self.verdicts else NEEDS_WORK
+        else:
+            output = f"Changed src/parser.py (attempt {len(self.calls) // 2 + 1})"
+        return SimpleNamespace(
+            success=True,
+            summary=output,
+            details={},
+            error=None,
+            tool_calls_used=1,
+            duration_seconds=0.01,
+        )
+
+
+async def test_reflection_refines_until_criteria_are_accepted():
+    workers = Reflectors([NEEDS_WORK, ACCEPTED])
+    result = await dispatch(adapter_for(workers), reflection_plan(rounds=2))
+
+    assert result.success, result.error
+    roles = [call["role"].value for call in workers.calls]
+    assert roles == ["executor", "reviewer", "executor", "reviewer"]
+    executor, reviewer = workers.calls[0], workers.calls[1]
+    assert executor["retry_chat"] is False
+    assert set(reviewer["allowed_tools"]) == {"read"}
+    assert "edit" in executor["allowed_tools"]
+    assert "A regression test covers EOF" in executor["task"]
+    assert "A regression test covers EOF" in reviewer["task"]
+    assert "No test covers EOF" in workers.calls[2]["task"]
+    assert sum(call["tool_budget"] for call in workers.calls) <= 12
+    assert result.output.startswith("Changed src/parser.py")
+
+
+@pytest.mark.parametrize(
+    "verdicts,calls,reason",
+    [
+        ([NEEDS_WORK, NEEDS_WORK], 4, "rounds exhausted without acceptance"),
+        (["Looks good to me. VERDICT: SATISFIED"], 2, "prose instead of the JSON verdict"),
+    ],
+)
+async def test_reflection_without_accepted_criteria_fails_closed(verdicts, calls, reason):
+    workers = Reflectors(verdicts)
+    result = await dispatch(adapter_for(workers), reflection_plan(rounds=2))
+    assert not result.success and not result.output, reason
+    assert len(workers.calls) == calls, reason
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"exit": []},
+        {"rounds": 0},
+        {"rounds": 4},
+        {"rounds": True},
+        {"type": "research"},
+        {"tools": ["read"]},
+        {"tool_calls": 5, "rounds": 3},
+        {"exit": [{"criterion": "EOF"}]},
+        {"exit": "Parser accepts EOF"},
+    ],
+)
+async def test_invalid_reflection_declarations_fail_before_dispatch(overrides):
+    workers = Reflectors([ACCEPTED])
+    with pytest.raises(ValueError):
+        await dispatch(adapter_for(workers), reflection_plan(**overrides))
+    assert not workers.calls
+
+
+async def test_unaccepted_reflection_blocks_dependents_and_is_not_replayed(monkeypatch):
+    workers = Reflectors([NEEDS_WORK, NEEDS_WORK])
+    monkeypatch.setattr(
+        "victor.agent.planning.team_execution.SubAgentOrchestrator", lambda parent: workers
+    )
+    parent = SimpleNamespace(active_session_id="root", get_enabled_tools=lambda: {"read", "edit"})
+    plan = reflection_plan(rounds=2, produces="patch")
+    plan.steps.append({"id": "next", "type": "review", "desc": "review patch", "deps": ["work"]})
+
+    outcome = await PlanningRuntimeService(parent)._execute_plan(plan, user_approved=True)
+
+    assert not outcome.success
+    roles = [call["role"].value for call in workers.calls]
+    assert roles == ["executor", "reviewer", "executor", "reviewer"]
+    assert outcome.metadata["plan_execution_state"]["blocked_step_ids"] == ["next"]
+    assert outcome.step_results["work"].metadata["reflection_rounds_used"] == 2
+
+
+async def test_round_count_is_ignored_outside_reflection_steps():
+    """A tampered context cannot divide a pipeline budget into rounds."""
+    workers = Workers()
+    plan = plan_for("pipeline")
+    execution = plan.to_execution_plan()
+    execution.steps[0].context["reflection_rounds"] = 3
+    adapter = adapter_for(workers)
+    result = await adapter.execute_step(
+        plan=plan, execution_plan=execution, step=execution.steps[0]
+    )
+    assert result.success, result.error
+    assert sum(call["tool_budget"] for call in workers.calls) == 9
+
+
+@pytest.mark.parametrize("role,calls", [("reviewer", 0), ("executor", 0), ("reviewer", 99)])
+async def test_reflection_requires_each_run_to_use_tools_within_its_budget(role, calls):
+    """An uninspected verdict or unworked candidate cannot complete the step."""
+    workers = Reflectors([ACCEPTED])
+    spawn = workers.spawn
+
+    async def reported(**request):
+        result = await spawn(**request)
+        if request["role"].value == role:
+            result.tool_calls_used = calls
+        return result
+
+    workers.spawn = reported
+    result = await dispatch(adapter_for(workers), reflection_plan(rounds=2))
+    assert not result.success and not result.output
+    expected = ["executor"] if role == "executor" else ["executor", "reviewer"]
+    assert [call["role"].value for call in workers.calls] == expected

@@ -17,7 +17,12 @@ from victor.agent.planning.base import (
     get_step_allowed_tools,
 )
 from victor.agent.planning.readable_schema import ReadableTaskPlan, TaskComplexity
-from victor.agent.planning.team_formations import plan_members, qualify_delivery
+from victor.agent.planning.team_formations import (
+    acceptance_goal,
+    plan_members,
+    qualify_delivery,
+    reflection_rounds,
+)
 from victor.agent.runtime.naming import build_display_name
 from victor.agent.subagents import SubAgentOrchestrator, SubAgentRole
 from victor.teams.run_limits import capped_budget
@@ -33,6 +38,10 @@ from victor.teams.types import (
 from victor.tools.core_tool_aliases import canonicalize_core_tool_name
 
 CheckpointCallback = Callable[[PlanStep, Dict[str, Any]], Awaitable[tuple[bool, str]]]
+
+
+# Members of these plan formations may change files.
+_EFFECTFUL_FORMATIONS = (TeamFormation.PIPELINE, TeamFormation.REFLECTION)
 
 
 class PlanningTeamExecutionAdapter:
@@ -200,20 +209,30 @@ class PlanningTeamExecutionAdapter:
                 raise ValueError("Parent does not expose enabled tools")
             enabled = self._available_parent_tools()
             members = plan_members(step, formation, enabled or set())
+            rounds = reflection_rounds(step)
         except (ValueError, RuntimeError):
             return StepResult(
-                success=False, output="", error="Required team permissions unavailable"
+                success=False,
+                output="",
+                error="Team step declaration or required permissions are invalid",
             )
+        reflecting = formation == TeamFormation.REFLECTION
         config = TeamConfig(
             name=team_id,
-            goal=task,
+            goal=acceptance_goal(task, step) if reflecting else task,
             formation=formation,
             members=members,
-            **self._team_limits(members),
+            **self._team_limits(members, rounds=rounds),
             shared_context={
                 **context,
                 "formation": formation.value,
                 "member_concurrency_limit": self._member_concurrency_limit,
+                # Strict machine-checked verdicts; prose cannot accept the criteria.
+                **(
+                    {"reflection_max_iterations": rounds, "reflection_verdict_format": "json"}
+                    if reflecting
+                    else {}
+                ),
             },
         )
         participants = [
@@ -222,7 +241,7 @@ class PlanningTeamExecutionAdapter:
         ]
         result = await self._create_coordinator().execute_team_config(config, members=participants)
         return qualify_delivery(
-            self._team_result_to_step_result(result), result, members, formation
+            self._team_result_to_step_result(result), result, members, formation, rounds
         )
 
     async def _execute_tool_node(
@@ -828,10 +847,14 @@ class PlanningTeamExecutionAdapter:
 
     @classmethod
     def _team_limits(
-        cls, members: List[TeamMember], *, supervisor_id: Optional[str] = None
+        cls,
+        members: List[TeamMember],
+        *,
+        supervisor_id: Optional[str] = None,
+        rounds: int = 1,
     ) -> Dict[str, int]:
         """Explicit TeamConfig limits that admit every run this plan team can make."""
-        runs = [*members, *(m for m in members if m.id == supervisor_id)]
+        runs = [*members * rounds, *(m for m in members if m.id == supervisor_id)]
         return {
             "total_tool_budget": sum(m.tool_budget for m in runs),
             "max_iterations": len(runs),
@@ -1009,7 +1032,8 @@ class PlanningTeamExecutionAdapter:
                 parent_session_id=parent_session_id,
                 child_session_id=child_session_id,
                 timeout_seconds=self._member_timeout(member.tool_budget),
-                **({"retry_chat": False} if formation == TeamFormation.PIPELINE else {}),
+                # Effectful formations must not replay a whole chat after a lost response.
+                **({"retry_chat": False} if formation in _EFFECTFUL_FORMATIONS else {}),
             )
             metadata = dict(result.details)
             success = result.success
