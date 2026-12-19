@@ -314,7 +314,11 @@ class ModeAwareMixin:
         Returns:
             ModeInfo snapshot
         """
-        if self._mode_info_cache is not None and not refresh:
+        if (
+            self._mode_info_cache is not None
+            and not refresh
+            and self._mode_info_cache.name == self.current_mode_name
+        ):
             return self._mode_info_cache
 
         mc = self.mode_controller

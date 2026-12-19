@@ -81,6 +81,22 @@ victor chat --no-planning           # Disable automatic structured planning
 | `--resume, -r` | Resume session by ID |
 | `--log-level` | Set logging level |
 
+**Operational modes**
+
+| Mode | Intended work | File tools | Shell |
+|---|---|---|---|
+| `build` | Implement and test changes | Write and edit | Available |
+| `plan` | Analyze and draft an implementation plan | Sandbox write and edit | Denied |
+| `review` | Report findings with evidence | Sandbox write for notes; no edit | Denied |
+| `delegate` | Prepare worker scopes and merge plans | Sandbox write and edit | Denied |
+| `explore` | Navigate code and research, including web tools | Sandbox write for notes; no edit | Denied |
+
+The sandbox is `.victor/sandbox/` under the project directory. These are upper
+limits: session enablement, task write policies and tool approvals can further
+restrict access. Selecting `delegate` does not itself spawn workers, and
+`--planning` does not change modes. Workflow stages and budget profiles do not
+grant tool permissions.
+
 **Examples:**
 
 ```bash

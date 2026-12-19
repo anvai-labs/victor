@@ -325,7 +325,7 @@ class SessionConfig:
         tool_output: Tool output preview/pruning overrides.
         planning_enabled: Enable structured planning for complex tasks.
         planning_model: Override model for planning tasks.
-        mode: Initial agent mode ('build', 'plan', 'explore').
+        mode: Initial operational mode (build, plan, review, delegate, explore).
         show_reasoning: Show LLM reasoning/thinking content.
         provider_override: Explicit provider/model/endpoint override state.
         tool_preview: Shorthand to disable tool output preview.
@@ -473,7 +473,7 @@ class SessionConfig:
             enable_pruning: Enable broader tool output pruning.
             planning_enabled: Enable structured planning.
             planning_model: Override model for planning.
-            mode: Agent mode (build/plan/explore).
+            mode: Operational mode (build, plan, review, delegate, explore).
             show_reasoning: Show LLM reasoning.
             observability_logging: Enable event/observability logging for this session.
             auto_skill_enabled: Override skill auto-selection for this session.

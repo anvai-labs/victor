@@ -45,6 +45,22 @@ class TestSwitching:
         with mock.patch("victor.core.rl.hooks.get_rl_hooks", side_effect=RuntimeError("x")):
             assert controller.switch_mode(AgentMode.PLAN)
 
+    def test_invalid_switch_is_atomic_and_back_notifies(self, controller):
+        seen = []
+        controller.register_callback(lambda old, new: seen.append((old, new)))
+        with mock.patch.object(controller, "_emit_mode_transition_event") as emit:
+            controller.switch_mode(AgentMode.DELEGATE)
+            with pytest.raises(ValueError):
+                controller.switch_mode("unknown")
+            assert controller.current_mode is AgentMode.DELEGATE
+            assert controller.previous_mode() is AgentMode.BUILD
+            assert controller.previous_mode() is None
+        assert seen == [
+            (AgentMode.BUILD, AgentMode.DELEGATE),
+            (AgentMode.DELEGATE, AgentMode.BUILD),
+        ]
+        assert [call.args for call in emit.call_args_list] == seen
+
     def test_previous_mode_walks_history(self, controller):
         assert controller.previous_mode() is None
         controller.switch_mode(AgentMode.PLAN)

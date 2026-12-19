@@ -20,6 +20,9 @@ and deeper exploration tasks.
 """
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Set
@@ -468,6 +471,7 @@ class AgentModeController:
         Args:
             initial_mode: Starting mode (defaults to BUILD)
         """
+        initial_mode = AgentMode(initial_mode)
         self._current_mode = initial_mode
         self._mode_history: List[AgentMode] = [initial_mode]
         self._callbacks: List[Callable[[AgentMode, AgentMode], None]] = []
@@ -492,16 +496,20 @@ class AgentModeController:
         Returns:
             True if switch was successful
         """
+        new_mode = AgentMode(new_mode)
         if new_mode == self._current_mode:
             logger.debug(f"Already in {new_mode.value} mode")
             return True
 
+        self._mode_history.append(new_mode)
+        self._apply_transition(new_mode)
+        return True
+
+    def _apply_transition(self, new_mode: AgentMode) -> None:
+        """Publish forward and backward transitions through the same observers."""
         old_mode = self._current_mode
         self._current_mode = new_mode
-        self._mode_history.append(new_mode)
-
-        # Notify callbacks
-        for callback in self._callbacks:
+        for callback in tuple(self._callbacks):
             try:
                 callback(old_mode, new_mode)
             except Exception as e:
@@ -511,7 +519,6 @@ class AgentModeController:
         self._emit_mode_transition_event(old_mode, new_mode)
 
         logger.info(f"Switched from {old_mode.value} to {new_mode.value} mode")
-        return True
 
     def previous_mode(self) -> Optional[AgentMode]:
         """Switch to the previous mode.
@@ -525,7 +532,7 @@ class AgentModeController:
         # Remove current from history
         self._mode_history.pop()
         prev = self._mode_history[-1]
-        self._current_mode = prev
+        self._apply_transition(prev)
         return prev
 
     def register_callback(self, callback: Callable[[AgentMode, AgentMode], None]) -> None:
@@ -644,6 +651,21 @@ class AgentModeController:
         ]
 
 
+_execution_mode: ContextVar[Optional[AgentModeController]] = ContextVar(
+    "victor_execution_mode", default=None
+)
+
+
+@contextmanager
+def execution_mode_scope(controller: AgentModeController) -> Iterator[None]:
+    """Expose a bound service controller to nested tools without changing global DI."""
+    token = _execution_mode.set(controller)
+    try:
+        yield
+    finally:
+        _execution_mode.reset(token)
+
+
 # Global instance (legacy - prefer DI container)
 _mode_controller: Optional[AgentModeController] = None
 
@@ -652,13 +674,18 @@ def get_mode_controller() -> AgentModeController:
     """Get or create the mode controller.
 
     Resolution order:
-    1. Check DI container (preferred)
-    2. Fall back to module-level singleton (legacy)
+    1. Controller bound to the current tool execution
+    2. DI container
+    3. Module-level singleton (legacy)
 
     Returns:
         AgentModeController instance
     """
     global _mode_controller
+
+    scoped = _execution_mode.get()
+    if scoped is not None:
+        return scoped
 
     # An absent registration permits legacy lookup; a broken registration must
     # not replace an explicitly configured mode with the BUILD default.
