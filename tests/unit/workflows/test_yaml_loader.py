@@ -614,12 +614,12 @@ class TestTeamNodes:
         """The loaded shape is what TeamStepExecutor consumes (no silent defaults)."""
         from victor.agent.subagents import SubAgentRole
         from victor.framework.state_merging import MergeMode
-        from victor.teams.types import TeamFormation, TeamMember
+        from victor.teams.types import TeamFormation
         from victor.workflows.executors.team import TeamStepExecutor
 
         node = load_workflow_from_file(TEAM_EXAMPLE)["team_node_demo"].nodes["large_team"]
         executor = TeamStepExecutor()
-        members = executor._build_members(node.members, SubAgentRole, TeamMember)
+        members = executor._build_members(node.members)
         assert [m.role for m in members] == [
             SubAgentRole.PLANNER,
             SubAgentRole.RESEARCHER,
@@ -634,16 +634,13 @@ class TestTeamNodes:
             "scalability",
             "security",
         ]
-        assert executor._resolve_team_formation(node.team_formation, TeamFormation) is (
-            TeamFormation.PIPELINE
-        )
+        assert TeamFormation.parse(node.team_formation) is TeamFormation.PIPELINE
         assert executor._resolve_merge_mode(node.merge_mode, MergeMode) is MergeMode.TEAM_WINS
 
     def test_every_accepted_value_is_honoured_by_the_executor(self):
         """Loader whitelists must not admit values the executor silently degrades."""
-        from victor.agent.subagents import SubAgentRole
         from victor.framework.state_merging import MergeMode
-        from victor.teams.types import TeamFormation, TeamMember
+        from victor.teams.types import TeamFormation
         from victor.workflows.executors.team import TeamStepExecutor
         from victor.workflows.generation.validator import SchemaValidator
         from victor.workflows.yaml_loader import (
@@ -654,15 +651,13 @@ class TestTeamNodes:
 
         executor = TeamStepExecutor()
         for formation in TEAM_FORMATIONS:
-            assert executor._resolve_team_formation(formation, TeamFormation).value == formation
+            assert TeamFormation.parse(formation).value == formation
         for mode in TEAM_MERGE_MODES:
             assert executor._resolve_merge_mode(mode, MergeMode).value == mode
         # writer and analyst are deliberate executor aliases (agent-node vocabulary).
         aliases = {"writer": "executor", "analyst": "researcher"}
         for role in TEAM_MEMBER_ROLES:
-            (member,) = executor._build_members(
-                [{"role": role, "goal": "g"}], SubAgentRole, TeamMember
-            )
+            (member,) = executor._build_members([{"role": role, "goal": "g"}])
             assert member.role.value == aliases.get(role, role)
         assert set(TEAM_FORMATIONS) == SchemaValidator.VALID_TEAM_FORMATIONS
 
@@ -690,20 +685,17 @@ class TestTeamNodes:
         assert node.shared_context == {"k": 1}
 
     def test_missing_member_ids_match_executor_generated_ids(self):
-        from victor.agent.subagents import SubAgentRole
-        from victor.teams.types import TeamMember
         from victor.workflows.executors.team import TeamStepExecutor
 
         members = [{"role": "writer", "goal": "a"}, {"role": "analyst", "goal": "b"}]
         node = load_workflow_from_dict(_team_workflow(members=members), "t").nodes["crew"]
         assert [m["id"] for m in node.members] == ["executor_0", "researcher_1"]
         anonymous = [{k: v for k, v in m.items() if k != "id"} for m in node.members]
-        built = TeamStepExecutor()._build_members(anonymous, SubAgentRole, TeamMember)
+        built = TeamStepExecutor()._build_members(anonymous)
         assert [m.id for m in built] == ["executor_0", "researcher_1"]
 
     def test_hierarchical_team_with_one_supervisor_builds_team_config(self):
-        from victor.agent.subagents import SubAgentRole
-        from victor.teams.types import TeamConfig, TeamFormation, TeamMember
+        from victor.teams.types import TeamConfig, TeamFormation
         from victor.workflows.executors.team import TeamStepExecutor
 
         members = [
@@ -713,7 +705,7 @@ class TestTeamNodes:
         node = load_workflow_from_dict(
             _team_workflow(team_formation="hierarchical", members=members), "t"
         ).nodes["crew"]
-        built = TeamStepExecutor()._build_members(node.members, SubAgentRole, TeamMember)
+        built = TeamStepExecutor()._build_members(node.members)
         config = TeamConfig(
             name="crew", goal=node.goal, members=built, formation=TeamFormation.HIERARCHICAL
         )
@@ -755,6 +747,7 @@ class TestTeamNodes:
                 "member #0 has unsupported keys ['provider']",
             ),
             ({"members": [{"goal": "g", "tool_budgte": 3}]}, "unsupported keys ['tool_budgte']"),
+            ({"members": [{"goal": "g", "tools": [" "]}]}, "allowed_tools contains a blank name"),
             ({"members": [{"goal": "g", "is_manager": "no"}]}, "is_manager must be a boolean"),
             ({"members": [{"goal": "g", "can_delegate": 1}]}, "can_delegate must be a boolean"),
             ({"members": [{"goal": "g", "expertise": "security"}]}, "expertise must be a list"),

@@ -298,6 +298,12 @@ class TeamStepWorkflow(WorkflowNode):
     max_iterations: int = 50
     total_tool_budget: int = 100
 
+    @staticmethod
+    def runtime_role(role: str) -> str:
+        """Resolve workflow-only aliases for both member IDs and runtime dispatch."""
+        name = role.lower()
+        return {"writer": "executor", "analyst": "researcher"}.get(name, name)
+
     @property
     def node_type(self) -> WorkflowNodeType:
         return WorkflowNodeType.TEAM

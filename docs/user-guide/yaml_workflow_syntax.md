@@ -118,6 +118,21 @@ keys, formations, roles, merge modes and strategies instead of ignoring them or
 falling back to a default. See `verticals/victor-coding/victor_coding/workflows/team_node_example.yaml`
 for a full example.
 
+### Python team snapshots are not workflow YAML
+
+The Python runtime supports more formations than the five listed above. A
+`TeamStep` snapshot preserves the runtime formation, reporting relationships
+and formation roles. Unknown formations and roles now fail instead of running
+sequentially or as an executor. This does not expand the YAML vocabulary.
+
+`TeamStep.from_dict(snapshot)` rejects non-default member routing, memory,
+delegation depth and execution settings rather than silently dropping them.
+For a snapshot created and protected by your application, restore those settings
+with `TeamStep.from_dict(snapshot, trusted_snapshot=True)`. Never derive this
+flag from the snapshot or a generated workflow. The decoder is not a sandbox:
+validate inputs before constructing Python teams. Runtime services such as a
+memory coordinator are not serialized.
+
 ## Execution limits
 
 At workflow level, the loader accepts `max_execution_timeout_seconds`,

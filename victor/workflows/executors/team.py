@@ -24,12 +24,11 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
-from victor.teams.types import TeamAgentCategory, TeamFormation, TeamMember
-
+from victor.teams.types import TeamFormation, TeamMember
+from victor.workflows.definition import TeamStepWorkflow
 from victor.workflows.deprecated_aliases import make_deprecated_alias_getattr
 
 if TYPE_CHECKING:
-    from victor.workflows.definition import TeamStepWorkflow
     from victor.workflows.runtime_types import WorkflowState
 
 logger = logging.getLogger(__name__)
@@ -43,7 +42,6 @@ class TeamStepExecutor:
 
     async def execute(self, node: "TeamStepWorkflow", state: "WorkflowState") -> "WorkflowState":
         """Execute a team step and merge its output back into workflow state."""
-        from victor.agent.subagents import SubAgentRole
         from victor.framework.state_merging import MergeMode
         from victor.framework.workflows.nodes import TeamStep, TeamStepConfig
         from victor.workflows.runtime_types import GraphNodeResult
@@ -57,8 +55,8 @@ class TeamStepExecutor:
                 id=node.id,
                 name=node.name,
                 goal=node.goal,
-                team_formation=self._resolve_team_formation(node.team_formation, TeamFormation),
-                members=self._build_members(node.members, SubAgentRole, TeamMember),
+                team_formation=TeamFormation.parse(node.team_formation),
+                members=self._build_members(node.members),
                 config=TeamStepConfig(
                     timeout_seconds=node.timeout_seconds,
                     merge_strategy=node.merge_strategy,
@@ -101,61 +99,17 @@ class TeamStepExecutor:
             )
             return current_state
 
-    def _build_members(
-        self, members: list[dict[str, Any]], role_enum: Any, member_type: Any
-    ) -> list[Any]:
-        role_map = {
-            "researcher": getattr(role_enum, "RESEARCHER", role_enum.EXECUTOR),
-            "planner": getattr(role_enum, "PLANNER", role_enum.EXECUTOR),
-            "executor": getattr(role_enum, "EXECUTOR", role_enum.RESEARCHER),
-            "reviewer": getattr(role_enum, "REVIEWER", role_enum.EXECUTOR),
-            "writer": getattr(role_enum, "WRITER", getattr(role_enum, "EXECUTOR", None)),
-            "analyst": getattr(role_enum, "ANALYST", getattr(role_enum, "RESEARCHER", None)),
-        }
-
-        built_members = []
+    def _build_members(self, members: list[dict[str, Any]]) -> list[TeamMember]:
+        """Apply workflow defaults and legacy aliases before runtime decoding."""
+        built = []
         for index, member in enumerate(members):
-            role = role_map.get(
-                member.get("role", "executor").lower(),
-                getattr(role_enum, "EXECUTOR", getattr(role_enum, "RESEARCHER", None)),
-            )
-            built_members.append(
-                member_type(
-                    id=member.get("id", f"{role.value}_{index}"),
-                    role=role,
-                    name=member.get("name", member.get("id", "Member")),
-                    goal=member.get("goal", ""),
-                    tool_budget=member.get("tool_budget", 15),
-                    allowed_tools=member.get("allowed_tools"),
-                    agent_category=TeamAgentCategory(
-                        member.get(
-                            "agent_category",
-                            ("supervisor" if member.get("is_manager", False) else "specialist"),
-                        )
-                    ),
-                    can_delegate=member.get("can_delegate", False),
-                    delegation_targets=member.get("delegation_targets"),
-                    is_manager=member.get("is_manager", False),
-                    backstory=member.get("backstory", ""),
-                    expertise=member.get("expertise", []),
-                    personality=member.get("personality", ""),
-                )
-            )
-        return built_members
-
-    def _resolve_team_formation(self, formation: str, formation_enum: Any) -> Any:
-        formation_map = {
-            "sequential": formation_enum.SEQUENTIAL,
-            "parallel": getattr(formation_enum, "PARALLEL", formation_enum.SEQUENTIAL),
-            "hierarchical": getattr(
-                formation_enum,
-                "HIERARCHICAL",
-                formation_enum.SEQUENTIAL,
-            ),
-            "pipeline": getattr(formation_enum, "PIPELINE", formation_enum.SEQUENTIAL),
-            "consensus": getattr(formation_enum, "CONSENSUS", formation_enum.SEQUENTIAL),
-        }
-        return formation_map.get((formation or "").lower(), formation_enum.SEQUENTIAL)
+            role = TeamStepWorkflow.runtime_role(member.get("role", "executor"))
+            data = dict(member, role=role)
+            data.setdefault("name", member.get("id", "Member"))
+            data.setdefault("id", f"{data['role']}_{index}")
+            data.setdefault("goal", "")
+            built.append(TeamMember.from_dict(data))
+        return built
 
     def _resolve_merge_mode(self, merge_mode: str, merge_mode_enum: Any) -> Any:
         merge_mode_map = {

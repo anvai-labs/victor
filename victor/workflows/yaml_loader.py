@@ -1065,9 +1065,8 @@ def _parse_hitl_node(node_data: Dict[str, Any]) -> WorkflowNode:
     )
 
 
-# Values the team step executor (victor.workflows.executors.team) maps
-# explicitly. Anything else would silently degrade to a default there, so the
-# loader rejects it instead.
+# The declarative subset is intentionally narrower than the runtime enum.
+# Additional strategies need their configuration and bindings validated first.
 TEAM_FORMATIONS: Tuple[str, ...] = (
     "sequential",
     "parallel",
@@ -1107,9 +1106,6 @@ TEAM_MEMBER_KEYS: Tuple[str, ...] = (
     "expertise",
     "personality",
 )
-# Role names the executor maps aliased roles to; used to predict the member id
-# it generates when a member has none.
-_TEAM_ROLE_RUNTIME_VALUE = {"writer": "executor", "analyst": "researcher"}
 
 
 def _team_error(node_id: str, message: str) -> YAMLWorkflowError:
@@ -1188,7 +1184,9 @@ def _parse_team_member(node_id: str, index: int, member: Any) -> Dict[str, Any]:
         _team_check_type(node_id, where, normalized, key, "bool")
     for key in ("allowed_tools", "expertise", "delegation_targets"):
         _team_check_type(node_id, where, normalized, key, "list")
-    normalized.setdefault("id", f"{_TEAM_ROLE_RUNTIME_VALUE.get(role, role)}_{index}")
+        if key != "expertise" and any(not name.strip() for name in normalized.get(key, [])):
+            raise _team_error(node_id, f"{where} {key} contains a blank name")
+    normalized.setdefault("id", f"{TeamStepWorkflow.runtime_role(role)}_{index}")
     return normalized
 
 

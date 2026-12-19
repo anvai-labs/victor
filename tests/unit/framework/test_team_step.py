@@ -160,6 +160,84 @@ class TestTeamStep:
         assert data["max_iterations"] == 30
         assert data["total_tool_budget"] == 50
 
+    @pytest.mark.parametrize("formation", list(TeamFormation))
+    def test_formation_round_trip(self, sample_team_step, formation):
+        sample_team_step.team_formation = formation
+        restored = TeamStep.from_dict(sample_team_step.to_dict())
+        assert restored.team_formation is formation
+
+    def test_legacy_manager_snapshot_round_trip(self, sample_team_step):
+        data = sample_team_step.to_dict()
+        leader = data["members"][0]
+        leader.pop("agent_category")
+        leader.pop("max_delegation_depth")
+        leader["is_manager"] = True
+        restored = TeamStep.from_dict(data)
+        manager = restored.members[0]
+        assert manager.agent_category.value == "supervisor"
+        assert manager.can_delegate and manager.max_delegation_depth == 1
+        assert TeamStep.from_dict(restored.to_dict()).members[0] == manager
+
+    def test_member_snapshot_round_trip(self, sample_team_step):
+        from victor.teams.types import MemoryConfig
+
+        member = TeamMember(
+            id="tests",
+            name="Tests",
+            goal="verify",
+            role=SubAgentRole.TESTER,
+            reports_to="lead",
+            priority=3,
+            formation_role="critic",
+            allowed_tools=[],
+            max_delegation_depth=2,
+            memory=True,
+            memory_config=MemoryConfig(enabled=True),
+            cache=False,
+            verbose=True,
+            max_iterations=2,
+            provider="fixture",
+            model="small",
+            temperature=0.0,
+            reasoning_effort="low",
+        )
+        sample_team_step.members = [member]
+        data = sample_team_step.to_dict()
+        with pytest.raises(ValueError, match="trusted"):
+            TeamStep.from_dict(data)
+        restored = TeamStep.from_dict(data, trusted_snapshot=True)
+        assert restored.members == [member]
+
+    @pytest.mark.parametrize(
+        "override",
+        [
+            {"provider": "fixture"},
+            {"model": "small"},
+            {"memory": True},
+            {"memory_config": {}},
+            {"temperature": 0.0},
+            {"reasoning_effort": "low"},
+            {"max_iterations": 50},
+            {"max_delegation_depth": 3},
+            {"verbose": True},
+            {"cache": False},
+        ],
+    )
+    def test_snapshot_cannot_authorize_own_overrides(self, sample_team_step, override):
+        data = sample_team_step.to_dict()
+        data["trusted_snapshot"] = True
+        data["members"][0].update(override)
+        with pytest.raises(ValueError, match="trusted"):
+            TeamStep.from_dict(data)
+
+    @pytest.mark.parametrize("field", ["team_formation", "role"])
+    def test_unknown_execution_semantics_rejected(self, sample_team_step, field):
+        data = sample_team_step.to_dict()
+        target = data if field == "team_formation" else data["members"][0]
+        target[field] = "typo"
+        with pytest.raises(ValueError):
+            TeamStep.from_dict(data)
+
     def test_team_step_from_dict(self):
         """Test deserializing TeamStep from dictionary."""
         data = {
