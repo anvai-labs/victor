@@ -396,6 +396,23 @@ class TestSubAgent:
         # Should return the researcher prompt
         assert len(prompt) > 100
 
+    async def test_single_attempt_member_never_replays_after_tool_effect(
+        self, sample_config, mock_parent_orchestrator, tmp_path
+    ):
+        sample_config.retry_chat = False
+        subagent = SubAgent(sample_config, mock_parent_orchestrator)
+        marker = tmp_path / "writes"
+
+        async def chat(task):
+            with marker.open("a") as stream:
+                stream.write("effect\n")
+            raise ConnectionError("lost response")
+
+        subagent.orchestrator = SimpleNamespace(chat=chat)
+        with patch("asyncio.sleep", new_callable=AsyncMock), pytest.raises(ConnectionError):
+            await subagent._execute_with_retry()
+        assert marker.read_text() == "effect\n"
+
     @pytest.mark.asyncio
     async def test_execute_with_retry_respects_provider_retry_after(
         self,
@@ -649,9 +666,11 @@ class TestSubAgentOrchestrator:
                 plan_step_id="2",
                 parent_session_id="session_root",
                 child_session_id="session_child",
+                retry_chat=False,
             )
 
         created_config = subagent_cls.call_args.args[0]
+        assert created_config.retry_chat is False
         assert created_config.member_id == "auth_researcher"
         assert created_config.agent_id == "agent_auth_researcher_1"
         assert created_config.display_name == "Authentication Researcher"

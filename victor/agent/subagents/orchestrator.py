@@ -340,8 +340,11 @@ class SubAgentOrchestrator:
         reasoning_effort: Optional[str] = None,
         working_directory: Optional[str] = None,
         capture_usage: bool = False,
+        retry_chat: bool = True,
     ) -> SubAgentResult:
         """Spawn a sub-agent to execute a task.
+
+        Set ``retry_chat=False`` to prevent replay of effectful tasks after transient errors.
 
         Creates a sub-agent with the specified role and task, using sensible
         defaults for unspecified parameters based on the role.
@@ -453,6 +456,7 @@ class SubAgentOrchestrator:
             reasoning_effort_override=reasoning_effort,
             working_directory=working_directory,
             capture_usage=capture_usage,
+            retry_chat=retry_chat,
         )
 
         # Create and execute sub-agent

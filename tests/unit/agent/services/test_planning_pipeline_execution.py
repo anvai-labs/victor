@@ -83,7 +83,8 @@ class _ScriptedAdapter:
 def _install_adapter(monkeypatch, adapter):
     import victor.agent.planning.team_execution as team_execution_module
 
-    def make_adapter(orch, *, approval_callback):
+    def make_adapter(orch, *, approval_callback, member_concurrency_limit):
+        assert member_concurrency_limit >= 1
         assert approval_callback is None
         return adapter
 

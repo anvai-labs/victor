@@ -89,13 +89,28 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
-- **FORM-03 — ACTIVE** (Astra, `fix/plan-checkpoint-consent`, `785cf7702`):
+- **FORM-04 — ACTIVE** (Astra, `fix/plan-formation-dispatch`, `f00bc8839`):
+  Local RED: 17 initial failures; follow-ups reproduced excess concurrency, cancellation
+  before cleanup, a digest completing a bare PASS, trimmed prerequisites, unknown types
+  becoming implementation, and three local writes after a lost response. Independent review
+  prompted two more RED cases: a digest replaced missing reader and implementer reports.
+  Both now fail before advancing the pipeline. A generated typo also escaped conversion;
+  execution now returns a sanitized failed result without dispatch. GREEN: 88 focused
+  including real coordinator strategies, controlled child workers, temporary-file handoff
+  and subagent retry tests. Broader 1,315 passed before final strict-type changes. Parallel
+  exploration requires both readers; pipeline requires implementation and a reviewer report.
+  No live inference, correctness guarantee, rollback or durable continuation claim.
+  Next: run `python -m pytest tests/unit/agent/planning/test_team_formations.py` and
+  changed-file gates, then resolve exact-diff review findings before a develop PR.
+- **FORM-03 — MERGED** ([#2082](https://github.com/anvai-labs/victor/pull/2082),
+  `f00bc8839`, reviewed `af1b60020`, 2026-12-19; not released):
   RED: missing handlers approved, inferred checkpoints reached autonomous
   execution, cancellation returned before handler cleanup. GREEN: 23 focused
   tests cover the scoped decision source, barrier, aliases, refusal, errors
   and cancellation. Whole-plan and member consent remain separate. No CLI
-  decision source or durable continuation claimed. Next: `gh pr list --base develop --head fix/plan-checkpoint-consent`;
-  verify exact reviewed head, all applicable checks and threads before merging.
+  decision source or durable continuation claimed. Independent review PASS,
+  671 planning tests, 234 guards, 42,973 collected, CI `50515828494` and
+  vertical `50515828407` green. Verified identical squash tree.
 - **FORM-02 — MERGED** ([#2081](https://github.com/anvai-labs/victor/pull/2081),
   `785cf7702`, reviewed `b417cb0a2`, 2026-12-19; not released):
   RED: both typed and mapping results let a paused manager complete two steps;

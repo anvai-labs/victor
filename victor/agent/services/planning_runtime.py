@@ -1278,10 +1278,23 @@ class PlanningRuntimeService:
         from victor.agent.planning.team_execution import PlanningTeamExecutionAdapter
 
         team_adapter = PlanningTeamExecutionAdapter(
-            self.orchestrator, approval_callback=self._checkpoint_callback
+            self.orchestrator,
+            approval_callback=self._checkpoint_callback,
+            member_concurrency_limit=self._effective_team_plan_concurrency(),
         )
         # Conversion may infer a checkpoint absent from the model's raw annotations.
-        execution_plan = plan.to_execution_plan()
+        # Reject invalid declarations outside the generation/direct-chat fallback path.
+        try:
+            execution_plan = plan.to_execution_plan()
+        except (TypeError, ValueError):
+            from victor.agent.planning.base import PlanResult
+
+            return PlanResult(
+                plan_id="",
+                success=False,
+                total_steps=len(plan.steps),
+                final_output="Invalid structured plan; no steps executed.",
+            )
         if team_adapter.should_use_team(plan, execution_plan=execution_plan):
             return await self._execute_plan_via_team_adapter(plan, team_adapter, execution_plan)
 
@@ -1430,6 +1443,12 @@ class PlanningRuntimeService:
                     break
 
                 batch = ready_steps[:max_concurrent]
+                # A formation owns its worker concurrency. In particular, never overlap
+                # a pipeline's implementation and review with another plan step.
+                for index, candidate in enumerate(batch):
+                    if candidate.execution == "team" and "formation" in candidate.context:
+                        batch = batch[: max(1, index)]
+                        break
                 for step in batch:
                     step.status = StepStatus.IN_PROGRESS
                 progress_display.update()
@@ -1462,11 +1481,12 @@ class PlanningRuntimeService:
                     ],
                     return_exceptions=True,
                 )
-                # A checkpoint runs alone. Await it directly so cancellation waits for
-                # the decision handler to release its prompt before leaving the turn.
+                # Await checkpoints and teams directly so cancellation drains the
+                # handler or child tasks before the turn releases its resources.
                 if (
                     isinstance(progress_display, _PlanProgressDisplay)
                     and not batch[0].is_checkpoint
+                    and batch[0].execution != "team"
                 ):
                     step_results = await progress_display.tick_until(batch_work)
                 else:
@@ -1843,7 +1863,7 @@ class PlanningRuntimeService:
         if not produces_key or not cls._requires_nonempty_produces(step, produces_key):
             return False
         execution = str(getattr(step, "execution", "") or context.get("execution", "") or "")
-        if execution in {"compute", "approval", "checkpoint", "conditional"}:
+        if execution in {"compute", "approval", "checkpoint", "conditional", "team"}:
             return False
         empty_required = metadata.get("empty_required_produces") or {}
         if empty_required:
