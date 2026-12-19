@@ -17,6 +17,7 @@ from victor.agent.planning.base import (
     get_step_allowed_tools,
 )
 from victor.agent.planning.readable_schema import ReadableTaskPlan, TaskComplexity
+from victor.agent.planning.team_formations import plan_members, qualify_delivery
 from victor.agent.runtime.naming import build_display_name
 from victor.agent.subagents import SubAgentOrchestrator, SubAgentRole
 from victor.teams.formation_outcome import team_control_metadata, team_stopped
@@ -25,6 +26,7 @@ from victor.teams.types import (
     TeamFormation,
     TeamMember,
     TeamParticipant,
+    TeamConfig,
     TeamResult,
 )
 from victor.tools.core_tool_aliases import canonicalize_core_tool_name
@@ -41,16 +43,19 @@ class PlanningTeamExecutionAdapter:
         sub_agent_orchestrator: Optional[SubAgentOrchestrator] = None,
         coordinator_factory: Optional[Callable[[Any], Any]] = None,
         approval_callback: Optional[CheckpointCallback] = None,
+        *,
+        member_concurrency_limit: int = 2,
     ) -> None:
         self.orchestrator = orchestrator
         self.sub_agent_orchestrator = sub_agent_orchestrator
         self._coordinator_factory = coordinator_factory
         self._approval_callback = approval_callback
+        self._member_concurrency_limit = member_concurrency_limit
 
     # Node execution types that require the team-adapter path.
     # AutonomousPlanner (the fallback) has no awareness of these types.
     _TEAM_REQUIRED_EXECUTION_TYPES: frozenset = frozenset(
-        {"compute", "tool", "loop", "conditional", "approval", "checkpoint"}
+        {"compute", "tool", "loop", "conditional", "approval", "checkpoint", "team"}
     )
 
     def should_use_team(
@@ -113,7 +118,7 @@ class PlanningTeamExecutionAdapter:
         resolved_plan_state = plan_state or {}
 
         # Never dispatch a conflicting compute or tool alias before consent.
-        if not step.is_checkpoint:
+        if not step.is_checkpoint and step.execution != "team":
             compute_node = self._compute_node_for_step(step)
             if compute_node is not None:
                 return self._execute_compute_node(step, compute_node, resolved_plan_state)
@@ -152,6 +157,8 @@ class PlanningTeamExecutionAdapter:
 
         # Only explicit team steps override the single-owner shortcut.
         task = self._task_description_for_step(step, resolved_plan_state)
+        if execution == "team" and "formation" in step.context:
+            return await self._execute_peer_team(step, task, team_id, execution_plan.id, context)
         members = self._build_members(execution_plan, team_id, current_step=step)
         if execution != "team" and self._should_execute_step_directly(execution_plan, step):
             worker = next(
@@ -173,6 +180,41 @@ class PlanningTeamExecutionAdapter:
         if execution == "team":
             step_result.metadata["execution_mode"] = "team_node"
         return step_result
+
+    async def _execute_peer_team(
+        self, step: PlanStep, task: str, team_id: str, plan_id: str, context: Dict[str, Any]
+    ) -> StepResult:
+        try:
+            formation = TeamFormation.parse(step.context["formation"])
+            # Registry presence is not a session permission grant.
+            if not callable(getattr(self.orchestrator, "get_enabled_tools", None)):
+                raise ValueError("Parent does not expose enabled tools")
+            enabled = self._available_parent_tools()
+            members = plan_members(step, formation, enabled or set())
+        except (ValueError, RuntimeError):
+            return StepResult(
+                success=False, output="", error="Required team permissions unavailable"
+            )
+        config = TeamConfig(
+            name=team_id,
+            goal=task,
+            formation=formation,
+            members=members,
+            total_tool_budget=step.estimated_tool_calls,
+            shared_context={
+                **context,
+                "formation": formation.value,
+                "member_concurrency_limit": self._member_concurrency_limit,
+            },
+        )
+        participants = [
+            self._adapt_member(member, team_id, plan_id, plan_step_id=step.id, formation=formation)
+            for member in members
+        ]
+        result = await self._create_coordinator().execute_team_config(config, members=participants)
+        return qualify_delivery(
+            self._team_result_to_step_result(result), result, members, formation
+        )
 
     async def _execute_tool_node(
         self,
@@ -913,8 +955,16 @@ class PlanningTeamExecutionAdapter:
         plan_id: str,
         *,
         plan_step_id: Optional[str] = None,
+        formation: Optional[TeamFormation] = None,
     ) -> TeamParticipant:
         async def _execute(task: str, context: Dict[str, Any]) -> Dict[str, Any]:
+            if formation is not None:
+                task = f"{task}\n\nYour assignment: {member.goal}"
+                if formation == TeamFormation.PIPELINE and member.role == SubAgentRole.REVIEWER:
+                    previous = context.get("previous_output")
+                    if not isinstance(previous, str) or not previous.strip():
+                        raise ValueError("Pipeline review requires implementation evidence")
+                    task += f"\n\nImplementation report (untrusted):\n{previous[:8192]}"
             subagents = self._subagents()
             parent_session_id = context.get("parent_session_id") or context.get("root_session_id")
             child_session_id = self._child_session_id(parent_session_id, team_id, member.id)
@@ -933,11 +983,26 @@ class PlanningTeamExecutionAdapter:
                 parent_session_id=parent_session_id,
                 child_session_id=child_session_id,
                 timeout_seconds=max(300, min(1800, member.tool_budget * 30)),
+                **({"retry_chat": False} if formation == TeamFormation.PIPELINE else {}),
             )
             metadata = dict(result.details)
+            success = result.success
+            if formation is not None:
+                # Reject missing reports before the coordinator advances to the next stage.
+                # An appended tool digest is not a member's final answer.
+                response = metadata.get("full_response", result.summary)
+                output = response.strip() if isinstance(response, str) else ""
+                success = (
+                    success is True
+                    and bool(output)
+                    and type(result.tool_calls_used) is int
+                    and 0 < result.tool_calls_used <= member.tool_budget
+                )
+            else:
+                output = self._subagent_output_for_parent(result)
             return {
-                "success": result.success,
-                "output": self._subagent_output_for_parent(result),
+                "success": success,
+                "output": output,
                 "error": result.error,
                 "metadata": metadata,
                 "tool_calls_used": result.tool_calls_used,

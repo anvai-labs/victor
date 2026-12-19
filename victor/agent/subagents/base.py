@@ -136,6 +136,8 @@ class SubAgentConfig:
     model_override: Optional[str] = None
     temperature_override: Optional[float] = None
     reasoning_effort_override: Optional[str] = None
+    # A whole-chat retry can repeat a tool effect after a lost provider response.
+    retry_chat: bool = True
 
     def resolve_member_session_id(self, parent_session_id: Optional[str] = None) -> str:
         """Resolve THE session id for this member's run.
@@ -633,7 +635,7 @@ class SubAgent(IAgent):  # type: ignore[misc]
             ProviderTimeoutError,
         )
 
-        max_attempts = 3
+        max_attempts = 3 if self.config.retry_chat else 1
         base_delay = 1.0  # Start with 1 second
         max_delay = 60.0  # Cap at 60 seconds
 

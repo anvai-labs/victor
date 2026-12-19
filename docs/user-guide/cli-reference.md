@@ -89,6 +89,35 @@ victor chat --no-planning           # Disable automatic structured planning
 | `--resume, -r` | Resume session by ID |
 | `--log-level` | Set logging level |
 
+**Coding-plan teams**
+
+An explicit `exec: team` step uses the existing supervisor and worker unless a
+formation is specified. These are examples of structured plan steps, not YAML
+workflow nodes or new CLI flags:
+
+```json
+[
+  {"id":"inspect", "type":"research", "desc":"Trace parsing and inspect tests", "exec":"team", "formation":"parallel", "tools":["read","grep"], "tool_calls":8},
+  {"id":"fix", "type":"feature", "desc":"Correct EOF handling", "exec":"team", "formation":"pipeline", "tools":["read","edit"], "tool_calls":12, "deps":["inspect"]}
+]
+```
+
+- `parallel` runs a researcher and a reviewer on the same task with distinct
+  assignments. Both must deliver. Use a research or review step with an explicit
+  subset of `read`, `ls`, `grep`, `code_search`.
+- `pipeline` runs one implementer followed by a read-only reviewer. Use an
+  implementation step with inspection tools and `write` or `edit`. The reviewer
+  receives up to 8,192 characters of the implementation report as untrusted data.
+  A passing review requires `PASS` on its own first line and a rationale. This
+  checks delivery, not the truth of the review or whether tests actually passed.
+
+The two presets split 2–40 total tool calls between fixed members.
+They require parent-enabled tools, never grant permissions, and run apart from
+other steps. Both members must report tool use within budget. A failed review
+blocks dependents; it does not roll back edits. Pipeline workers do not retry
+whole chats, and the planner does not repeat a team to repair missing evidence.
+Use one formation field (`formation` or `team_formation`), not a custom roster.
+
 **Structured plan checkpoints**
 
 Approving the plan does not approve an `approval` or `checkpoint` step. When
