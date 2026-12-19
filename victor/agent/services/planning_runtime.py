@@ -81,7 +81,10 @@ from victor.core.provider_messages import CompletionResponse
 if TYPE_CHECKING:
     from victor.agent.services.protocols.chat_runtime import PlanningContextProtocol
     from victor.agent.planning.base import ExecutionPlan, PlanResult
-    from victor.agent.planning.team_execution import PlanningTeamExecutionAdapter
+    from victor.agent.planning.team_execution import (
+        CheckpointCallback,
+        PlanningTeamExecutionAdapter,
+    )
     from victor.ui.rendering.protocol import StreamRenderer
 
 logger = logging.getLogger(__name__)
@@ -551,6 +554,7 @@ class PlanningRuntimeService:
         renderer: Optional["StreamRenderer"] = None,  # NEW: Inject renderer for consistent UI
         *,
         direct_chat: Optional[Callable[..., Awaitable[CompletionResponse]]] = None,
+        checkpoint_callback: Optional["CheckpointCallback"] = None,
     ):
         """Initialize the planning coordinator.
 
@@ -560,9 +564,12 @@ class PlanningRuntimeService:
             renderer: Optional renderer for consistent plan display (falls back to Rich console)
             direct_chat: Already-owned turn operation when composed by ChatService.
                 Standalone callers omit it to acquire the public chat boundary.
+            checkpoint_callback: Trusted decision source for plan checkpoints.
+                Without one the checkpoint fails closed, regardless of auto_approve.
         """
         self.orchestrator = orchestrator
         self._direct_chat_handler = direct_chat
+        self._checkpoint_callback = checkpoint_callback
         self.config = config or PlanningConfig()
         self.renderer = renderer  # NEW: Store renderer for consistent plan display
         self.active_plan: Optional[ReadableTaskPlan] = None
@@ -1270,14 +1277,15 @@ class PlanningRuntimeService:
         from victor.agent.planning.autonomous import AutonomousPlanner
         from victor.agent.planning.team_execution import PlanningTeamExecutionAdapter
 
-        team_adapter = PlanningTeamExecutionAdapter(self.orchestrator)
-        if team_adapter.should_use_team(plan):
-            return await self._execute_plan_via_team_adapter(plan, team_adapter)
+        team_adapter = PlanningTeamExecutionAdapter(
+            self.orchestrator, approval_callback=self._checkpoint_callback
+        )
+        # Conversion may infer a checkpoint absent from the model's raw annotations.
+        execution_plan = plan.to_execution_plan()
+        if team_adapter.should_use_team(plan, execution_plan=execution_plan):
+            return await self._execute_plan_via_team_adapter(plan, team_adapter, execution_plan)
 
         planner = AutonomousPlanner(self.orchestrator, step_chat=self._direct_chat_handler)
-
-        # Convert to execution plan
-        execution_plan = plan.to_execution_plan()
 
         # An approved plan skips duplicate step prompts in AutonomousPlanner.
         # Tool-level policy checks remain the responsibility of the turn executor.
@@ -1356,6 +1364,7 @@ class PlanningRuntimeService:
         self,
         plan: ReadableTaskPlan,
         team_adapter: "PlanningTeamExecutionAdapter",
+        execution_plan: Optional["ExecutionPlan"] = None,
     ) -> "PlanResult":
         """Execute complex planned work through reusable team formations.
 
@@ -1367,7 +1376,8 @@ class PlanningRuntimeService:
         """
         from victor.agent.planning.base import PlanResult, StepStatus
 
-        execution_plan = plan.to_execution_plan()
+        if execution_plan is None:
+            execution_plan = plan.to_execution_plan()
         progress_display = self._create_plan_progress_display(plan, execution_plan)
         max_concurrent = self._effective_team_plan_concurrency()
         root_session_id = (
@@ -1452,13 +1462,20 @@ class PlanningRuntimeService:
                     ],
                     return_exceptions=True,
                 )
-                if isinstance(progress_display, _PlanProgressDisplay):
+                # A checkpoint runs alone. Await it directly so cancellation waits for
+                # the decision handler to release its prompt before leaving the turn.
+                if (
+                    isinstance(progress_display, _PlanProgressDisplay)
+                    and not batch[0].is_checkpoint
+                ):
                     step_results = await progress_display.tick_until(batch_work)
                 else:
                     step_results = await batch_work
 
                 failed_step_ids: list[str] = []
                 for step, step_result in zip(batch, step_results):
+                    if isinstance(step_result, asyncio.CancelledError):
+                        raise step_result
                     if isinstance(step_result, Exception):
                         from victor.agent.planning.base import StepResult
 
@@ -2931,7 +2948,7 @@ class PlanningRuntimeService:
 
         skip_set = {str(s) for s in step_ids}
         for step in execution_plan.steps:
-            if step.id in skip_set and step.status == StepStatus.PENDING:
+            if step.id in skip_set and step.status == StepStatus.PENDING and not step.is_checkpoint:
                 step.status = StepStatus.SKIPPED
 
     @staticmethod

@@ -17,6 +17,131 @@ from victor.providers.base import CompletionResponse
 
 
 @pytest.mark.asyncio
+async def test_plan_consent_never_replaces_checkpoint_or_releases_later_work():
+    service = PlanningRuntimeService(SimpleNamespace(active_session_id="root"))
+    plan = _checkpoint_plan()
+    with patch("victor.agent.planning.team_execution.SubAgentOrchestrator") as workers:
+        result = await service._execute_plan(plan, user_approved=True)
+    assert not result.success
+    assert result.step_results["gate"].metadata["approved"] is False
+    assert result.metadata["plan_execution_state"]["blocked_step_ids"] == ["later"]
+    workers.return_value.spawn.assert_not_called()
+
+
+def _checkpoint_plan():
+    return ReadableTaskPlan(
+        name="Check",
+        desc="Review",
+        complexity=TaskComplexity.SIMPLE,
+        steps=[
+            {"id": "gate", "type": "review", "exec": "checkpoint", "desc": "Confirm scope"},
+            {"id": "later", "type": "analyze", "desc": "Inspect file", "tools": ["read"]},
+        ],
+    )
+
+
+@pytest.mark.parametrize("approved", [True, False])
+async def test_checkpoint_is_a_barrier_with_scoped_consent(approved):
+    calls = []
+
+    async def decide(step, context):
+        calls.append((step.id, context["plan_step_id"], context["parent_session_id"]))
+        await asyncio.sleep(0)
+        calls.append("decision")
+        return approved, "reviewed"
+
+    async def spawn(**kwargs):
+        calls.append("work")
+        return SimpleNamespace(
+            success=True,
+            summary="Read src/main.py:12 and src/file.py:15 for tests.",
+            details={},
+            error=None,
+            tool_calls_used=1,
+            duration_seconds=0.1,
+        )
+
+    service = PlanningRuntimeService(
+        SimpleNamespace(active_session_id="root"), checkpoint_callback=decide
+    )
+    with patch("victor.agent.planning.team_execution.SubAgentOrchestrator") as workers:
+        workers.return_value.spawn = spawn
+        result = await service._execute_plan(_checkpoint_plan(), user_approved=True)
+    assert calls == [("gate", "gate", "root"), "decision"] + (["work"] if approved else [])
+    assert result.success is approved
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"id": "gate", "type": "approval", "desc": "Confirm"},
+        {"id": "gate", "type": "review", "exec": "", "execution": "checkpoint", "desc": "Confirm"},
+        ["gate", "checkpoint", "Confirm", ""],
+    ],
+)
+def test_checkpoint_aliases_cannot_become_agent_work(raw):
+    plan = ReadableTaskPlan(
+        name="Check", desc="Review", complexity=TaskComplexity.SIMPLE, steps=[raw]
+    )
+    assert plan.to_execution_plan().steps[0].is_checkpoint
+
+
+def test_branch_selection_cannot_skip_required_consent():
+    plan = _checkpoint_plan().to_execution_plan()
+    PlanningRuntimeService._skip_specific_steps(plan, ["gate"])
+    assert [step.id for step in plan.get_ready_steps()] == ["gate"]
+
+
+async def test_inferred_checkpoint_routes_before_autonomous_execution():
+    plan = ReadableTaskPlan(
+        name="Check",
+        desc="Review",
+        complexity=TaskComplexity.SIMPLE,
+        steps=[{"id": "gate", "type": "review", "desc": "Show findings for user approval"}],
+    )
+    assert plan.to_execution_plan().steps[0].execution == "approval"
+    service = PlanningRuntimeService(SimpleNamespace(active_session_id="root"))
+    with patch(
+        "victor.agent.planning.autonomous.AutonomousPlanner",
+        side_effect=AssertionError("bypassed checkpoint"),
+    ):
+        result = await service._execute_plan(plan, user_approved=True)
+    assert not result.success
+    assert result.step_results["gate"].metadata["approved"] is False
+
+
+async def test_cancelled_plan_waits_for_decision_handler_cleanup():
+    entered, cleaned = asyncio.Event(), asyncio.Event()
+
+    async def decide(step, context):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            cleaned.set()
+
+    service = PlanningRuntimeService(SimpleNamespace(), checkpoint_callback=decide)
+    task = asyncio.create_task(service._execute_plan(_checkpoint_plan()))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cleaned.is_set()
+
+
+async def test_checkpoint_cancellation_propagates_without_dispatch():
+    async def cancelled(step, context):
+        raise asyncio.CancelledError
+
+    service = PlanningRuntimeService(SimpleNamespace(), checkpoint_callback=cancelled)
+    with patch("victor.agent.planning.team_execution.SubAgentOrchestrator") as workers:
+        with pytest.raises(asyncio.CancelledError):
+            await service._execute_plan(_checkpoint_plan())
+    workers.return_value.spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_execute_plan_routes_complex_plan_through_team_adapter():
     orchestrator = SimpleNamespace(active_session_id="session_root")
     service = PlanningRuntimeService(orchestrator)

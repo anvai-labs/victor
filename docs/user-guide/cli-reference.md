@@ -89,6 +89,20 @@ victor chat --no-planning           # Disable automatic structured planning
 | `--resume, -r` | Resume session by ID |
 | `--log-level` | Set logging level |
 
+**Structured plan checkpoints**
+
+Approving the plan does not approve an `approval` or `checkpoint` step. When
+Victor reaches one of these steps, later work waits for a separate decision,
+even if the plan omitted a dependency. A refusal or missing decision stops the
+plan. The default chat path has no checkpoint handler: it reports failure rather
+than reading from stdin or silently approving. This is not a resumable pause.
+
+A Python host can supply `PlanningRuntimeService(..., checkpoint_callback=decide)`.
+The async `decide(step, context)` must return `(approved: bool, feedback: str)`
+for that specific decision. Bind the decision to the current session, plan and
+step. Never derive it from model-generated text or tool output. A handler error
+or malformed response is not approval. Tool permissions still apply.
+
 **Operational modes**
 
 | Mode | Intended work | File tools | Shell |

@@ -7,7 +7,7 @@ instead of creating a separate multi-agent execution path.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from victor.agent.planning.base import (
     ExecutionPlan,
@@ -29,6 +29,8 @@ from victor.teams.types import (
 )
 from victor.tools.core_tool_aliases import canonicalize_core_tool_name
 
+CheckpointCallback = Callable[[PlanStep, Dict[str, Any]], Awaitable[tuple[bool, str]]]
+
 
 class PlanningTeamExecutionAdapter:
     """Execute complex planned work through ``UnifiedTeamCoordinator`` formations."""
@@ -38,13 +40,11 @@ class PlanningTeamExecutionAdapter:
         orchestrator: Any,
         sub_agent_orchestrator: Optional[SubAgentOrchestrator] = None,
         coordinator_factory: Optional[Callable[[Any], Any]] = None,
-        approval_callback: Optional[Callable[..., Any]] = None,
+        approval_callback: Optional[CheckpointCallback] = None,
     ) -> None:
         self.orchestrator = orchestrator
         self.sub_agent_orchestrator = sub_agent_orchestrator
         self._coordinator_factory = coordinator_factory
-        # Optional async callback ``(step, context) -> (approved: bool, feedback: str)``.
-        # When None, approval nodes auto-approve and record a checkpoint marker.
         self._approval_callback = approval_callback
 
     # Node execution types that require the team-adapter path.
@@ -53,7 +53,9 @@ class PlanningTeamExecutionAdapter:
         {"compute", "tool", "loop", "conditional", "approval", "checkpoint"}
     )
 
-    def should_use_team(self, plan: ReadableTaskPlan) -> bool:
+    def should_use_team(
+        self, plan: ReadableTaskPlan, *, execution_plan: Optional[ExecutionPlan] = None
+    ) -> bool:
         """Return whether this plan requires team-adapter execution.
 
         Always True for COMPLEX plans.  Also True when any step declares an
@@ -63,6 +65,13 @@ class PlanningTeamExecutionAdapter:
         use only the default agent execution path.
         """
         if plan.complexity == TaskComplexity.COMPLEX:
+            return True
+
+        # Inference and alias normalization happen during conversion. Route on the
+        # same checkpoints the scheduler will enforce, not just raw annotations.
+        if execution_plan is None:
+            execution_plan = plan.to_execution_plan()
+        if any(step.is_checkpoint for step in execution_plan.steps):
             return True
 
         exploratory_steps = 0
@@ -93,23 +102,21 @@ class PlanningTeamExecutionAdapter:
         """Dispatch a plan step to the appropriate execution node type.
 
         Dispatch order:
-          1. compute      — deterministic function, no model call
-          2. tool         — deterministic tool-only subagent, no reasoning overhead
-          3. loop         — iterate over plan_state collection, one subagent per item
-          4. conditional  — evaluate condition on plan_state, branch route downstream steps
-          5. approval     — user checkpoint before continuing
+          1. approval     — user checkpoint before continuing
+          2. compute      — deterministic function, no model call
+          3. tool         — deterministic tool-only subagent, no reasoning overhead
+          4. loop         — iterate over plan_state collection, one subagent per item
+          5. conditional  — evaluate condition on plan_state, branch route downstream steps
           6. team         — UnifiedTeamCoordinator formation
           7. agent        — default single-worker path
         """
         resolved_plan_state = plan_state or {}
 
-        # 1. Compute node — no model, no spawn; receives plan_state so it can
-        # read outputs produced by earlier tool/compute steps.
-        compute_node = self._compute_node_for_step(step)
-        if compute_node is not None:
-            return self._execute_compute_node(step, compute_node, resolved_plan_state)
-
-        execution = (step.execution or step.context.get("execution", "")).lower()
+        # Never dispatch a conflicting compute or tool alias before consent.
+        if not step.is_checkpoint:
+            compute_node = self._compute_node_for_step(step)
+            if compute_node is not None:
+                return self._execute_compute_node(step, compute_node, resolved_plan_state)
 
         team_id = self._team_id(execution_plan.id, step.id)
         root_session_id = root_session_id or self._root_session_id()
@@ -121,13 +128,17 @@ class PlanningTeamExecutionAdapter:
             root_session_id=root_session_id,
         )
 
-        # 2. Tool node — single subagent, tool-only
+        if step.is_checkpoint:
+            return await self._execute_approval_node(step, context)
+
+        execution = (step.execution or step.context.get("execution", "")).lower()
+        # Tool node — single subagent, tool-only
         if execution == "tool":
             return await self._execute_tool_node(
                 step, execution_plan, team_id, context, resolved_plan_state
             )
 
-        # 3. Loop node — iterate over a plan-state collection.  Inferred loop
+        # Loop node — iterate over a plan-state collection.  Inferred loop
         # steps occasionally miss the collection key; those must still get real
         # worker execution instead of becoming a zero-item no-op.
         if execution == "loop" and (step.context.get("items") or step.context.get("loop_over")):
@@ -135,13 +146,9 @@ class PlanningTeamExecutionAdapter:
                 step, execution_plan, team_id, context, resolved_plan_state
             )
 
-        # 4. Conditional node — evaluate condition, record branch decision in metadata
+        # Conditional node — evaluate condition, record branch decision in metadata
         if execution == "conditional":
             return self._execute_conditional_node(step, resolved_plan_state)
-
-        # 5. Approval node — user checkpoint
-        if execution in ("approval", "checkpoint"):
-            return await self._execute_approval_node(step, context)
 
         # Only explicit team steps override the single-owner shortcut.
         task = self._task_description_for_step(step, resolved_plan_state)
@@ -517,48 +524,40 @@ class PlanningTeamExecutionAdapter:
         step: PlanStep,
         context: Dict[str, Any],
     ) -> StepResult:
-        """Pause execution for a user approval checkpoint.
+        """Require one explicit, well-formed decision from the caller's handler."""
 
-        When ``_approval_callback`` is set (injected at construction), it is called
-        as ``await callback(step, context)`` and must return ``(approved: bool,
-        feedback: str)``.  When unset, the checkpoint auto-approves so the plan
-        continues without interruption — suitable for non-interactive contexts.
-        """
-        if self._approval_callback is not None:
-            try:
-                approved, feedback = await self._approval_callback(step, context)
-            except Exception as exc:
-                return StepResult(
-                    success=False,
-                    output="",
-                    error=f"Approval callback raised: {exc}",
-                    metadata={"execution_mode": "approval_node", "approved": False},
-                )
+        def deny(reason: str, feedback: str = "") -> StepResult:
             return StepResult(
-                success=approved,
-                output=feedback
-                or (
-                    f"Approved: {step.description}" if approved else f"Rejected: {step.description}"
-                ),
-                error=None if approved else f"User rejected: {feedback}",
-                tool_calls_used=0,
+                success=False,
+                output="",
+                error=reason,
                 metadata={
                     "execution_mode": "approval_node",
-                    "approved": approved,
+                    "approved": False,
                     "feedback": feedback,
                 },
             )
 
-        # No callback — auto-approve with a checkpoint marker
+        if self._approval_callback is None:
+            return deny("Checkpoint approval unavailable: no decision handler configured")
+        try:
+            decision = await self._approval_callback(step, context)
+        except Exception:
+            return deny("Checkpoint approval unavailable: decision handler failed")
+        if not (
+            isinstance(decision, tuple)
+            and len(decision) == 2
+            and isinstance(decision[0], bool)
+            and isinstance(decision[1], str)
+        ):
+            return deny("Invalid checkpoint approval decision")
+        approved, feedback = decision
+        if not approved:
+            return deny("User rejected checkpoint", feedback)
         return StepResult(
             success=True,
-            output=f"Approval checkpoint (auto-approved): {step.description}",
-            tool_calls_used=0,
-            metadata={
-                "execution_mode": "approval_node",
-                "approved": True,
-                "auto_approved": True,
-            },
+            output=feedback or f"Approved: {step.description}",
+            metadata={"execution_mode": "approval_node", "approved": True, "feedback": feedback},
         )
 
     _SYNTHESIS_KEYWORDS_RE = re.compile(
@@ -1234,7 +1233,7 @@ class PlanningTeamExecutionAdapter:
         produces_key = step.context.get("produces", "")
         desc = (step.description or "").lower()
         is_checklist_artifact = cls._is_checklist_artifact_step(step, produces_key, desc)
-        if execution in {"approval", "checkpoint", "conditional"}:
+        if step.is_checkpoint or execution == "conditional":
             return None
         if execution == "compute":
             explicit_node = step.context.get("node", "")

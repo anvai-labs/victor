@@ -89,11 +89,15 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
-- **FORM-03 — READY**: `PlanningTeamExecutionAdapter._execute_approval_node`
-  currently auto-approves without a callback. Characterize explicit checkpoint
-  policy and wire a trusted decision source before changing the headless contract.
-  Do not conflate checkpoint authorization with whole-plan consent or member pause.
-- **FORM-02 — ACTIVE** (Astra, `fix/plan-team-completion`, `4a41d0f5d`):
+- **FORM-03 — ACTIVE** (Astra, `fix/plan-checkpoint-consent`, `785cf7702`):
+  RED: missing handlers approved, inferred checkpoints reached autonomous
+  execution, cancellation returned before handler cleanup. GREEN: 23 focused
+  tests cover the scoped decision source, barrier, aliases, refusal, errors
+  and cancellation. Whole-plan and member consent remain separate. No CLI
+  decision source or durable continuation claimed. Next: `gh pr list --base develop --head fix/plan-checkpoint-consent`;
+  verify exact reviewed head, all applicable checks and threads before merging.
+- **FORM-02 — MERGED** ([#2081](https://github.com/anvai-labs/victor/pull/2081),
+  `785cf7702`, reviewed `b417cb0a2`, 2026-12-19; not released):
   RED: both typed and mapping results let a paused manager complete two steps;
   typed concurrent results lost approval lists. GREEN: 711 tests (team adapter,
   planning runtime and teams); blocked the dependent, preserved pause evidence,
@@ -101,8 +105,9 @@ edit. A mock test is not live provider or C5 evidence.
   fabricated success, stale output survived errors and delegated pauses lost
   approval lists. GREEN: 753 team, workflow, YAML and planning adapter tests;
   shared outcome decoding, no new dispatch API or whole-plan resume.
-  Next: `gh pr list --base develop --head fix/plan-team-completion`; verify
-  reviewed diff, all applicable checks and open threads before merging.
+  Independent review PASS, 234 guards, 42,952 collected. Hosted checks
+  `50513152846` and vertical `50513153322` green, threads resolved and merge
+  tree verified.
 - **FORM-01 — MERGED** ([#2080](https://github.com/anvai-labs/victor/pull/2080),
   `4a41d0f5d`, reviewed `5ce949f77`, 2026-12-19; not released):
   RED 11 failures including seven sequential substitutions and tester→executor.
