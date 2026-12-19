@@ -583,7 +583,7 @@ class PlanningRuntimeService:
         self,
         user_message: str,
         task_analysis: Optional[TaskAnalysis] = None,
-        mode: PlanningMode = PlanningMode.AUTO,
+        mode: PlanningMode | None = None,
     ) -> CompletionResponse:
         """Chat with automatic planning for complex tasks.
 
@@ -599,13 +599,10 @@ class PlanningRuntimeService:
         Returns:
             CompletionResponse from the model
         """
-        self._planning_mode = mode
+        # A turn override must not change the cached coordinator's default.
+        mode = self._planning_mode if mode is None else PlanningMode(mode)
         self.active_plan = None
-
-        # Step 1: Analyze if planning is needed
-        should_plan = self._should_use_planning(user_message, task_analysis)
-
-        if not should_plan or mode == PlanningMode.NEVER:
+        if not self._should_use_planning(user_message, task_analysis, mode):
             logger.info("Using direct chat mode")
             return await self._direct_chat(user_message)
 
@@ -680,6 +677,7 @@ class PlanningRuntimeService:
         self,
         user_message: str,
         task_analysis: Optional[TaskAnalysis] = None,
+        mode: PlanningMode | None = None,
     ) -> bool:
         """Determine if planning should be used for this task.
 
@@ -695,10 +693,10 @@ class PlanningRuntimeService:
         Returns:
             True if planning should be used
         """
-        if self._planning_mode == PlanningMode.ALWAYS:
+        mode = self._planning_mode if mode is None else mode
+        if mode is PlanningMode.ALWAYS:
             return True
-
-        if self._planning_mode == PlanningMode.NEVER:
+        if mode is PlanningMode.NEVER:
             return False
 
         from victor.agent.planning.intent import is_explicit_planning_request
@@ -928,109 +926,25 @@ class PlanningRuntimeService:
         Returns:
             Plan approval decision.
         """
-        # CRITICAL FIX: Use injected renderer for consistent display
-        if self.renderer:
-            return await self._show_plan_with_renderer(plan)
-        else:
+        renderer = self.renderer
+        if renderer is None:
             return await self._show_plan_with_console(plan)
-
-    async def _show_plan_with_renderer(self, plan: ReadableTaskPlan) -> PlanApprovalDecision:
-        """Display plan using injected renderer (consistent UI).
-
-        Args:
-            plan: Plan to display
-
-        Returns:
-            Plan approval decision.
-        """
-        from rich.table import Table
-
-        # Pause renderer to show plan
-        self.renderer.pause()
-
+        renderer.pause()
         try:
-            # Build plan table
-            table = Table(
-                title=f"\U0001f4cb {plan.name} ({plan.complexity.value})",
-                show_lines=False,
-            )
-            table.add_column("#", style="dim", width=3)
-            table.add_column("Type", style="cyan", width=12)
-            table.add_column("Description")
-            table.add_column("Tools", style="dim")
-
-            enriched_steps = plan._enrich_step_dicts(plan.steps)
-            for step in enriched_steps:
-                step_id, step_type, step_desc, step_tools_raw = self._unpack_step(step)
-                exec_type = str(step.get("exec", "") if isinstance(step, dict) else "")
-                if exec_type and exec_type not in step_type:
-                    step_type = f"{step_type}[{exec_type[:4]}.]"
-                step_tools = str(step_tools_raw) if step_tools_raw else ""
-                table.add_row(step_id, step_type, step_desc, step_tools)
-
-            # Get console from renderer (if available)
-            console = getattr(self.renderer, "console", None)
-            if console:
-                console.print(table)
-                if plan.duration:
-                    console.print(f"[dim]Estimated: {plan.duration}[/]")
-
-            # Save plan to disk
-            self._save_plan_to_disk(plan, console)
-
-            if not self._plan_requires_execution_approval(plan):
-                if console:
-                    console.print(
-                        "[dim green]Read-only exploration plan: continuing without approval.[/]"
-                    )
-                logger.info("Plan auto-continued without approval: read-only exploration")
-                return PlanApprovalDecision(
-                    proceed=True,
-                    user_approved_execution=False,
-                    reason="read_only_exploration",
-                    approval_state=ApprovalState.NOT_REQUIRED,
-                )
-
-            if self.config.auto_approve:
-                if console:
-                    console.print(
-                        "[dim green]Executing plan without a separate approval prompt.[/]"
-                    )
-                logger.info("Plan auto-approved for execution")
-                return PlanApprovalDecision(
-                    proceed=True,
-                    user_approved_execution=True,
-                    reason="config_auto_approve",
-                    approval_state=ApprovalState.APPROVED,
-                )
-
-            # Request approval only when explicitly configured.
-            if not self.config.auto_approve:
-                approved = await self._request_plan_approval(plan, console)
-                return PlanApprovalDecision(
-                    proceed=approved,
-                    user_approved_execution=approved,
-                    reason="user_prompt",
-                    approval_state=(ApprovalState.APPROVED if approved else ApprovalState.REJECTED),
-                )
-
+            return await self._show_plan_with_console(plan, getattr(renderer, "console", None))
         finally:
-            # Always resume renderer
-            self.renderer.resume()
+            renderer.resume()
 
-    async def _show_plan_with_console(self, plan: ReadableTaskPlan) -> PlanApprovalDecision:
-        """Fallback: Display plan using separate Rich console.
-
-        Args:
-            plan: Plan to display
-
-        Returns:
-            Plan approval decision.
-        """
+    async def _show_plan_with_console(
+        self, plan: ReadableTaskPlan, console: Any = None
+    ) -> PlanApprovalDecision:
+        """Use the same preview, persistence and decision path for every renderer."""
         from rich.console import Console
         from rich.table import Table
 
-        console = Console()
+        if console is None:
+            # Keep a console-less renderer's output channel free of Rich markup.
+            console = Console(stderr=self.renderer is not None)
 
         table = Table(
             title=f"\U0001f4cb {plan.name} ({plan.complexity.value})",
@@ -1055,9 +969,13 @@ class PlanningRuntimeService:
         if plan.duration:
             console.print(f"[dim]Estimated: {plan.duration}[/]")
 
-        # Save plan to disk
         self._save_plan_to_disk(plan, console)
+        return await self._decide_plan_approval(plan, console)
 
+    async def _decide_plan_approval(
+        self, plan: ReadableTaskPlan, console: Any
+    ) -> PlanApprovalDecision:
+        """Authorize the displayed plan independently of how it was presented."""
         if not self._plan_requires_execution_approval(plan):
             console.print("[dim green]Read-only exploration plan: continuing without approval.[/]")
             logger.info("Plan auto-continued without approval: read-only exploration")
@@ -1078,15 +996,13 @@ class PlanningRuntimeService:
                 approval_state=ApprovalState.APPROVED,
             )
 
-        # Request approval only when explicitly configured.
-        if not self.config.auto_approve:
-            approved = await self._request_plan_approval(plan, console)
-            return PlanApprovalDecision(
-                proceed=approved,
-                user_approved_execution=approved,
-                reason="user_prompt",
-                approval_state=(ApprovalState.APPROVED if approved else ApprovalState.REJECTED),
-            )
+        approved = await self._request_plan_approval(plan, console)
+        return PlanApprovalDecision(
+            proceed=approved,
+            user_approved_execution=approved,
+            reason="user_prompt",
+            approval_state=ApprovalState.APPROVED if approved else ApprovalState.REJECTED,
+        )
 
     def _plan_requires_execution_approval(self, plan: ReadableTaskPlan) -> bool:
         """Return True when a displayed plan includes effectful execution."""
@@ -3383,8 +3299,8 @@ Keep your response concise and helpful.
         Args:
             mode: Planning mode to use
         """
-        self._planning_mode = mode
-        logger.info(f"Planning mode set to: {mode.value}")
+        self._planning_mode = PlanningMode(mode)
+        logger.info("Planning mode set to: %s", self._planning_mode.value)
 
     def get_active_plan(self) -> Optional[ReadableTaskPlan]:
         """Get the currently active plan.

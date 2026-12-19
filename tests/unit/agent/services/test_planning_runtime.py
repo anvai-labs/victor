@@ -784,6 +784,63 @@ async def test_required_approval_fails_closed_without_a_decision(failure):
         assert ask.call_count == int(failure is not None)
 
 
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("read src/planning.py", False),
+        ("/planet", False),
+        ("/plan inspect", True),
+        ("show a plan", True),
+    ],
+)
+def test_planning_intent_distinguishes_commands_from_paths(text, expected):
+    from victor.agent.planning.intent import is_explicit_planning_request
+
+    assert is_explicit_planning_request(text) is expected
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_invalid_planning_flags_never_select_a_route(streaming):
+    from victor.agent.planning.intent import should_route_to_planner
+
+    with pytest.raises(TypeError, match="use_planning"):
+        should_route_to_planner("hello", "false", streaming=streaming, available=True)
+
+
+async def test_turn_override_preserves_configured_planning_mode():
+    direct = AsyncMock()
+    service = PlanningRuntimeService(SimpleNamespace(), direct_chat=direct)
+    service.set_planning_mode(PlanningMode.ALWAYS)
+    service._compact_context_if_needed = AsyncMock()
+    service._generate_plan = AsyncMock(side_effect=ValueError("forced"))
+    await service.chat_with_planning("hello", mode=PlanningMode.NEVER)
+    with pytest.raises(ValueError, match="forced"):
+        await service.chat_with_planning("hello")
+    direct.assert_awaited_once_with("hello")
+
+
+async def test_renderer_without_console_uses_same_gate_and_resumes_on_cancel():
+    renderer = MagicMock(console=None)
+    service = PlanningRuntimeService(
+        SimpleNamespace(), config=PlanningConfig(auto_approve=False), renderer=renderer
+    )
+    service._save_plan_to_disk = MagicMock()
+    plan = ReadableTaskPlan(
+        name="Edit",
+        desc="Edit",
+        complexity=TaskComplexity.SIMPLE,
+        steps=[["1", "write", "Edit main.py", "write"]],
+    )
+    service._request_plan_approval = AsyncMock(side_effect=asyncio.CancelledError)
+    with patch("rich.console.Console") as console, pytest.raises(asyncio.CancelledError):
+        await service._show_plan_to_user(plan)
+    renderer.pause.assert_called_once()
+    renderer.resume.assert_called_once()
+    console.assert_called_once_with(stderr=True)
+    service._save_plan_to_disk.assert_called_once_with(plan, console.return_value)
+    service._request_plan_approval.assert_awaited_once_with(plan, console.return_value)
+
+
 async def test_hidden_preview_cannot_bypass_approval():
     service = PlanningRuntimeService(
         SimpleNamespace(),
