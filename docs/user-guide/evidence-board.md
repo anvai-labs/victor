@@ -1,0 +1,116 @@
+# Operate a multi-provider evidence board
+
+Use `victor review board --help` to check that your installed build includes the command.
+A board is a **second opinion**, not a source of truth. Different model families and
+independent first answers can uncover different mistakes. Two models can also share
+training data, an upstream endpoint, an incorrect premise or the same misleading log.
+
+## Choose the right capability
+
+| Need | Victor entry point | Boundary |
+| --- | --- | --- |
+| Collect repository facts | `victor chat --mode explore` | Inspect sources and record exact revision, paths, commands and observations. Verify them yourself. |
+| Draft a specification | `victor chat --mode plan` | Operational mode, not a multi-provider vote. Keep candidate design separate from implementation. |
+| Compare evidence or candidate designs | `victor review board packet.json --reviewers …` | Independent, single-turn, tool-free calls over the same packet. No shared transcript, repository access or autonomous execution. |
+| Coordinate implementation | `AgentTeam` with `TeamMemberSpec` and per-member provider/model; `victor chat --mode build` for interactive implementation | Assign owners and boundaries. A delegated task or team success does not certify independence or correctness. |
+| Review a diff or GitHub PR | `victor review diff change.diff --reviewers …` or `victor review pr 123 -R owner/repo --reviewers …` | Existing parallel reviewer team. Can default to **one** reviewer. Checks structured verdicts and findings, not criterion-by-criterion citations. PR retrieval requires authenticated `gh`. |
+| Check completed work against acceptance evidence | `victor review board` with stage `review` | A separate gate. Does not fetch a PR, run CI, modify files, authorize deployment or merge. |
+
+## Run a decision cycle
+
+1. **Freeze the question before collecting votes.** Choose measurable criteria and
+   what would refute each one. Record the exact source revision and test environment.
+   Collect independent primary sources, including failures and contrary observations.
+   Keep the originals; snippets alone are not proof. Remove credentials, personal data
+   and restricted material. Every selected endpoint receives the **entire** packet.
+2. **Explore.** Put observations in `sources`, not in reviewer instructions. Ask for
+   missing facts, alternative explanations and falsifying tests. Investigate gaps
+   outside the board; never promote a model answer to primary evidence.
+3. **Plan.** Change `stage` to `plan` in a new packet. Ask for alternatives,
+   dependencies, rollback and acceptance tests. Compare the returned `analysis`
+   fields without reviewer names first. A human selects or synthesizes one plan,
+   records rejected alternatives and freezes acceptance criteria. The board does not
+   pretend different proposals are consensus. To challenge one exact proposal,
+   include it as an artifact in a separate review packet.
+4. **Implement separately.** Save the resulting diff, build identity, exact test
+   commands, results and any unresolved failures. Use fresh reviewers where possible.
+5. **Review.** Create a new `review` packet containing the work and its evidence.
+   Match each quote against the original at the same revision. Check whether the
+   cited text actually supports the claim. Reproduce material objections. Resolve
+   disagreements with new evidence, not repeated voting until everyone agrees.
+
+### Example: check a specific regression
+
+Synthetic `packet.json` (replace **all** example evidence with real artifacts):
+
+```json
+{
+  "stage": "review",
+  "subject": "Revision abc123: deny empty input before saving",
+  "criteria": {
+    "C1": "Implementation rejects empty input before save",
+    "C2": "Regression test passed on abc123"
+  },
+  "sources": {
+    "patch": "abc123 validator.py:9-10: if not value: raise ValueError('empty')\nnext line: save(value)",
+    "ci": "abc123 pytest -q tests/test_validator.py::test_empty_no_save: 1 passed"
+  }
+}
+```
+
+Configure [providers](providers.md) first. Substitute actual installed model IDs.
+Use distinct families and verify the routes with your gateway or provider logs.
+The board resolves provider settings, not named chat profiles. It rejects duplicate
+registered provider aliases and case-insensitive duplicate model labels. It checks
+Victor's normalized completion model, **not** the upstream model's identity. Some
+adapters fill missing response IDs with the requested ID. Aliases, proxies and
+quantizations may conceal the same model. A mismatch can also mean a versioned ID.
+
+```bash
+panel='lmstudio:YOUR_MODEL_A,vllm:YOUR_MODEL_B'
+code=0
+victor review board packet.json --reviewers "$panel" --timeout 180 > report.json || code=$?
+printf 'board exit: %s\n' "$code"
+sha256sum packet.json
+```
+
+The JSON report contains `version`, `stage`, `packet_sha256` (exact UTF-8 input
+bytes), `verdict` and ordered `members`. Keep the packet, report, route audit,
+Victor version and human decision together. Treat returned text as untrusted data.
+Do not execute it. Rotate assignments on a second pass to separate lens from model:
+order is requirements, counterexamples, operability, security, cost, maintainability.
+Every seat evaluates **all** criteria, not just its assigned lens.
+
+| Exit | Verdict | Operator action |
+| --- | --- | --- |
+| 0 | `APPROVE` | Review stage only, every check supported by every seat. Verify scope, citations and independent CI before sign-off. |
+| 1 | `REQUEST_CHANGES` | At least one valid opposing check, even if another seat failed. Inspect all members, including missing votes. |
+| 2 | `INCOMPLETE` or input error | Unknown check, bad citation, missing criterion, malformed answer, wrong model, timeout or setup error without a valid blocker. Input errors can leave no JSON. Stop and investigate. |
+| 3 | `CANDIDATES` | Explore/plan with all checks supported. Compare alternatives; **never** use this as approval. |
+
+Limits: 2–6 explicit routes, one call per seat at the board layer, 4,096 requested
+output tokens per call, 65,536 UTF-8 bytes per packet and per answer, 1–16 criteria,
+1–64 sources. Keys use 1–48 ASCII letters, digits, `_` or `-`; text fields are
+nonblank and at most 8,192 characters. Allow headroom for the smallest context
+window. Timeout is a cooperative voting deadline; transport cleanup can take longer.
+Split large changes into traceable packets and check cross-cutting interactions
+separately. A missing or partial packet is not a pass for the overall change.
+
+The checker validates exact quote membership in a named source, not relevance,
+completeness, provenance or resistance to prompt injection. Approvals can be wrong.
+For consequential decisions, require independently reproduced checks and accountable
+human review. Measure false approvals, missed defects and abstentions on known-good
+and deliberately broken examples before treating diversity as an improvement.
+
+## Reproduce the offline smoke
+
+From a development checkout with the Sandhi binding installed:
+
+```bash
+python -m pytest -q tests/integration/providers/sandhi_transport/test_evidence_board.py tests/unit/framework/test_evidence_board.py tests/unit/ui/test_review_cli.py tests/unit/framework/test_review.py
+```
+
+The integration test exercises CLI routing through two real provider adapters and
+local fixture servers. It checks distinct requests and no tool exposure or peer
+transcripts. A skip is not a pass. The fixtures do not test model quality, live
+credentials, vendor availability or statistically independent reasoning.

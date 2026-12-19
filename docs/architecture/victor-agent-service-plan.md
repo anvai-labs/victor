@@ -67,6 +67,18 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
+- **BOARD-01 — LOCAL_PASS** (2026-12-19): operator evidence panel, owner
+  Astra, `feat/evidence-board` from fetched `origin/develop` `7dd599f56`.
+  Independent of #2074. RED: missing module, four CLI failures, then a late
+  response counted as approval after cancellation. GREEN: 131 changed tests,
+  234 guards separately, 42,758 collected, Black/Ruff/mypy, MkDocs and independent
+  review passed. Installed CLI + loopback LM Studio/vLLM fixtures via Sandhi:
+  explore/plan/review exits 3/3/0; duplicate aliases and empty diff exit 2.
+  [Operator guide and smoke](../user-guide/evidence-board.md). No live-vendor,
+  model independence, bias reduction or release claim. No HTTP contract change.
+  Next: `gh pr checks feat/evidence-board`; rerun `python -m pytest -q tests/integration/providers/sandhi_transport/test_evidence_board.py`
+  and qualify approved live routes with a redacted labelled corpus before rollout.
+
 - **VAS-05s — MERGED** (2026-11-14), owner: Codex framework-review
   continuation; PR [#1791](https://github.com/anvai-labs/victor/pull/1791)
   (`feat/subprocess-policy-snapshot`), baseline `f430b2e00`; merged as squash

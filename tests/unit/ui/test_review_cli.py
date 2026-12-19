@@ -23,6 +23,27 @@ from victor.ui.commands.review import (
 runner = CliRunner()
 
 
+@pytest.mark.parametrize(
+    "decision,code", [("APPROVE", 0), ("CANDIDATES", 3), ("REQUEST_CHANGES", 1), ("INCOMPLETE", 2)]
+)
+def test_board_cli(tmp_path, monkeypatch, decision, code):
+    import json
+    from victor.framework import evidence_board
+
+    async def fake(raw, specs, *, timeout_seconds):
+        assert raw == "packet" and len(specs) == 2 and timeout_seconds == 9
+        return {"verdict": decision}
+
+    monkeypatch.setattr(evidence_board, "run_board", fake)
+    path = tmp_path / "packet.json"
+    path.write_text("packet")
+    result = runner.invoke(
+        review_app, ["board", str(path), "--reviewers", "ollama:a,vllm:b", "--timeout", "9"]
+    )
+    assert result.exit_code == code, result.output
+    assert json.loads(result.stdout)["verdict"] == decision
+
+
 class TestParseReviewers:
     def test_valid_pairs(self):
         specs = _parse_reviewers("zai:glm-5.3, inferflux:qwen3-coder-30b")

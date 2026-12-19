@@ -27,6 +27,14 @@ Complete reference for all Victor CLI commands.
 
 ---
 
+## Independent review
+
+See the [evidence board operator guide](evidence-board.md) for provider selection,
+packet format, decision rules, limitations and reproducible smoke tests.
+`victor review pr` and `victor review diff` run a change-review team;
+`victor review board` checks independent assessments against supplied sources.
+These are different from `victor chat --mode review`.
+
 ## Core Commands
 
 ### victor (default)
