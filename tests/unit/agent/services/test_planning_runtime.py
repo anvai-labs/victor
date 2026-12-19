@@ -770,6 +770,112 @@ async def test_effectful_plan_decision_uses_rejected_approval_state():
     assert decision.approval_state is ApprovalState.REJECTED
 
 
+@pytest.mark.parametrize("failure", [None, EOFError(), OSError("closed")])
+async def test_required_approval_fails_closed_without_a_decision(failure):
+    service = PlanningRuntimeService(SimpleNamespace(), config=PlanningConfig(auto_approve=False))
+    with (
+        patch("sys.stdin.isatty", return_value=failure is not None),
+        patch("rich.prompt.Confirm.ask", side_effect=failure) as ask,
+    ):
+        assert (
+            await service._request_plan_approval(SimpleNamespace(name="change"), MagicMock())
+            is False
+        )
+        assert ask.call_count == int(failure is not None)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("read src/planning.py", False),
+        ("/planet", False),
+        ("/plan inspect", True),
+        ("show a plan", True),
+    ],
+)
+def test_planning_intent_distinguishes_commands_from_paths(text, expected):
+    from victor.agent.planning.intent import is_explicit_planning_request
+
+    assert is_explicit_planning_request(text) is expected
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_invalid_planning_flags_never_select_a_route(streaming):
+    from victor.agent.planning.intent import should_route_to_planner
+
+    with pytest.raises(TypeError, match="use_planning"):
+        should_route_to_planner("hello", "false", streaming=streaming, available=True)
+
+
+async def test_turn_override_preserves_configured_planning_mode():
+    direct = AsyncMock()
+    service = PlanningRuntimeService(SimpleNamespace(), direct_chat=direct)
+    service.set_planning_mode(PlanningMode.ALWAYS)
+    service._compact_context_if_needed = AsyncMock()
+    service._generate_plan = AsyncMock(side_effect=ValueError("forced"))
+    await service.chat_with_planning("hello", mode=PlanningMode.NEVER)
+    with pytest.raises(ValueError, match="forced"):
+        await service.chat_with_planning("hello")
+    direct.assert_awaited_once_with("hello")
+
+
+async def test_renderer_without_console_uses_same_gate_and_resumes_on_cancel():
+    renderer = MagicMock(console=None)
+    service = PlanningRuntimeService(
+        SimpleNamespace(), config=PlanningConfig(auto_approve=False), renderer=renderer
+    )
+    service._save_plan_to_disk = MagicMock()
+    plan = ReadableTaskPlan(
+        name="Edit",
+        desc="Edit",
+        complexity=TaskComplexity.SIMPLE,
+        steps=[["1", "write", "Edit main.py", "write"]],
+    )
+    service._request_plan_approval = AsyncMock(side_effect=asyncio.CancelledError)
+    with patch("rich.console.Console") as console, pytest.raises(asyncio.CancelledError):
+        await service._show_plan_to_user(plan)
+    renderer.pause.assert_called_once()
+    renderer.resume.assert_called_once()
+    console.assert_called_once_with(stderr=True)
+    service._save_plan_to_disk.assert_called_once_with(plan, console.return_value)
+    service._request_plan_approval.assert_awaited_once_with(plan, console.return_value)
+
+
+async def test_hidden_preview_cannot_bypass_approval():
+    service = PlanningRuntimeService(
+        SimpleNamespace(),
+        config=PlanningConfig(show_plan_before_execution=False, auto_approve=False),
+    )
+    service._compact_context_if_needed = AsyncMock()
+    service._generate_plan = AsyncMock(
+        return_value=ReadableTaskPlan(
+            name="Change",
+            desc="Edit code",
+            complexity=TaskComplexity.SIMPLE,
+            steps=[["1", "write", "Write main.py", "write"]],
+        )
+    )
+    service._save_plan_to_disk = MagicMock()
+    service._generate_plan_rejected_response = AsyncMock(
+        return_value=CompletionResponse(content="Not approved", role="assistant")
+    )
+    service._execute_plan = AsyncMock()
+    with patch("sys.stdin.isatty", return_value=False):
+        response = await service.chat_with_planning("edit", mode=PlanningMode.ALWAYS)
+    assert response.metadata["agentic_loop_success"] is False
+    service._execute_plan.assert_not_awaited()
+
+
+async def test_forced_generation_failure_never_executes_directly():
+    direct = AsyncMock()
+    service = PlanningRuntimeService(SimpleNamespace(), direct_chat=direct)
+    service._compact_context_if_needed = AsyncMock()
+    service._generate_plan = AsyncMock(side_effect=ValueError("invalid plan"))
+    with pytest.raises(ValueError, match="invalid plan"):
+        await service.chat_with_planning("hello", mode=PlanningMode.ALWAYS)
+    direct.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_plan_approval_prompt_explains_enter_and_reject_options():
     service = PlanningRuntimeService(SimpleNamespace())

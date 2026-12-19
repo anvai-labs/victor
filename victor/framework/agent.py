@@ -24,6 +24,7 @@ import inspect
 import logging
 import sys
 import warnings
+from contextlib import aclosing
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -43,6 +44,12 @@ from victor.agent.config import (
     normalize_agent_config,
 )
 from victor.core.caller_run_context import CallerRunContext
+from victor.core.mode_controller import (
+    AgentMode,
+    AgentModeController,
+    execution_mode_scope,
+    mode_scoped_events,
+)
 from victor.core.errors import AgentError, ProviderError
 from victor.framework.events import AgentExecutionEvent
 from victor.framework.message_execution import execute_message, stream_message_events
@@ -175,6 +182,7 @@ class Agent:
             )
 
         self._orchestrator = orchestrator
+        self.mode_controller: AgentModeController | None = None
         self._provider = provider
         self._model = model
         self._vertical = vertical
@@ -407,6 +415,9 @@ class Agent:
                     vertical=vertical,
                     vertical_config=vertical_config,
                 )
+                mode = getattr(session_config, "mode", None)
+                if isinstance(mode, str):
+                    agent.mode_controller = AgentModeController(AgentMode(mode))
                 if tools is not None or airgapped:
                     from victor.framework._internal import _configure_creation_tool_scope
 
@@ -651,7 +662,8 @@ class Agent:
                 getattr(self._orchestrator, "settings", None),
             )
 
-        return await execute_message(**execution_kwargs)
+        with execution_mode_scope(self.mode_controller):
+            return await execute_message(**execution_kwargs)
 
     async def stream(
         self,
@@ -702,15 +714,17 @@ class Agent:
                 getattr(self._orchestrator, "settings", None),
             )
 
-        async for event in stream_message_events(
+        source = stream_message_events(
             orchestrator=self._orchestrator,
             execution_context=self.execution_context,
             user_message=prompt,
             context=context,
             **stream_kwargs,
-        ):
-            old_stage = self._notify_state_observers_if_changed(old_stage)
-            yield event
+        )
+        async with aclosing(mode_scoped_events(source, self.mode_controller)) as events:
+            async for event in events:
+                old_stage = self._notify_state_observers_if_changed(old_stage)
+                yield event
 
     def chat(self, prompt: str) -> "ChatSession":
         """Start an interactive chat session.

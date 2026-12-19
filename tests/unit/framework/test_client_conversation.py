@@ -9,6 +9,58 @@ from victor.framework.session_config import SessionConfig
 from victor.framework.client import VictorClient
 
 
+async def test_clients_isolate_mode_across_chat_threads_and_stream_cancellation(monkeypatch):
+    import asyncio
+    from victor.framework import client as runtime
+    from victor.core.mode_controller import AgentMode, get_mode_controller
+    from victor.agent.services.tool_access_policy import ToolAccessPolicy
+
+    outside = get_mode_controller()
+    arrived = asyncio.Barrier(2)
+    seen = []
+    policy = ToolAccessPolicy(
+        get_registrar=lambda: None, get_selector=lambda: None, logger=MagicMock()
+    )
+
+    async def execute(**kwargs):
+        await arrived.wait()
+        controller = await asyncio.to_thread(get_mode_controller)
+        seen.append(
+            (kwargs["user_message"], controller.current_mode, policy.is_tool_enabled("shell"))
+        )
+        return SimpleNamespace(metadata={})
+
+    async def events(**kwargs):
+        try:
+            assert get_mode_controller().current_mode == AgentMode.REVIEW
+            yield SimpleNamespace(type="content", content="first")
+            await asyncio.Event().wait()
+        finally:
+            assert get_mode_controller().current_mode == AgentMode.REVIEW
+
+    monkeypatch.setattr(runtime, "execute_message", execute)
+    monkeypatch.setattr(runtime, "stream_message_events", events)
+    monkeypatch.setattr(runtime, "_enrich_task_result", lambda result, config: result)
+    monkeypatch.setattr(runtime, "_to_stream_event", lambda event: event)
+    review, build = [VictorClient(SessionConfig(mode=m)) for m in ("review", "build")]
+    for client in (review, build):
+        client._agent = SimpleNamespace(get_orchestrator=lambda: object())
+    await asyncio.gather(review.chat("R"), build.chat("B"))
+    assert sorted(seen) == [("B", AgentMode.BUILD, True), ("R", AgentMode.REVIEW, False)]
+    stream = review.stream("R")
+    assert (await anext(stream)).content == "first"
+    assert get_mode_controller() is outside
+    pending = asyncio.create_task(anext(stream))
+    await asyncio.sleep(0)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert get_mode_controller() is outside
+    assert review._active_streams == 0
+    await asyncio.gather(review.chat("R"), build.chat("B"))
+    assert sorted(seen[:2]) == sorted(seen[2:])
+
+
 def _make_reset_client(binding="context"):
     from victor.agent.conversation.controller import ConversationController
     from victor.agent.services.adapters.context_adapter import ContextServiceAdapter

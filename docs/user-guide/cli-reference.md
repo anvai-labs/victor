@@ -70,7 +70,9 @@ Start an interactive chat session in CLI mode.
 victor chat                         # Default provider/model
 victor chat --provider anthropic --model claude-sonnet-4-5
 victor chat --stream                # Enable streaming (default)
-victor chat --mode plan             # Start in planning mode
+victor chat --mode plan             # Analysis with sandbox-only editing
+victor chat --planning "Review src" # Generate and execute a structured plan
+victor chat --no-planning           # Disable automatic structured planning
 ```
 
 **Options:**
@@ -80,11 +82,45 @@ victor chat --mode plan             # Start in planning mode
 | `--profile, -p` | Use a saved profile |
 | `--provider` | LLM provider (anthropic, openai, ollama, etc.) |
 | `--model, -m` | Model name |
+| `--planning` / `--no-planning` | Force or disable structured plan execution. Independent of `--mode`: planning does not grant additional tool permissions. If forced plan generation fails, the turn fails instead of switching to direct chat. |
 | `--stream/--no-stream` | Enable/disable streaming |
 | `--mode` | Agent mode: build, plan, review, delegate, explore |
 | `--tool-budget` | Override tool call budget |
 | `--resume, -r` | Resume session by ID |
 | `--log-level` | Set logging level |
+
+**Operational modes**
+
+| Mode | Intended work | File tools | Shell |
+|---|---|---|---|
+| `build` | Implement and test changes | Write and edit | Available |
+| `plan` | Analyze and draft an implementation plan | Sandbox write and edit | Denied |
+| `review` | Report findings with evidence | Sandbox write for notes; no edit | Denied |
+| `delegate` | Prepare worker scopes and merge plans | Sandbox write and edit | Denied |
+| `explore` | Navigate code and research, including web tools | Sandbox write for notes; no edit | Denied |
+
+For inspection, `git_inspect(operation="status")` lists **staged** paths only,
+`diff` shows the staged patch, and `log` shows the last ten commits. There are no
+free-form flags or path arguments. This does not enable the mixed `git` tool or
+shell. An empty staged diff says nothing about unstaged or untracked files.
+
+Use `SessionConfig(mode="review")` to bind a client and `client.switch_mode("plan")`
+to change that client without resetting other sessions. The CLI, embedded browser,
+`POST /agents/start` and VS Code agent picker recognize all five modes. The remote
+browser transport does not yet carry restrictions and rejects non-Build requests.
+Delegate prepares work; selecting it does not launch workers, approve edits or merge.
+For teams, distinguish the returned `delegate_follow_up_contract` (data) from
+`UnifiedTeamCoordinator.execute_follow_up_contract(contract, step_id=...)` (an
+execution request). Inspect the selected task, worker boundaries, validation and
+approval requirements before dispatch. Use an explicit step ID; omission can
+select the primary step. `execute_follow_up_request` takes a task and context,
+not proof of approval. Never feed untrusted model output directly to either API.
+
+The sandbox is `.victor/sandbox/` under the project directory. These are upper
+limits: session enablement, task write policies and tool approvals can further
+restrict access. Selecting `delegate` does not itself spawn workers, and
+`--planning` does not change modes. Workflow stages and budget profiles do not
+grant tool permissions.
 
 **Examples:**
 

@@ -23,6 +23,7 @@ from rich.text import Text
 from victor.ui.console import get_console
 
 # ✅ PROPER: Import SessionConfig and framework-owned session runner
+from victor.framework.runtime_discovery import CANONICAL_AGENT_MODES
 from victor.framework.session_config import SessionConfig
 from victor.framework.session_runner import FrameworkSessionRunner
 from victor.config.settings import get_project_paths, load_settings
@@ -95,9 +96,11 @@ chat_app = typer.Typer(
 )
 console = get_console()
 
-DEFAULT_CODING_AGENT_MODES = ("build", "plan", "review", "delegate")
+ALL_CODING_AGENT_MODES = CANONICAL_AGENT_MODES
 ADVANCED_CODING_AGENT_MODES = ("explore",)
-ALL_CODING_AGENT_MODES = DEFAULT_CODING_AGENT_MODES + ADVANCED_CODING_AGENT_MODES
+DEFAULT_CODING_AGENT_MODES = tuple(
+    mode for mode in ALL_CODING_AGENT_MODES if mode not in ADVANCED_CODING_AGENT_MODES
+)
 
 
 def normalize_chat_mode(mode: Optional[str]) -> Optional[str]:
@@ -918,7 +921,7 @@ def chat(
     enable_planning: Optional[bool] = typer.Option(
         None,
         "--planning/--no-planning",
-        help="Enable structured planning for complex multi-step tasks.",
+        help="Force structured planning on every turn, or disable it. Omit for automatic selection.",
         rich_help_panel="Advanced Agent Behavior",
     ),
     planning_model: Optional[str] = typer.Option(

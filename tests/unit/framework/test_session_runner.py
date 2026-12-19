@@ -28,6 +28,28 @@ def _build_settings() -> SimpleNamespace:
     )
 
 
+async def test_mode_switch_targets_only_the_runner_client():
+    from victor.core.mode_controller import get_mode_controller
+    from victor.framework.client import VictorClient
+
+    initial = get_mode_controller().current_mode
+    runner = FrameworkSessionRunner(
+        _build_settings(), SessionConfig(mode="plan"), client_factory=VictorClient
+    )
+    client = runner.create_client()
+
+    async def workflow(*args, **kwargs):
+        return get_mode_controller().current_mode.value
+
+    client._agent = SimpleNamespace(run_workflow=workflow)
+    assert await client.run_workflow("sample") == "plan"
+    runner.apply_agent_mode("review")
+    assert await client.run_workflow("sample") == "review"
+    runner.apply_agent_mode("build")
+    assert await client.run_workflow("sample") == "build"
+    assert get_mode_controller().current_mode == initial
+
+
 def test_prepare_state_applies_config_and_resolves_reasoning() -> None:
     settings = _build_settings()
     config = SessionConfig.from_cli_flags(

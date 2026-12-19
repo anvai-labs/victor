@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import aclosing
+from dataclasses import replace
 import logging
 import os
 
@@ -35,6 +36,7 @@ import chainlit as cl
 from chainlit.input_widget import Select, Switch, TextInput
 
 from victor.framework.client import VictorClient
+from victor.framework.runtime_discovery import CANONICAL_AGENT_MODES
 from victor.framework.session_config import SessionConfig
 from victor.ui.chat_app.approval import chainlit_approval_handler
 from victor.ui.chat_app.event_mapping import (
@@ -130,14 +132,11 @@ def _session_config(
 
     Tool approval gating is coupled to the toggle: when off, ``ask_on_tools`` is emptied so no
     tool prompts fire. Empty provider/model/profile fall back to the active defaults.
-    ``mode`` selects agent behavior ('build' | 'plan' | 'explore') and is applied to
-    the runtime by :func:`_apply_agent_mode` when the client is built; UX-02
+    ``mode`` selects agent behavior and is bound by the embedded VictorClient; UX-02
     explicit mode controls. ``show_reasoning`` defaults ON to preserve the
     always-render reasoning behavior and gates the THINKING render in
-    :func:`_run_turn`. (A "structured planning" switch is deliberately absent:
-    ``SessionConfig.planning_enabled`` has no consumer on the streaming chat
-    path — the CLI session runner owns it — and a config knob nobody reads is
-    control theater.)
+    :func:`_run_turn`. Agent mode controls tool permissions independently of
+    the structured planner; this UI leaves planner selection at its default.
     """
     if not isinstance(approval, bool):
         raise ValueError("Tool approval must be a boolean")
@@ -145,7 +144,7 @@ def _session_config(
         # Remote mode has no mid-stream approval channel yet; never half-arm it.
         approval = False
     normalized_mode = (mode or "").strip().lower() or None
-    if normalized_mode not in (None, "build", "plan", "explore"):
+    if normalized_mode is not None and normalized_mode not in CANONICAL_AGENT_MODES:
         raise ValueError(f"Unknown mode: {mode!r}")
     if normalized_mode == "build":
         # 'build' IS the default behavior: an explicit 'build' from the panel
@@ -181,47 +180,21 @@ def _current_config() -> SessionConfig:
     return config
 
 
-def _apply_agent_mode(mode: str | None) -> None:
-    """Switch the process agent mode to match the panel selection.
-
-    UX-02 mode controls: ``SessionConfig.mode`` has no runtime reader — the
-    canonical seam is the mode-controller switch the CLI session runner drives
-    (``FrameworkSessionRunner.apply_agent_mode``). 'build' normalizes to None
-    inside the config (equality round-trip), so switch on the EFFECTIVE mode:
-    reverting the panel to 'build' must switch the controller back. A switch
-    failure degrades loudly to the log, never aborts client construction
-    (mirrors the CLI's warn-and-continue). Like the CLI, the controller is
-    process-global: concurrent browser sessions in one process would share it
-    (accepted for the single-user loopback deployment UX-02 qualifies).
-    """
-    effective = (mode or "build").strip().lower()
-    try:
-        from victor.core.mode_controller import AgentMode, get_mode_controller
-
-        controller = get_mode_controller()
-        if getattr(controller, "current_mode", None) == effective:
-            return
-        controller.switch_mode(AgentMode(effective))
-    except Exception:
-        logger.warning("agent mode switch to %r failed; staying in current mode", effective)
-
-
 def _configured_client(config: SessionConfig) -> VictorClient | RemoteChatClient:
     """Apply the same approval handler to initial and replacement clients.
 
     Remote mode (``VICTOR_UI_REMOTE_URL``) builds the HTTP transport instead and
     cannot host in-process approval prompts, so risky-tool approval is disabled for
     the session (VAS-14 "remote mode uses API"; the durable FEP-0029 flow is the
-    follow-up that restores approvals remotely). Mode is applied only on the
-    embedded branch — remote mode has no server-side mode channel yet, the same
-    accepted no-op class as the approval toggle there.
+    follow-up that restores approvals remotely). Reject remote restrictions that
+    the transport cannot currently enforce.
     """
     remote_url = (os.environ.get("VICTOR_UI_REMOTE_URL") or "").strip()
     if remote_url:
-        client = RemoteChatClient(remote_url, os.environ.get("VICTOR_UI_REMOTE_API_KEY") or None)
-        return client
-    _apply_agent_mode(config.mode)
-    client = VictorClient(config)
+        if config.mode not in (None, "build"):
+            raise ValueError("The remote transport does not enforce agent modes")
+        return RemoteChatClient(remote_url, os.environ.get("VICTOR_UI_REMOTE_API_KEY") or None)
+    client = VictorClient(config if config.mode else replace(config, mode="build"))
     client.set_approval_handler(chainlit_approval_handler)
     return client
 
@@ -324,7 +297,11 @@ async def _send_settings(client: VictorClient) -> None:
             Select(
                 id="mode",
                 label="Agent mode",
-                values=["build", "plan", "explore"],
+                values=(
+                    ["build"]
+                    if os.environ.get("VICTOR_UI_REMOTE_URL", "").strip()
+                    else list(CANONICAL_AGENT_MODES)
+                ),
                 initial_value=config.mode or "build",
             ),
             Switch(

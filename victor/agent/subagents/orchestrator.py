@@ -376,19 +376,6 @@ class SubAgentOrchestrator:
             if result.success:
                 print(result.summary)
         """
-        # Activate constraints if provided
-        if constraints:
-            from victor.agent.constraint_activation_service import (
-                get_constraint_activator,
-            )
-
-            activator = get_constraint_activator()
-            result = activator.activate_constraints(constraints, self._vertical)
-            if not result.success:
-                logger.warning(f"SubAgent constraint activation failed: {result.error}")
-            else:
-                logger.debug(f"SubAgent constraints activated for role: {role.value}")
-
         # Apply role-specific defaults using the role provider (OCP-compliant)
         role_name = role.value if hasattr(role, "value") else str(role)
 
@@ -474,7 +461,16 @@ class SubAgentOrchestrator:
 
         result: Optional[SubAgentResult] = None
         primary_error: BaseException | None = None
+        activator = None
         try:
+            # Admission refusals and configuration errors must not install a child grant.
+            if constraints:
+                from victor.agent.constraint_activation_service import get_constraint_activator
+
+                activator = get_constraint_activator()
+                activation = activator.activate_constraints(constraints, self._vertical)
+                if not activation.success:
+                    raise RuntimeError(f"SubAgent constraint activation failed: {activation.error}")
             result = await asyncio.wait_for(
                 subagent.execute(),
                 timeout=timeout_seconds,
@@ -502,12 +498,7 @@ class SubAgentOrchestrator:
             try:
                 self._release_subagent(subagent, result, primary_error)
             finally:
-                if constraints:
-                    from victor.agent.constraint_activation_service import (
-                        get_constraint_activator,
-                    )
-
-                    activator = get_constraint_activator()
+                if activator is not None:
                     activator.deactivate_constraints()
                     logger.debug(f"SubAgent constraints deactivated for role: {role.value}")
 

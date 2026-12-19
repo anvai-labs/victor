@@ -47,6 +47,28 @@ before continuation; stop controls distinguish requested from completed cancella
   Squash feature PRs only after independent review and every applicable CI gate,
   including Vertical Py3.12. Main promotion/release is a separate gated milestone.
 
+### Operational mode qualification
+
+- **MODE-02 recovery follow-up — LOCAL_PASS** (Astra, `fix/plan-execution`,
+  `bb9baff92` plus `d4a5277e6`): #2074 CI run 50502720876 had 35 failures
+  in `test_durable_resume.py`; 9 targeted failures reproduced. Receipt fixture
+  used `__new__`, skipping the session scope. Restored production construction,
+  retained all security assertions and production checks. 164 local tests passed
+  across durable and client resume/conversation, independent follow-up PASS.
+  Next: `gh pr checks 2074` including changed tests and vertical Py3.12.
+- **MODE-02 — LOCAL_PASS** (2026-12-19, Astra, `fix/plan-execution`, `b9e2afef4`,
+  PR #2074). RED: Review observed Build in concurrent client and detached agent
+  tests, API accepted invalid mode, VS Code lost review/delegate, and production
+  shell rejected Git inspection. GREEN: 2,661 passed / 3 skips, 234 guards,
+  42,819 collected; VS Code 114 unit tests + compile; separate delegate contract/
+  coordinator suites 123 passed. Real shell smoke: staged names, staged diff and
+  log in Review. Independent re-review passed after runner switches, session,
+  resume and workflow scopes and runtime granular Git checks. No claim of full
+  process/global-DI isolation or remote transport support. Next: `gh pr checks 2074`;
+  qualify overlapping real providers, approval recovery and browser/IDE sessions.
+  #2075 owns independent board policy. Local catalogue and JSON timings in PR
+  are diagnostics, not release thresholds or a performance improvement claim.
+
 ## Status semantics
 
 | State | Meaning / required evidence |
@@ -67,7 +89,9 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
-- **BOARD-03 — RED → GREEN** (Astra, `feat/board-qualification`, `b3eaeaa35`):
+- **BOARD-03 — MERGED** (Astra, `feat/board-qualification` from `b3eaeaa35`):
+  #2076 reviewed head `05fbdb21b`, applicable checks including vertical Py3.12
+  green, squashed to `develop` as `d4a5277e6`; no release claim.
   missing protected-record collector and fixed mode probes reproduced; 55 targeted
   tests passed. Synthetic live review returned INCOMPLETE (fenced JSON; ZAI 401;
   second panel InferFlux unavailable). Anthropic Haiku answered 5/5 synthetic mode

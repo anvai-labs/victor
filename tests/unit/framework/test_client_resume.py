@@ -30,8 +30,9 @@ def _store():
 
 
 def _client() -> VictorClient:
-    # Bypass full initialization — resume() only touches _initialized/_context/_agent.
-    client = VictorClient.__new__(VictorClient)
+    from victor.framework.session_config import SessionConfig
+
+    client = VictorClient(SessionConfig(mode="review"))
     client._initialized = True
     client._context = object()
     client._agent = SimpleNamespace(_orchestrator=object())
@@ -59,6 +60,9 @@ async def test_resume_returns_ok_taskresult_and_is_single_use(
     from victor.agent import durable_resume
 
     async def _stub(orchestrator: Any, paused: Any, decision: Any) -> Any:
+        from victor.core.mode_controller import AgentMode, get_mode_controller
+
+        assert get_mode_controller().current_mode == AgentMode.REVIEW
         return durable_resume.ResumeResult(
             final_content="continued answer",
             tool_calls=[],

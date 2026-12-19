@@ -901,8 +901,10 @@ class ReceiptBackend:
 
 def receipt_client(orch):
     from victor.framework.client import VictorClient
+    from victor.framework.session_config import SessionConfig
 
-    client = VictorClient.__new__(VictorClient)
+    # Initialize the real session scope; only substitute the receipt runtime.
+    client = VictorClient(SessionConfig())
     client._initialized = True
     client._context = object()
     client._agent = SimpleNamespace(_orchestrator=orch)

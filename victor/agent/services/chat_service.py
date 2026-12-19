@@ -135,7 +135,7 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
         self._streaming = streaming_coordinator
         self._logger = logging.getLogger(f"{__name__}.{id(self)}")
         self._turn_executor: Optional[Any] = None
-        self._planning_handler: Optional[Callable[[str], Any]] = None
+        self._planning_handler: Optional[Callable[..., Any]] = None
         self._stream_chat_handler: Optional[Callable[..., AsyncIterator[Any]]] = None
         self._turn_runtime: Optional[ChatTurnRuntime] = None
         self._context_accepts_keyword_messages: Optional[bool] = None
@@ -164,7 +164,7 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
         self,
         *,
         turn_executor: Optional[Any] = None,
-        planning_handler: Optional[Callable[[str], Any]] = None,
+        planning_handler: Optional[Callable[..., Any]] = None,
         stream_chat_handler: Optional[Callable[..., AsyncIterator[Any]]] = None,
         turn_runtime: Optional[ChatTurnRuntime] = None,
         stream_turn_lock: Optional[asyncio.Lock] = None,
@@ -279,11 +279,11 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
 
             response: Optional["CompletionResponse"] = None
             try:
-                if self._planning_handler is not None and (
-                    use_planning is True or use_planning is None
-                ):
+                if self._route_to_planner(user_message, use_planning, streaming=False):
                     response = await self._run_planning(
-                        user_message, runtime_context_overrides=runtime_context_overrides
+                        user_message,
+                        force=use_planning is True,
+                        runtime_context_overrides=runtime_context_overrides,
                     )
                 else:
                     executor = self._turn_executor
@@ -460,41 +460,32 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
             failure: Optional[BaseException] = None
             terminal_outcome: Optional[bool] = None
             try:
-                if self._planning_handler is not None:
-                    explicit_planning_request = self._is_explicit_planning_request(user_message)
-                    should_plan = use_planning is True or (
-                        use_planning is None and explicit_planning_request
+                if self._route_to_planner(user_message, use_planning, streaming=True):
+                    response = await self._run_planning(
+                        user_message,
+                        force=use_planning is True,
+                        runtime_context_overrides=kwargs.get("runtime_context_overrides"),
                     )
-                    if should_plan:
-                        response = await self._run_planning(
-                            user_message,
-                            runtime_context_overrides=kwargs.get("runtime_context_overrides"),
-                        )
-                        if isinstance(response, dict):
-                            content = str(response.get("content", "") or "")
-                            metadata = response.get("metadata")
-                            usage = response.get("usage")
-                            stop_reason = response.get("stop_reason")
-                        else:
-                            content = str(getattr(response, "content", response) or "")
-                            metadata = getattr(response, "metadata", None)
-                            usage = getattr(response, "usage", None)
-                            stop_reason = getattr(response, "stop_reason", None)
-                        terminal_outcome = self._response_execution_outcome(response)
-                        yield StreamChunk(
-                            content=content,
-                            is_final=True,
-                            metadata=metadata,
-                            usage=usage,
-                            stop_reason=stop_reason,
-                        )
-                        finished = True
-                        return
-                    if use_planning is None and self._should_use_planning(user_message):
-                        self._logger.info(
-                            "Streaming auto-planning suppressed to preserve live stream output; "
-                            "falling back to canonical stream runtime."
-                        )
+                    if isinstance(response, dict):
+                        content = str(response.get("content", "") or "")
+                        metadata = response.get("metadata")
+                        usage = response.get("usage")
+                        stop_reason = response.get("stop_reason")
+                    else:
+                        content = str(getattr(response, "content", response) or "")
+                        metadata = getattr(response, "metadata", None)
+                        usage = getattr(response, "usage", None)
+                        stop_reason = getattr(response, "stop_reason", None)
+                    terminal_outcome = self._response_execution_outcome(response)
+                    yield StreamChunk(
+                        content=content,
+                        is_final=True,
+                        metadata=metadata,
+                        usage=usage,
+                        stop_reason=stop_reason,
+                    )
+                    finished = True
+                    return
 
                 handler = self._stream_chat_handler
                 if handler is None:
@@ -542,7 +533,11 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
         return await self.chat(user_message, use_planning=use_planning)
 
     async def _run_planning(
-        self, user_message: str, *, runtime_context_overrides: Optional[Dict[str, Any]] = None
+        self,
+        user_message: str,
+        *,
+        force: bool,
+        runtime_context_overrides: Optional[Dict[str, Any]] = None,
     ) -> "CompletionResponse":
         """Permit direct fallback only while this task executes the planner."""
         if self._planning_handler is None:
@@ -550,12 +545,18 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
         self._planning_task = asyncio.current_task()
         self._planning_overrides = runtime_context_overrides
         try:
+            # Legacy handlers remain valid for AUTO only. Never retry a forced
+            # call without its flag: the handler may have already performed work.
+            if force:
+                return await self._planning_handler(user_message, force=True)
             return await self._planning_handler(user_message)
         finally:
             self._planning_task = None
             self._planning_overrides = None
 
-    async def execute_direct_in_turn(self, user_message: str) -> "CompletionResponse":
+    async def execute_direct_in_turn(
+        self, user_message: str, *, runtime_context_overrides: Optional[Dict[str, Any]] = None
+    ) -> "CompletionResponse":
         """Continue an owned planning turn without resetting or reframing it.
 
         This is an internal planning collaborator, not a second public chat entry.
@@ -568,10 +569,20 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
             raise RuntimeError("Direct planning fallback requires an active turn")
         if self._turn_executor is None:
             raise RuntimeError("ChatService turn executor is not initialized")
+        # Step prompts are additive. Do not mutate the caller's budget or let
+        # a research overlay leak into the next step on this turn.
+        overrides = self._planning_overrides
+        step_prompts = (runtime_context_overrides or {}).get("prompt_overlays")
+        if step_prompts:
+            overrides = dict(overrides or {})
+            overrides["prompt_overlays"] = [
+                *(overrides.get("prompt_overlays") or []),
+                *step_prompts,
+            ]
         return await self._execute_agentic_loop(
             self._turn_executor,
             user_message,
-            runtime_context_overrides=self._planning_overrides,
+            runtime_context_overrides=overrides,
         )
 
     def reset_conversation(self) -> None:
@@ -1391,43 +1402,14 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
     # Planning and Task Preparation
     # ==========================================================================
 
-    def _should_use_planning(self, user_message: str) -> bool:
-        """Determine if planning should be used for this task.
+    def _route_to_planner(
+        self, message: str, use_planning: bool | None, *, streaming: bool
+    ) -> bool:
+        from victor.agent.planning.intent import should_route_to_planner
 
-        Checks for:
-        1. Multi-step indicators in the message
-        2. Task complexity keywords
-
-        Args:
-            user_message: User's message
-
-        Returns:
-            True if planning should be used
-
-        Example:
-            if service._should_use_planning("analyze the code"):
-                # Use planning
-        """
-        from victor.agent.planning.constants import COMPLEXITY_KEYWORDS, STEP_INDICATORS
-
-        message_lower = user_message.lower()
-        if any(indicator in message_lower for indicator in COMPLEXITY_KEYWORDS):
-            return True
-
-        step_matches = sum(1 for indicator in STEP_INDICATORS if indicator in message_lower)
-        return step_matches >= 2
-
-    @staticmethod
-    def _is_explicit_planning_request(user_message: str) -> bool:
-        """Return whether the user explicitly asked for planning mode/plan output.
-
-        Streaming auto-detection for complex tasks is useful, but routing a streamed
-        turn into a non-streaming planning handler suppresses live tool and content
-        updates in the CLI. Keep that special handling for explicit plan requests only.
-        """
-        from victor.agent.planning.intent import is_explicit_planning_request
-
-        return is_explicit_planning_request(user_message)
+        return should_route_to_planner(
+            message, use_planning, streaming=streaming, available=self._planning_handler is not None
+        )
 
     def _prepare_task(self, user_message: str, task_type: str) -> tuple[Dict[str, Any], int]:
         """Prepare task-specific guidance and budget adjustments.

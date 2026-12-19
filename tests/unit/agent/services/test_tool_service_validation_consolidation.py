@@ -20,6 +20,77 @@ single and batch validation with a single canonical API.
 
 from unittest.mock import Mock
 
+import pytest
+
+
+@pytest.mark.parametrize("mode", ["plan", "review", "delegate", "explore"])
+async def test_live_mode_bounds_all_tool_entrypoints(mode):
+    from unittest.mock import AsyncMock
+    from victor.agent.services.tool_service import ToolService, ToolServiceConfig
+    from victor.core.mode_controller import AgentMode, AgentModeController
+
+    registry = Mock()
+    registry.get_registered_tools.return_value = {"read", "shell"}
+    executor = Mock(execute=AsyncMock(), execute_tool=AsyncMock())
+    service = ToolService(
+        config=ToolServiceConfig(),
+        tool_selector=None,
+        tool_executor=executor,
+        tool_registrar=registry,
+    )
+    modes = AgentModeController()
+    pipeline = Mock()
+    service.bind_runtime_components(mode_controller=modes, tool_pipeline=pipeline)
+    policy = pipeline.bind_session_tool_policy.call_args.args[0]
+    assert policy.is_tool_enabled("shell")
+    modes.switch_mode(AgentMode(mode))
+    assert not policy.is_tool_enabled("bash")
+    assert service.get_enabled_tools() == {"read"}
+    call = {"name": "bash", "arguments": {}}
+    assert not service.validate_tool_call(call, Mock(), lambda _: True).valid
+    valid, invalid = service.validate_tool_calls(call, available_tools={"shell"})
+    assert not valid and mode.upper() in invalid[0]["_validation_error"]
+    assert not (await service.execute_tool_call(call, validate=False))["success"]
+    with pytest.raises(PermissionError):
+        await service.execute_tool("shell", {})
+    _, ok, error = await service.execute_tool_with_retry("shell", {}, {})
+    assert not ok and mode.upper() in error
+    executor.execute.assert_not_awaited()
+    executor.execute_tool.assert_not_awaited()
+    modes.previous_mode()
+    assert policy.is_tool_enabled("shell")
+    assert service.get_enabled_tools() == {"read", "shell"}
+
+
+async def test_bound_controller_reaches_filesystem_and_restores_after_refusal(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import AsyncMock
+    from victor.agent.services.tool_service import ToolService, ToolServiceConfig
+    from victor.core.mode_controller import AgentMode, AgentModeController, get_mode_controller
+    from victor.tools.filesystem import enforce_sandbox_path
+
+    monkeypatch.chdir(tmp_path)
+    parent = get_mode_controller()
+    modes = AgentModeController(AgentMode.REVIEW)
+
+    async def attempt(name, arguments):
+        import asyncio
+
+        assert get_mode_controller() is modes
+        await asyncio.to_thread(enforce_sandbox_path, tmp_path / "main.py")
+
+    service = ToolService(
+        config=ToolServiceConfig(enable_caching=False),
+        tool_selector=None,
+        tool_executor=Mock(execute=AsyncMock(side_effect=attempt)),
+        tool_registrar=Mock(),
+    )
+    service.set_mode_controller(modes)
+    with pytest.raises(PermissionError):
+        await service.execute_tool("write", {"path": "main.py"})
+    assert get_mode_controller() is parent
+
 
 async def test_session_scope_reaches_the_live_pipeline_before_execution():
     """Creation readback/advertising alone does not constrain pipeline dispatch."""

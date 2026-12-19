@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
@@ -11,7 +12,7 @@ _VICTOR_DIR = ".victor"
 
 class WritePathTier(IntEnum):
     OS_TEMP = 0  # /tmp/** (macOS: /private/tmp/**)
-    LOCAL_ANALYSIS = 1  # .victor/analysis/**, ./tmp/**
+    LOCAL_ANALYSIS = 1  # .victor/{analysis,sandbox}/**, ./tmp/**
     DOCS_SAFE = 2  # ./docs/** (extension-filtered)
     PREFIXED_ROOT = 3  # ./ANALYSIS-*.md, ./CHECKPOINT-*.md at repo root
     SOURCE_CODE = 4  # everything else — blocked in analysis mode
@@ -31,6 +32,14 @@ class WritePathPolicy:
     docs_extensions: FrozenSet[str] = frozenset({".md", ".txt", ".adoc", ".rst"})
     _read_only: bool = False  # Internal flag for read-only mode
 
+    def intersect(self, other: WritePathPolicy) -> WritePathPolicy:
+        """A child task may narrow, never expand, inherited permissions."""
+        return WritePathPolicy(
+            max_tier=min(self.max_tier, other.max_tier),
+            docs_extensions=self.docs_extensions & other.docs_extensions,
+            _read_only=self._read_only or other._read_only,
+        )
+
     def allows(self, file_path: Path) -> bool:
         """Return True if file_path is writable under this policy."""
         # Check read-only flag first
@@ -47,17 +56,12 @@ class WritePathPolicy:
     def _classify(self, file_path: Path) -> WritePathTier:
         resolved = file_path.resolve()
 
-        # Resolve /tmp — on macOS it's a symlink to /private/tmp
-        try:
-            resolved.relative_to(Path("/tmp").resolve())
-            return WritePathTier.OS_TEMP
-        except ValueError:
-            pass
-
         cwd = Path.cwd().resolve()
+        # A checkout under /tmp is still a project, not a scratch directory.
+        if not resolved.is_relative_to(cwd) and resolved.is_relative_to(Path("/tmp").resolve()):
+            return WritePathTier.OS_TEMP
 
-        # .victor/analysis/ and ./tmp/ are LOCAL_ANALYSIS (safe analysis dirs)
-        for rel_root in (f"{_VICTOR_DIR}/analysis", "tmp"):
+        for rel_root in (f"{_VICTOR_DIR}/analysis", f"{_VICTOR_DIR}/sandbox", "tmp"):
             try:
                 resolved.relative_to(cwd / rel_root)
                 return WritePathTier.LOCAL_ANALYSIS
@@ -82,7 +86,7 @@ class WritePathPolicy:
 
     @classmethod
     def analysis_safe(cls) -> "WritePathPolicy":
-        """Allow OS temp, .victor/analysis/, ./tmp/, and docs/*.md — but not source code."""
+        """Allow temp, local analysis, sandbox and approved documentation paths."""
         return cls(max_tier=WritePathTier.DOCS_SAFE)
 
     @classmethod
@@ -91,15 +95,16 @@ class WritePathPolicy:
         return cls(max_tier=WritePathTier.SOURCE_CODE)
 
 
-_active_policy: Optional[WritePathPolicy] = None
+_active_policy: ContextVar[Optional[WritePathPolicy]] = ContextVar(
+    "victor_write_policy", default=None
+)
 
 
 def get_active_write_policy() -> Optional[WritePathPolicy]:
-    """Return the session-active write policy, or None if unset (legacy sandbox applies)."""
-    return _active_policy
+    """Get the current task's policy. Mode restrictions apply independently."""
+    return _active_policy.get()
 
 
 def set_active_write_policy(policy: Optional[WritePathPolicy]) -> None:
     """Activate a write policy for the current session. Called by IsolationMapper."""
-    global _active_policy
-    _active_policy = policy
+    _active_policy.set(policy)

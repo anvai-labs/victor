@@ -14,7 +14,19 @@
 import * as vscode from 'vscode';
 import { VictorClient } from './victorClient';
 
-type AgentMode = 'build' | 'plan' | 'review' | 'delegate' | 'explore';
+export const agentModeChoices = [
+    { label: 'Build', description: 'Execute changes and modifications', value: 'build' },
+    { label: 'Plan', description: 'Plan changes with sandbox edits only', value: 'plan' },
+    { label: 'Review', description: 'Inspect work and record sandbox notes', value: 'review' },
+    { label: 'Delegate', description: 'Prepare worker assignments without launching them', value: 'delegate' },
+    { label: 'Explore', description: 'Investigate and analyze codebase', value: 'explore' },
+] as const;
+
+type AgentMode = typeof agentModeChoices[number]['value'];
+
+export function normalizeAgentMode(mode?: string): AgentMode | undefined {
+    return agentModeChoices.find(choice => choice.value === mode)?.value;
+}
 
 // Agent status enum
 export enum AgentStatus {
@@ -326,13 +338,6 @@ export class AgentsViewProvider implements vscode.TreeDataProvider<AgentTreeItem
         }
     }
 
-    private _normalizeMode(mode?: string): AgentTask['mode'] | undefined {
-        if (mode === 'build' || mode === 'plan' || mode === 'explore') {
-            return mode;
-        }
-        return undefined;
-    }
-
     /**
      * Subscribe to WebSocket events for real-time updates
      */
@@ -464,7 +469,7 @@ export class AgentsViewProvider implements vscode.TreeDataProvider<AgentTreeItem
             progress: data.progress,
             startTime: startTimeMs,
             endTime: endTimeMs,
-            mode: this._normalizeMode(data.mode),
+            mode: normalizeAgentMode(data.mode),
             output: data.output,
             error: data.error,
             toolCalls: (data.tool_calls || []).map((tc) => ({
@@ -823,11 +828,7 @@ export function registerAgentCommands(
             if (!task) {return;}
 
             // Get mode from user
-            const modeOption = await vscode.window.showQuickPick([
-                { label: 'Build', description: 'Execute changes and modifications', value: 'build' as const },
-                { label: 'Plan', description: 'Create a detailed plan without executing', value: 'plan' as const },
-                { label: 'Explore', description: 'Investigate and analyze codebase', value: 'explore' as const },
-            ], {
+            const modeOption = await vscode.window.showQuickPick(agentModeChoices, {
                 placeHolder: 'Select agent mode',
             });
 

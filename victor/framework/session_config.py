@@ -323,9 +323,9 @@ class SessionConfig:
         compaction: Compaction threshold overrides.
         smart_routing: Smart provider routing overrides.
         tool_output: Tool output preview/pruning overrides.
-        planning_enabled: Enable structured planning for complex tasks.
+        planning_enabled: True forces every turn, False disables planning, None selects automatically.
         planning_model: Override model for planning tasks.
-        mode: Initial agent mode ('build', 'plan', 'explore').
+        mode: Initial operational mode (build, plan, review, delegate, explore).
         show_reasoning: Show LLM reasoning/thinking content.
         provider_override: Explicit provider/model/endpoint override state.
         tool_preview: Shorthand to disable tool output preview.
@@ -376,6 +376,14 @@ class SessionConfig:
         Because the dataclass is frozen, we use ``object.__setattr__``
         to populate the composed configs from flat shorthand fields.
         """
+        if self.mode is not None:
+            from victor.core.mode_controller import AgentMode
+
+            try:
+                AgentMode(self.mode)
+            except ValueError as exc:
+                raise ValueError(f"Unknown agent mode: {self.mode!r}") from exc
+
         if self.agentic_loop is not None and not isinstance(self.agentic_loop, AgenticLoopSettings):
             raise TypeError("agentic_loop must be AgenticLoopSettings or None")
 
@@ -471,9 +479,9 @@ class SessionConfig:
             fallback_chain: Fallback provider chain.
             tool_preview: Show tool output previews.
             enable_pruning: Enable broader tool output pruning.
-            planning_enabled: Enable structured planning.
+            planning_enabled: Force structured planning, disable it, or omit for AUTO.
             planning_model: Override model for planning.
-            mode: Agent mode (build/plan/explore).
+            mode: Operational mode (build, plan, review, delegate, explore).
             show_reasoning: Show LLM reasoning.
             observability_logging: Enable event/observability logging for this session.
             auto_skill_enabled: Override skill auto-selection for this session.

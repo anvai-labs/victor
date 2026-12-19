@@ -20,9 +20,12 @@ and deeper exploration tasks.
 """
 
 import logging
+from collections.abc import AsyncGenerator, AsyncIterator, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, TypeVar
 
 from victor.tools.core_tool_aliases import canonicalize_core_tool_name
 
@@ -144,6 +147,10 @@ class OperationalModeConfig:
         self.allowed_tools = {
             canonicalize_core_tool_name(tool) for tool in self.allowed_tools if tool
         }
+        # Only advertise the fixed inspection surface when all its operations
+        # are granted. Never convert these names into the mixed `git` tool.
+        if {"git_status", "git_diff", "git_log"} <= (self.allowed_tools - self.disallowed_tools):
+            self.allowed_tools.add("git_inspect")
         self.disallowed_tools = {
             canonicalize_core_tool_name(tool) for tool in self.disallowed_tools if tool
         }
@@ -468,6 +475,7 @@ class AgentModeController:
         Args:
             initial_mode: Starting mode (defaults to BUILD)
         """
+        initial_mode = AgentMode(initial_mode)
         self._current_mode = initial_mode
         self._mode_history: List[AgentMode] = [initial_mode]
         self._callbacks: List[Callable[[AgentMode, AgentMode], None]] = []
@@ -492,16 +500,20 @@ class AgentModeController:
         Returns:
             True if switch was successful
         """
+        new_mode = AgentMode(new_mode)
         if new_mode == self._current_mode:
             logger.debug(f"Already in {new_mode.value} mode")
             return True
 
+        self._mode_history.append(new_mode)
+        self._apply_transition(new_mode)
+        return True
+
+    def _apply_transition(self, new_mode: AgentMode) -> None:
+        """Publish forward and backward transitions through the same observers."""
         old_mode = self._current_mode
         self._current_mode = new_mode
-        self._mode_history.append(new_mode)
-
-        # Notify callbacks
-        for callback in self._callbacks:
+        for callback in tuple(self._callbacks):
             try:
                 callback(old_mode, new_mode)
             except Exception as e:
@@ -511,7 +523,6 @@ class AgentModeController:
         self._emit_mode_transition_event(old_mode, new_mode)
 
         logger.info(f"Switched from {old_mode.value} to {new_mode.value} mode")
-        return True
 
     def previous_mode(self) -> Optional[AgentMode]:
         """Switch to the previous mode.
@@ -525,7 +536,7 @@ class AgentModeController:
         # Remove current from history
         self._mode_history.pop()
         prev = self._mode_history[-1]
-        self._current_mode = prev
+        self._apply_transition(prev)
         return prev
 
     def register_callback(self, callback: Callable[[AgentMode, AgentMode], None]) -> None:
@@ -583,6 +594,10 @@ class AgentModeController:
 
         # Check disallowed list first (takes precedence)
         if canonical_tool_name in config.disallowed_tools:
+            return False
+        if canonical_tool_name == "git_inspect" and not all(
+            self.is_tool_allowed(name) for name in ("git_status", "git_diff", "git_log")
+        ):
             return False
 
         # If allow_all_tools, it's allowed unless disallowed
@@ -644,6 +659,51 @@ class AgentModeController:
         ]
 
 
+_execution_mode: ContextVar[Optional[AgentModeController]] = ContextVar(
+    "victor_execution_mode", default=None
+)
+
+
+def scoped_mode_controller() -> Optional[AgentModeController]:
+    """Return only the active execution binding, never a global fallback."""
+    return _execution_mode.get()
+
+
+@contextmanager
+def execution_mode_scope(controller: AgentModeController | None) -> Iterator[None]:
+    """Expose a bound service controller to nested tools without changing global DI."""
+    if controller is None:
+        yield
+        return
+    token = _execution_mode.set(controller)
+    try:
+        yield
+    finally:
+        _execution_mode.reset(token)
+
+
+_Event = TypeVar("_Event")
+
+
+async def mode_scoped_events(
+    events: AsyncIterator[_Event], controller: AgentModeController | None
+) -> AsyncGenerator[_Event, None]:
+    """Bind each pull, never the consumer's code between yields."""
+    try:
+        while True:
+            try:
+                with execution_mode_scope(controller):
+                    event = await anext(events)
+            except StopAsyncIteration:
+                return
+            yield event
+    finally:
+        close = getattr(events, "aclose", None)
+        if close is not None:
+            with execution_mode_scope(controller):
+                await close()
+
+
 # Global instance (legacy - prefer DI container)
 _mode_controller: Optional[AgentModeController] = None
 
@@ -652,13 +712,18 @@ def get_mode_controller() -> AgentModeController:
     """Get or create the mode controller.
 
     Resolution order:
-    1. Check DI container (preferred)
-    2. Fall back to module-level singleton (legacy)
+    1. Controller bound to the current tool execution
+    2. DI container
+    3. Module-level singleton (legacy)
 
     Returns:
         AgentModeController instance
     """
     global _mode_controller
+
+    scoped = _execution_mode.get()
+    if scoped is not None:
+        return scoped
 
     # An absent registration permits legacy lookup; a broken registration must
     # not replace an explicitly configured mode with the BUILD default.

@@ -129,6 +129,9 @@ class PromptOrchestrator:
 
         activator = self._get_constraint_activator()
         result = activator.activate_constraints(constraints, vertical)
+        if not result.success:
+            # Prompt nodes only release successfully activated frames.
+            activator.deactivate_constraints()
         return result.success
 
     def deactivate_constraints(self) -> None:

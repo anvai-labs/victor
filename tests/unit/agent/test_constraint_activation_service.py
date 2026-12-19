@@ -123,6 +123,48 @@ class TestConstraintActivationService:
         assert result.success is False
         assert result.error == "Failed to activate"
 
+    async def test_shared_activator_reports_the_calling_tasks_constraints(self):
+        import asyncio
+        from pathlib import Path
+        from victor.tools.write_path_policy import get_active_write_policy
+        from victor.workflows.definition import FullAccessConstraints, ComputeOnlyConstraints
+
+        service = ConstraintActivationService()
+        parent = ComputeOnlyConstraints()
+        service.activate_constraints(parent)
+        original = get_active_write_policy()
+
+        async def worker():
+            service.activate_constraints(FullAccessConstraints())
+            assert service.get_active_policy() is get_active_write_policy()
+            assert not service.get_active_policy().allows(Path("main.py"))
+            service.deactivate_constraints()
+            assert get_active_write_policy() is original
+
+        await asyncio.create_task(worker())
+        assert service.get_active_constraints() is parent
+        assert service.get_active_policy() is original
+        service.deactivate_constraints()
+        assert get_active_write_policy() is None
+
+    def test_failed_mapping_cannot_leave_a_full_access_policy(self, monkeypatch):
+        from pathlib import Path
+        from victor.tools.write_path_policy import WritePathPolicy, set_active_write_policy
+        from victor.workflows.definition import FullAccessConstraints
+        from victor.workflows.isolation import IsolationMapper
+
+        def broken(**kwargs):
+            set_active_write_policy(WritePathPolicy.full_access())
+            raise ValueError("mapping failed")
+
+        service = ConstraintActivationService()
+        monkeypatch.setattr(IsolationMapper, "from_constraints", broken)
+        result = service.activate_constraints(FullAccessConstraints())
+        assert not result.success
+        assert not service.get_active_policy().allows(Path("main.py"))
+        service.deactivate_constraints()
+        assert service.get_active_policy() is None
+
     def test_multiple_activations(self):
         """Test multiple constraint activations override previous state."""
         from victor.workflows.definition import (

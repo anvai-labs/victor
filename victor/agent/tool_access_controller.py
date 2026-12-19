@@ -209,49 +209,13 @@ class ModeLayer(AccessLayer, ModeAwareMixin):
 
     def check(self, tool_name: str, context: Optional[ToolAccessContext]) -> Tuple[bool, str]:
         """Check mode restrictions for a tool."""
-        # If BUILD mode (allow_all_tools=True), allow everything
-        if self.is_build_mode:
-            return True, "BUILD mode allows all tools"
-
-        # Use mode controller's is_tool_allowed
+        # A task path grant cannot override mode denials. The base class
+        # deliberately uses this identical predicate for bulk discovery.
         if not self.is_tool_allowed_by_mode(tool_name):
-            # Allow write/edit through when an analysis-safe policy is active;
-            # enforce_sandbox_path() gates individual paths inside the tool itself.
-            if tool_name in {"write", "edit", "write_file", "edit_files"}:
-                try:
-                    from victor.tools.write_path_policy import (
-                        WritePathTier,
-                        get_active_write_policy,
-                    )
-
-                    policy = get_active_write_policy()
-                    if policy is not None and policy.max_tier >= WritePathTier.LOCAL_ANALYSIS:
-                        return (
-                            True,
-                            "Write tool allowed: analysis-safe path policy active",
-                        )
-                except Exception:
-                    pass  # policy unavailable — fall through to mode block
             mode_name = self.current_mode_name
             return False, f"Tool '{tool_name}' not allowed in {mode_name} mode"
 
         return True, f"Allowed in {self.current_mode_name} mode"
-
-    def get_allowed_tools(
-        self, all_tools: Set[str], context: Optional[ToolAccessContext]
-    ) -> Set[str]:
-        """Get tools allowed by current mode."""
-        if self.is_build_mode:
-            return all_tools.copy()
-
-        mode_info = self.get_mode_info()
-        if mode_info.allowed_tools:
-            # Intersection with mode's allowed tools
-            return _filter_matching_tools(all_tools, mode_info.allowed_tools)
-
-        # Remove disallowed tools
-        disallowed = _filter_matching_tools(all_tools, mode_info.disallowed_tools)
-        return all_tools - disallowed
 
 
 # =============================================================================
@@ -560,7 +524,7 @@ class ToolAccessController(IToolAccessController):
     registry: Optional["ToolRegistry"] = None
     layers: List[AccessLayer] = field(default_factory=list)
     _cache: Dict[str, ToolAccessDecision] = field(default_factory=dict)
-    _cache_context_hash: Optional[int] = None
+    _cache_context_key: Optional[tuple[Any, ...]] = None
     _allowed_tools_cache: Optional[Set[str]] = None
 
     def __post_init__(self) -> None:
@@ -579,34 +543,33 @@ class ToolAccessController(IToolAccessController):
             IntentLayer(),
         ]
 
-    def _get_context_hash(self, context: Optional[ToolAccessContext]) -> int:
-        """Get hash for context to detect cache invalidation."""
+    def _context_key(self, context: Optional[ToolAccessContext]) -> tuple[Any, ...]:
+        """Compare actual policy inputs, including live modes even without a context."""
+        modes = tuple(
+            (id(layer.mode_controller), layer.current_mode_name)
+            for layer in self.layers
+            if isinstance(layer, ModeAwareMixin)
+        )
         if context is None:
-            return 0
-        return hash(
-            (
-                context.current_mode,
-                context.conversation_stage.name if context.conversation_stage else None,
-                (
-                    context.intent.name
-                    if context.intent and hasattr(context.intent, "name")
-                    else None
-                ),
-                (
-                    frozenset(context.session_enabled_tools)
-                    if context.session_enabled_tools
-                    else None
-                ),
-            )
+            return (modes,)
+        stage = context.conversation_stage or context.metadata.get("stage")
+        enabled = context.session_enabled_tools
+        return (
+            modes,
+            context.current_mode,
+            getattr(stage, "name", stage),
+            getattr(context.intent, "name", context.intent),
+            context.user_message,
+            frozenset(enabled) if enabled is not None else None,
         )
 
     def _invalidate_cache_if_needed(self, context: Optional[ToolAccessContext]) -> None:
-        """Clear cache if context has changed."""
-        ctx_hash = self._get_context_hash(context)
-        if ctx_hash != self._cache_context_hash:
+        """Clear both decision views on policy changes."""
+        key = self._context_key(context)
+        if key != self._cache_context_key:
             self._cache.clear()
-            self._allowed_tools_cache = None  # Invalidate bulk cache too
-            self._cache_context_hash = ctx_hash
+            self._allowed_tools_cache = None
+            self._cache_context_key = key
 
     def check_access(
         self, tool_name: str, context: Optional[ToolAccessContext] = None
@@ -767,6 +730,7 @@ class ToolAccessController(IToolAccessController):
         if isinstance(vertical_layer, VerticalLayer):
             vertical_layer.set_tiered_config(config)
         self._cache.clear()
+        self._allowed_tools_cache = None
 
     def set_preserved_tools(self, tools: Set[str]) -> None:
         """Update stage layer's preserved tools.
@@ -778,6 +742,7 @@ class ToolAccessController(IToolAccessController):
         if isinstance(stage_layer, StageLayer):
             stage_layer.set_preserved_tools(tools)
         self._cache.clear()
+        self._allowed_tools_cache = None
 
 
 # =============================================================================

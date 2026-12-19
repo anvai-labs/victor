@@ -54,6 +54,7 @@ from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from victor.core.async_utils import run_sync
+from victor.core.mode_controller import AgentMode, AgentModeController, execution_mode_scope
 from victor.agent.services.protocols import ChatServiceProtocol
 from victor.runtime.policy_snapshot import (
     RunPolicySnapshot,
@@ -101,7 +102,7 @@ class BackgroundAgent:
     name: str
     description: str
     task: str
-    mode: str  # build, plan, explore
+    mode: str  # validated AgentMode value
     orchestrator: Optional[Any] = None  # Phase 4: Optional orchestrator reference
     status: AgentStatus = AgentStatus.PENDING
     progress: int = 0  # 0-100
@@ -267,7 +268,7 @@ class BackgroundAgentManager:
 
         Args:
             task: The task/prompt for the agent
-            mode: Agent mode (build, plan, explore)
+            mode: Operational permissions for this detached run.
             name: Optional display name
             description: Optional description
             config: Optional UnifiedAgentConfig for advanced configuration
@@ -284,6 +285,7 @@ class BackgroundAgentManager:
             run_policy_snapshot, RunPolicySnapshot
         ):
             raise TypeError("run_policy_snapshot must be a RunPolicySnapshot")
+        mode = AgentMode(mode).value
         admitted_policy = run_policy_snapshot or current_run_policy_snapshot()
 
         async with self._lock:
@@ -448,12 +450,12 @@ class BackgroundAgentManager:
 
     async def _run_agent(self, agent: BackgroundAgent) -> None:
         """Bind the admitted policy, when present, around the detached run."""
-        if agent.run_policy_snapshot is None:
-            await self._run_agent_inner(agent)
-            return
-
-        with run_policy_context(agent.run_policy_snapshot):
-            await self._run_agent_inner(agent)
+        with execution_mode_scope(AgentModeController(AgentMode(agent.mode))):
+            if agent.run_policy_snapshot is None:
+                await self._run_agent_inner(agent)
+                return
+            with run_policy_context(agent.run_policy_snapshot):
+                await self._run_agent_inner(agent)
 
     async def _run_agent_inner(self, agent: BackgroundAgent) -> None:
         """Execute an agent task.
@@ -463,10 +465,6 @@ class BackgroundAgentManager:
         try:
             agent.status = AgentStatus.RUNNING
             self._emit_event("agent_running", agent.to_dict())
-
-            # Set mode on orchestrator
-            if hasattr(self._orchestrator, "set_mode"):
-                self._orchestrator.set_mode(agent.mode)
 
             # Execute the task with tool call tracking
             response_chunks = []

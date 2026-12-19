@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any, Callable, Optional
 
 
@@ -29,10 +30,12 @@ class ToolAccessPolicy:
         get_registrar: Callable[[], Optional[Any]],
         get_selector: Callable[[], Optional[Any]],
         logger: logging.Logger,
+        get_mode_controller: Callable[[], Optional[Any]] = lambda: None,
     ):
         self._get_registrar = get_registrar
         self._get_selector = get_selector
         self._logger = logger
+        self._get_mode_controller = get_mode_controller
         self.enabled_tools: Optional[set[str]] = None
 
     def set_enabled_tools(self, tools: set[str]) -> None:
@@ -47,15 +50,43 @@ class ToolAccessPolicy:
 
     def get_enabled_tools(self) -> set[str]:
         """Return explicitly enabled tools or all available tools."""
-        if self.enabled_tools is not None:
-            return self.enabled_tools.copy()
-        return self.get_available_tools()
+        names = self.enabled_tools if self.enabled_tools is not None else self.get_available_tools()
+        return {name for name in names if self.is_tool_enabled(name)}
+
+    def execution_scope(self) -> AbstractContextManager[None]:
+        """Make nested path checks observe the same controller as dispatch."""
+        from victor.core.mode_controller import execution_mode_scope, scoped_mode_controller
+
+        controller = self._get_mode_controller()
+        if controller is None or (
+            scoped_mode_controller() is not None and controller.config.allow_all_tools is True
+        ):
+            return nullcontext()
+
+        return execution_mode_scope(controller)
+
+    def mode_denial(self, tool_name: str) -> str | None:
+        """Evaluate the live controller, not a potentially stale advertised tool set."""
+        from victor.core.mode_controller import scoped_mode_controller
+        from victor.tools.core_tool_aliases import canonicalize_core_tool_name
+
+        controllers = (scoped_mode_controller(), self._get_mode_controller())
+        if controllers == (None, None):
+            return None
+        canonical = canonicalize_core_tool_name(self.resolve_tool_alias(tool_name))
+        for controller in controllers:
+            if controller is not None and controller.is_tool_allowed(canonical) is not True:
+                return (
+                    f"Tool '{tool_name}' is not available because it resolves to '{canonical}', "
+                    f"which is not allowed in {controller.current_mode.value.upper()} mode."
+                )
+        return None
 
     def is_tool_enabled(self, tool_name: str) -> bool:
-        """Return whether a tool is currently enabled."""
-        if self.enabled_tools is None:
-            return True
-        return tool_name in self.enabled_tools
+        """Require both the session grant and the active operational mode."""
+        return (self.enabled_tools is None or tool_name in self.enabled_tools) and self.mode_denial(
+            tool_name
+        ) is None
 
     def get_available_tools(self) -> set[str]:
         """Return all registered tool names from the bound registrar."""
@@ -114,7 +145,8 @@ class ToolAccessPolicy:
         except Exception:
             shell_canonical = "shell"
 
-        if self.is_tool_enabled(shell_canonical):
+        # Alias resolution must not recurse into mode authorization.
+        if self.enabled_tools is None or shell_canonical in self.enabled_tools:
             self._logger.debug("Resolved '%s' to '%s' (shell enabled)", tool_name, shell_canonical)
             return shell_canonical
 

@@ -121,20 +121,18 @@ class AgentNodeExecutor:
         constraints = getattr(node, "constraints", None)
         vertical = getattr(node, "vertical", "coding")
 
-        if constraints:
-            result = activator.activate_constraints(
-                constraints=constraints,
-                vertical=vertical,
-            )
-            if not result.success:
-                logger.error(f"Constraint activation failed for node '{node.id}': {result.error}")
-            else:
-                logger.debug(f"Constraints activated for node '{node.id}'")
-
-        # Step 6: Spawn sub-agent via SubAgentOrchestrator
-        sub_orchestrator = SubAgentOrchestrator(orchestrator)
-
         try:
+            if constraints:
+                activation = activator.activate_constraints(
+                    constraints=constraints, vertical=vertical
+                )
+                if not activation.success:
+                    raise RuntimeError(
+                        f"Constraint activation failed for node '{node.id}': {activation.error}"
+                    )
+
+            # Include construction in the scope so failures also restore the parent.
+            sub_orchestrator = SubAgentOrchestrator(orchestrator)
             result = await sub_orchestrator.spawn(
                 role=role,
                 task=goal,
