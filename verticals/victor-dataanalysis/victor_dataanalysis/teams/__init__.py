@@ -537,7 +537,8 @@ DATA_ANALYSIS_TEAM_SPECS: Dict[str, DataAnalysisTeamSpec] = {
                 personality="meticulous and helpful; makes reports shine",
             ),
         ],
-        total_tool_budget=250,
+        # Member budgets plus the supervisor's synthesis run (hierarchical).
+        total_tool_budget=375,
     ),
 }
 

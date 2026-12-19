@@ -113,6 +113,9 @@ or `{{key}}` (team steps do not render it). Members may also set `id`, `name`,
 `supervisor`), `is_manager`, `can_delegate` and `delegation_targets` (ids of other
 members). `tools` is the member's tool allow-list (`allowed_tools` is accepted as an
 alias). A `hierarchical` team needs at least two members and exactly one supervisor.
+`total_tool_budget`, `max_iterations` and `timeout_seconds` are enforced as described
+in the [team guide](../guides/MULTI_AGENT_TEAMS.md#team-configuration): runs that would
+exceed them are refused and the team step fails.
 `merge_strategy` accepts `dict` (default) or `list`. The loader rejects unknown member
 keys, formations, roles, merge modes and strategies instead of ignoring them or
 falling back to a default. See `verticals/victor-coding/victor_coding/workflows/team_node_example.yaml`

@@ -52,6 +52,27 @@ Optional factory arguments include `total_tool_budget`, `max_iterations`,
 `timeout_seconds`, and `shared_context`. A member specifies its role and goal;
 optional fields include name, tool budget, priority, expertise, and backstory.
 
+Team limits are enforced for every formation, not advisory:
+
+- `total_tool_budget` bounds tool calls across all member runs. Each run is granted
+  at most its own `tool_budget`, reduced to what remains, and unused calls are
+  returned when it finishes. A run that would get no calls is refused. A run that
+  does not report an integer `tool_calls_used` (or raises, or is cancelled) is charged
+  its full grant. A member that reports more calls than it was granted makes the team
+  fail.
+- `max_iterations` bounds the number of member runs in one team execution (a
+  hierarchical supervisor plans and synthesizes, so it can run twice).
+- `timeout_seconds` is a deadline for the whole team. On expiry, running members are
+  cancelled and the team fails without partial output.
+
+A refused or over-budget run fails the team even when a formation otherwise accepts
+partial success. `total_tool_budget` and `max_iterations` must be positive integers and
+`timeout_seconds` a positive number; otherwise running the team raises `ValueError`
+before any member starts (a workflow team step reports it as a step failure). These
+limits apply to `TeamConfig` runs (`AgentTeam.run`, workflow team nodes and planner
+teams); a coordinator driven directly through `execute_task` has no config and is
+unchanged.
+
 `await team.run()` executes the configured goal and returns a `TeamResult`, including
 `final_output`. For an existing vertical's named team use the separate named-team API
 on a configured agent; do not pass an `AgentTeam` object to `Agent.run_team`.

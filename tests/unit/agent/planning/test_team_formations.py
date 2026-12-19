@@ -406,3 +406,20 @@ async def test_whole_plan_hierarchical_team_keeps_every_step_worker():
     )
     assert config.get_supervisor().id == "plan_manager"
     assert len(config.get_specialists()) == 4
+
+
+@pytest.mark.parametrize("formation", [None, "parallel", "pipeline"])
+async def test_plan_team_limits_admit_every_run_and_cap_each_member(formation):
+    """Explicit planner limits are enforced now; they must not refuse planned work."""
+    workers = Workers()
+    plan = plan_for(formation or "parallel")
+    if formation is None:
+        del plan.steps[0]["formation"]
+
+    result = await dispatch(adapter_for(workers), plan)
+
+    assert result.success, result.error
+    assert all(call["tool_budget"] >= 1 for call in workers.calls)
+    assert sum(call["tool_budget"] for call in workers.calls) <= (
+        9 + 10 if formation is None else 9
+    )

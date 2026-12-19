@@ -210,10 +210,15 @@ class TestFulfillmentDetectorIntegration:
     """Tests FulfillmentDetector covers all TaskTypes end-to-end."""
 
     async def test_all_task_types_have_strategies(self):
-        """Every TaskType except UNKNOWN should have a strategy."""
+        """Every verifiable TaskType should have a strategy.
+
+        GENERAL_QUERY is conversational: detection reports it as not applicable
+        (status UNKNOWN) instead of verifying it, so it intentionally has none.
+        """
         detector = FulfillmentDetector()
+        assert TaskType.GENERAL_QUERY not in detector.strategies
         for task_type in TaskType:
-            if task_type == TaskType.UNKNOWN:
+            if task_type in (TaskType.UNKNOWN, TaskType.GENERAL_QUERY):
                 continue
             assert task_type in detector.strategies, f"Missing strategy for {task_type}"
 
@@ -426,7 +431,8 @@ class TestFrameworkExports:
             TaskType,
         )
 
-        assert len(TaskType) == 10
+        assert len(TaskType) == 11
+        assert TaskType.GENERAL_QUERY.value == "general_query"
 
     def test_perception_exports(self):
         from victor.framework import (
