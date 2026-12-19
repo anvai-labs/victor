@@ -31,6 +31,7 @@ Design Principles:
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from victor.core.json_utils import json_dumps, json_loads
 from victor.security.containment import current_session_canary, find_canary_in_value
 from victor.security.injection_screen import (
@@ -3590,9 +3591,13 @@ class ToolPipeline:
                     },
                 ),
             )
-        return await self.executor.execute(
-            tool_name=tool_name, arguments=arguments, context=context
-        )
+        # Legacy policy collaborators expose only is_tool_enabled.
+        policy = self._session_tool_policy
+        scope = getattr(type(policy), "execution_scope", None)
+        with scope(policy) if scope is not None else nullcontext():
+            return await self.executor.execute(
+                tool_name=tool_name, arguments=arguments, context=context
+            )
 
     async def _dispatch_tool(
         self, call: "_ToolCallState", context: Dict[str, Any]
