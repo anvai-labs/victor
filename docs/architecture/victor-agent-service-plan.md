@@ -89,7 +89,23 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
-- **FORM-06 — ACTIVE** (Astra, `fix/team-config-limits`, `0748506cc`):
+- **FORM-07 — ACTIVE** (Astra, `feat/plan-reflection`, `e4a802f99`):
+  Opt-in coding-plan reflection with bounded acceptance. Probe of the real coordinator:
+  a generator whose run reported failure was critiqued and accepted (team success), and
+  exhausted unsatisfied rounds still reported success. RED: 6 tests. GREEN: context
+  agents raise on a failed member run: a failed generator stops any reflection team; a
+  failed critic fails JSON-verdict teams (legacy records not satisfied); generic
+  latest-candidate semantics otherwise unchanged. Plan preset `formation:
+  reflection` on implementation steps: implementer (generator, inspection + edit, no
+  whole-chat retry) and read-only reviewer (critic); requires `exit` acceptance
+  criteria in the goal, `rounds` 1–3 (default 2), >=2 tool calls per round, strict JSON
+  verdicts; completes only when the critic is satisfied within the rounds, otherwise
+  fails without output and blocks dependents (no evidence-repair replay). Limits count
+  every round; each run must use 1..budget tools (member adapter), proven for reviewer 0/99
+  and executor 0. Acceptance is the reviewer's judgment, not proof. Reviews: one doc
+  block (critic-failure scope, budget wording) and two evidence gaps, all closed.
+- **FORM-06 — MERGED** ([#2085](https://github.com/anvai-labs/victor/pull/2085),
+  `e4a802f99`, reviewed `d197e9749`, 2026-12-19; not released):
   TeamConfig limits are enforced. RED: 14 tests (budget, refund, overrun, run limit,
   deadline, invalid limits, adapter cap, unspecified runtime budget). `total_tool_budget`,
   `max_iterations` and `timeout_seconds` were advertised by SDK, workflow and YAML teams

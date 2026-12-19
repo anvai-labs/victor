@@ -1835,8 +1835,10 @@ tool        — tool calls only, NO model reasoning (read manifest, ls files, pa
 agent       — single model-backed worker (DEFAULT when exec is omitted)
 team        — hierarchical by default; use a dict and explicit formation only when requested.
               parallel: read-only research/review. pipeline: feature implementation then review.
-              Declare tools (read, ls, grep, code_search); pipeline also requires edit or write.
-              Use 2–40 total tool_calls. Do not provide a member roster.
+              reflection: feature implementation revised until a reviewer accepts every
+              "exit" criterion; requires "exit" and optional "rounds" (1–3, default 2).
+              Declare tools (read, ls, grep, code_search); pipeline/reflection also require
+              edit or write. Use 2–40 total tool_calls. Do not provide a member roster.
 loop        — iterate over a collection one item at a time with exit criteria
 conditional — branch-route downstream steps based on a plan_state condition (no model call)
 approval    — user checkpoint; plan pauses for user review before continuing

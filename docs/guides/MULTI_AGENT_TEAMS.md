@@ -45,6 +45,14 @@ member when none is explicitly designated. To designate one, use the team member
 `agent_category` field with the corresponding `TeamAgentCategory`; `is_manager`
 is a compatibility alias. The shared coordinator validates formation requirements.
 
+A reflection team runs up to its configured rounds and returns its latest candidate,
+reporting whether the critic was satisfied in the result metadata (`satisfied`). A
+generator run that reports failure stops the reflection with a failed result; its
+partial output is never critiqued or accepted. A critic run that reports failure is not
+a critique: with `reflection_verdict_format: json` it fails the team, while the legacy
+format records the round as not satisfied. Coding-plan reflection steps always use JSON
+verdicts and additionally require the critic's acceptance (see the CLI reference).
+
 ## Team configuration
 
 `Agent.create_team` takes `name`, `goal`, and a list of `TeamMemberSpec` objects.

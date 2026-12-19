@@ -73,6 +73,7 @@ from victor.teams.types import (
     TeamFormation,
     TeamParticipant,
     TeamResult,
+    normalize_member_execution_result,
     normalize_supervisor_context,
 )
 from victor.teams.workspace_isolation import (
@@ -208,10 +209,12 @@ class _MemberContextAgent:
 
     async def execute(self, prompt: str, context: Optional[Dict[str, Any]] = None) -> str:
         raw = await self._executor(prompt, context or {})
-        if isinstance(raw, Mapping):
-            value = raw.get("output") or raw.get("final_output") or raw.get("content") or ""
-            return str(value)
-        return "" if raw is None else str(raw)
+        success, output, error = normalize_member_execution_result(raw)[:3]
+        if not success:
+            # A failed run is not a candidate or a critique; let the formation's
+            # failure handling see it instead of its (possibly partial) output.
+            raise RuntimeError(error or f"Member {self.id} reported failure")
+        return output
 
 
 def _member_formation_role(member: Any) -> Optional[str]:
