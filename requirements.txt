@@ -97,8 +97,6 @@ opentelemetry-api==1.45.2
     # via
     #   -c constraints.txt
     #   anthropic
-orjson==3.13.0
-    # via victor-ai (pyproject.toml)
 packaging==26.3
     # via victor-ai (pyproject.toml)
 prompt-toolkit==3.0.53

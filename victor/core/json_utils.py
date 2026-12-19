@@ -12,31 +12,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Fast JSON serialization facade.
-
-Uses ``orjson`` (Rust-backed, ~5-10x faster than stdlib json).
-
-Usage::
-
-    from victor.core.json_utils import json_dumps, json_loads, json_dumps_bytes
-
-    text = json_dumps({"key": "value"})            # -> str
-    raw  = json_dumps_bytes({"key": "value"})       # -> bytes
-    obj  = json_loads(text)                        # -> Any
-    obj  = json_loads(raw)                         # -> Any  (bytes accepted)
-
-All public functions are API-compatible with stdlib ``json`` for the
-common case; callers should not need to change signatures.
-"""
+"""Compact UTF-8 JSON for persisted data and tool messages, using the standard library."""
 
 from __future__ import annotations
 
-import orjson
-from typing import Any, Optional, Union
+import json
+import math
+from dataclasses import fields, is_dataclass
+from datetime import date, time
+from enum import Enum
+from typing import Any, Never, Optional, Union
+from uuid import UUID
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
+
+def _reject_constant(value: str) -> Never:
+    raise json.JSONDecodeError("Invalid JSON number", value, 0)
+
+
+def _finite_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        _reject_constant(value)
+    return number
 
 
 def json_dumps(
@@ -49,22 +46,44 @@ def json_dumps(
     separators: Any = None,
     **_extra: Any,
 ) -> str:
-    """Serialize *obj* to a JSON ``str``.
+    """Keep the existing wire format: UTF-8, compact or two-space indented."""
 
-    Drop-in replacement for ``json.dumps()`` using orjson.
+    def encode(value: Any) -> Any:
+        if isinstance(value, Enum):
+            return value.value
+        if isinstance(value, (date, time)):
+            return value.isoformat()
+        if isinstance(value, UUID):
+            return str(value)
+        if is_dataclass(value) and not isinstance(value, type):
+            return {
+                f.name: getattr(value, f.name) for f in fields(value) if not f.name.startswith("_")
+            }
+        if default is not None:
+            return default(value)
+        raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
 
-    ``separators`` and other stdlib-only kwargs are accepted but ignored —
-    orjson always produces compact, non-ASCII-safe output (equivalent to
-    ``separators=(",", ":")`` + ``ensure_ascii=False`` in stdlib json).
-    """
-    opts = 0
-    if sort_keys:
-        opts |= orjson.OPT_SORT_KEYS
-    if indent:
-        opts |= orjson.OPT_INDENT_2
-    if not ensure_ascii:
-        opts |= orjson.OPT_NON_STR_KEYS
-    return orjson.dumps(obj, option=opts or None, default=default).decode("utf-8")
+    def dump(value: Any) -> str:
+        return json.dumps(
+            value,
+            default=encode,
+            ensure_ascii=False,
+            sort_keys=sort_keys,
+            indent=2 if indent else None,
+            separators=None if indent else (",", ":"),
+        )
+
+    try:
+        text = dump(obj)
+        # Parse nonfinite tokens without rewriting quoted strings or invoking
+        # the caller's default callback a second time.
+        if "NaN" in text or "Infinity" in text:
+            text = dump(json.loads(text, parse_constant=lambda _: None))
+        if not text.isascii():
+            text.encode("utf-8")
+        return text
+    except (ValueError, RecursionError) as exc:
+        raise TypeError("Cannot encode value as UTF-8 JSON") from exc
 
 
 def json_dumps_bytes(
@@ -73,13 +92,25 @@ def json_dumps_bytes(
     sort_keys: bool = False,
     default: Optional[Any] = None,
 ) -> bytes:
-    """Serialize *obj* to JSON ``bytes`` (zero-copy with orjson)."""
-    opts = 0
-    if sort_keys:
-        opts |= orjson.OPT_SORT_KEYS
-    return orjson.dumps(obj, option=opts or None, default=default)
+    """Serialize to the same UTF-8 representation as the text facade."""
+    return json_dumps(obj, sort_keys=sort_keys, default=default).encode("utf-8")
 
 
 def json_loads(data: Union[str, bytes, bytearray, memoryview]) -> Any:
-    """Deserialize JSON ``str`` or ``bytes`` to a Python object."""
-    return orjson.loads(data)
+    """Decode UTF-8 only and reject non-JSON numbers and unpaired surrogates."""
+    if not isinstance(data, (str, bytes, bytearray, memoryview)):
+        raise json.JSONDecodeError("Expected text or a byte buffer", "", 0)
+    try:
+        if isinstance(data, memoryview):
+            data = data.tobytes()
+        text = data if isinstance(data, str) else data.decode("utf-8")
+        result = json.loads(text, parse_constant=_reject_constant, parse_float=_finite_float)
+        if "\\u" in text:
+            json.dumps(result, ensure_ascii=False).encode("utf-8")
+        elif isinstance(data, str) and not text.isascii():
+            text.encode("utf-8")
+    except json.JSONDecodeError:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise json.JSONDecodeError("Invalid UTF-8 JSON", "", 0) from exc
+    return result

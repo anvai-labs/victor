@@ -266,7 +266,7 @@ class GraphSQLiteCheckpointer(CheckpointerProtocol):
         # checkpoints through shared nested dicts (MemoryCheckpointer lesson).
         # FOU-D5f: strip runtime handles (context["_execution_context"]) from
         # the persisted state — they carry futures/tasks that defeat both
-        # orjson serialization and pickle, and are not checkpoint data.
+        # JSON serialization and pickle, and are not checkpoint data.
         from victor.framework.graph_checkpoint import tolerant_deepcopy
 
         state_data = tolerant_deepcopy(state_data)
