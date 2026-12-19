@@ -320,11 +320,23 @@ class HierarchicalFormation(BaseFormationStrategy):
                 ):
                     is_supervisor = True
 
-            if is_supervisor:
+            if is_supervisor and supervisor is None:
                 supervisor = agent
+            elif is_supervisor:
+                # Undeclared ambiguity: the first candidate leads, like the first-agent
+                # fallback below. Overwriting would silently drop a member from the run.
+                logger.warning(
+                    "HierarchicalFormation: multiple supervisor candidates; "
+                    "%s leads and %s remains a specialist",
+                    supervisor.id,
+                    agent.id,
+                )
+                specialists.append(agent)
             else:
                 specialists.append(agent)
 
+        if explicit_supervisor_id and supervisor is None:
+            raise ValueError("HierarchicalFormation: explicit supervisor is not a team member")
         # If no supervisor found by contract/capability, use first agent as fallback.
         if supervisor is None:
             logger.warning(

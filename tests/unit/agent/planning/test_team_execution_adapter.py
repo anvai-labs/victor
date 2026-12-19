@@ -33,6 +33,20 @@ class RecordingCoordinator:
         self.formation = formation
         return self
 
+    async def execute_team_config(self, config, *, members):
+        """Record the planner's config contract, then reuse subclass result hooks."""
+        assert sorted(m.id for m in members) == sorted(m.id for m in config.members)
+        self.config = config
+        self.formation = config.formation
+        self.members = []
+        declared = config.get_supervisor()
+        if declared is not None:
+            self.set_supervisor(next(m for m in members if m.id == declared.id))
+        for member in members:
+            if member not in self.members:
+                self.add_member(member)
+        return await self.execute_task(config.goal, dict(config.shared_context))
+
     async def execute_task(self, task, context):
         self.context = context
         return TeamResult(

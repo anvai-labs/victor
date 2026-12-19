@@ -1952,19 +1952,38 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
             members: Optional pre-built ``ITeamMember`` instances. If
                 omitted, the coordinator builds adapters from
                 ``config.members`` using its orchestrator (raises
-                ``ValueError`` if no orchestrator is configured).
+                ``ValueError`` if no orchestrator is configured). Their IDs
+                must match ``config.members`` exactly (``ValueError`` before
+                dispatch otherwise).
+
+        For HIERARCHICAL configs the validated ``config.get_supervisor()``
+        leads, matching ``execute_task`` after ``set_supervisor``; member
+        capability heuristics cannot override it.
 
         Returns:
             A ``TeamResult`` matching the formation in the config.
         """
         if members is None:
             members = self._adapt_team_members(list(config.members))
+        if sorted(m.id for m in members) != sorted(m.id for m in config.members):
+            # Validation, budgets and supervision are decided on config.members;
+            # a different prebuilt roster would bypass them.
+            raise ValueError("Prebuilt members must match the TeamConfig roster")
+
+        supervisor = None
+        declared = config.get_supervisor()
+        if config.formation == TeamFormation.HIERARCHICAL and declared is not None:
+            # Honor the validated declaration, as execute_task does, rather than
+            # re-detecting a supervisor from member capability heuristics.
+            supervisor = next(m for m in members if m.id == declared.id)
+            members = [supervisor, *(m for m in members if m is not supervisor)]
 
         result = await self._execute_with(
             task=config.goal,
             context=dict(config.shared_context or {}),
             formation=config.formation,
             members=members,
+            supervisor=supervisor,
         )
         return self._dict_result_to_team_result(result, formation=config.formation)
 

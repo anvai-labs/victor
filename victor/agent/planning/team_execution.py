@@ -167,15 +167,18 @@ class PlanningTeamExecutionAdapter:
             payload = await worker.execute_task(task, context)
             return self._member_payload_to_step_result(payload, worker.id)
 
-        coordinator = self._create_coordinator()
-        supervisor = members["plan_manager"]
-        coordinator.set_formation(TeamFormation.HIERARCHICAL)
-        coordinator.set_supervisor(supervisor)
-        for member_id, member in members.items():
-            if member_id != supervisor.id:
-                coordinator.add_member(member)
-
-        result = await coordinator.execute_task(task, context)
+        # One coordinator entry point for every plan team. The validated config names
+        # plan_manager as supervisor; no per-step coordinator state is mutated.
+        config = TeamConfig(
+            name=team_id,
+            goal=task,
+            formation=TeamFormation.HIERARCHICAL,
+            members=[participant.member for participant in members.values()],
+            shared_context=context,
+        )
+        result = await self._create_coordinator().execute_team_config(
+            config, members=list(members.values())
+        )
         step_result = self._team_result_to_step_result(result)
         if execution == "team":
             step_result.metadata["execution_mode"] = "team_node"

@@ -362,3 +362,47 @@ def test_evidence_repair_must_not_replay_pipeline():
     step = plan_for("pipeline", produces="review_targets").to_execution_plan().steps[0]
     failure = SimpleNamespace(success=False, metadata={"empty_required_produces": True})
     assert not PlanningRuntimeService._should_retry_after_evidence_failure(step, failure)
+
+
+async def test_default_team_step_runs_declared_manager_then_worker_on_real_coordinator():
+    """Characterizes the hierarchical default; must hold across coordinator entry points."""
+    workers = Workers()
+    plan = plan_for()
+    del plan.steps[0]["formation"]
+
+    result = await dispatch(adapter_for(workers), plan)
+
+    assert result.success, result.error
+    assert [call["member_id"] for call in workers.calls][:2] == [
+        "plan_manager",
+        "step_work_researcher",
+    ]
+    assert {call["role"].value for call in workers.calls} == {"planner", "researcher"}
+    assert set(result.metadata["member_results"]) == {"plan_manager", "step_work_researcher"}
+    assert result.metadata["execution_mode"] == "team_node"
+    assert result.metadata["formation"] == "hierarchical"
+
+
+async def test_whole_plan_hierarchical_team_keeps_every_step_worker():
+    """TeamConfig validation must accept the planner's multi-worker roster unchanged."""
+    from victor.teams.types import TeamConfig, TeamFormation
+
+    plan = ReadableTaskPlan(
+        name="fixture",
+        complexity=TaskComplexity.COMPLEX,
+        desc="Local",
+        steps=[
+            {"id": str(i), "type": kind, "desc": f"Work {i}", "tools": ["read"]}
+            for i, kind in enumerate(["research", "feature", "test", "review"], 1)
+        ],
+    )
+    adapter = adapter_for(Workers())
+    members = adapter._build_members(plan.to_execution_plan(), "team")
+    config = TeamConfig(
+        name="team",
+        goal="goal",
+        formation=TeamFormation.HIERARCHICAL,
+        members=[participant.member for participant in members.values()],
+    )
+    assert config.get_supervisor().id == "plan_manager"
+    assert len(config.get_specialists()) == 4
