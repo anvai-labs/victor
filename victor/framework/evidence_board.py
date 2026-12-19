@@ -63,7 +63,9 @@ def _prompt(packet: Packet, lens: str, policy: BoardPolicy | None) -> str:
         rules = f"For support use these required criterion-to-source IDs: {json.dumps(policy.bindings)}. "
     return (
         rules + f"{_TASKS[packet.stage]} Focus on {lens}, but assess every criterion. "
-        'Return only JSON: {"analysis":"your independent answer","checks":{"criterion ID":'
+        "Return a single raw JSON object, no Markdown, no code fences, no commentary. "
+        "First character must be { and last character must be }. Schema: "
+        '{"analysis":"your independent answer","checks":{"criterion ID":'
         '{"status":"support|oppose|unknown","source":"source ID","quote":"verbatim excerpt",'
         '"reason":"explanation"}}}. Use exactly one check per criterion. Support only if the '
         "sources establish the criterion; oppose on contrary evidence. Otherwise use unknown "
@@ -116,6 +118,21 @@ async def _ask(spec: ReviewerSpec, prompt: str) -> CompletionResponse:
         await provider.close()
 
 
+def validate_panel(specs: Sequence[ReviewerSpec]) -> None:
+    """Shared, offline admission rule for collection and inference."""
+    _validate_reviewers(specs)
+    if not 2 <= len(specs) <= len(_LENSES):
+        raise ValueError("expected 2-6 reviewers")
+    aliases = ProviderRegistry.get_aliases()
+    providers = {aliases.get(s.provider) for s in specs}
+    if (
+        None in providers
+        or len(providers) != len(specs)
+        or len({s.model.casefold() for s in specs}) != len(specs)
+    ):
+        raise ValueError("use distinct registered providers and model IDs")
+
+
 async def run_board(
     raw: str,
     reviewers: Sequence[ReviewerSpec],
@@ -127,18 +144,10 @@ async def run_board(
 ) -> dict[str, Any]:
     """Preserve dissent and incomplete seats; never synthesize a vote from prose."""
     specs = tuple(reviewers)
-    _validate_reviewers(specs)
+    validate_panel(specs)
     _validate_timeout(timeout_seconds)
-    if not 2 <= len(specs) <= len(_LENSES) or len(raw.encode()) > MAX_BYTES:
-        raise ValueError("expected 2-6 reviewers and a bounded packet")
-    aliases = ProviderRegistry.get_aliases()
-    providers = {aliases.get(s.provider) for s in specs}
-    if (
-        None in providers
-        or len(providers) != len(specs)
-        or len({s.model.casefold() for s in specs}) != len(specs)
-    ):
-        raise ValueError("use distinct registered providers and model IDs")
+    if len(raw.encode()) > MAX_BYTES:
+        raise ValueError("expected a bounded packet")
     packet = Packet.model_validate(json.loads(raw, object_pairs_hook=_unique_object))
     digest = hashlib.sha256(raw.encode()).hexdigest()
     report: dict[str, Any] = {"version": 1, "stage": packet.stage, "packet_sha256": digest}

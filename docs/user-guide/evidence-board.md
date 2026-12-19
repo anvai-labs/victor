@@ -152,6 +152,50 @@ Victor never executes manifest commands or dereferences locations. This verifies
 consistency with the trusted record, not signatures, live execution or the actual
 upstream identity. A forged or stale trusted record invalidates the decision.
 
+## Assemble pinned inputs from a protected CI record
+
+In a **trusted development checkout**, run the offline collector against a JSON
+record exported by your protected CI job. This script does not execute tests,
+fetch logs, resolve paths in the record, or contact a provider. Use the manifest
+example above with these changes:
+
+- Remove `packet_sha256` and every `sha256`. Include `subject` and `criteria`
+  from the pre-agreed specification at the top level.
+- Add `text` to each `sources` entry containing the exact approved UTF-8 excerpt.
+  Capture each `exit_code` from the corresponding required check, not from a
+  reviewer, candidate-supplied report or a later shell command.
+- Obtain repository and full commit independently from the trusted CI event.
+  Do not use the checkout under review to build the collector or choose routes.
+
+```bash
+python -m scripts.collect_board_evidence "$CI_RECORD" "$NEW_PRIVATE_DIR" \
+  --repository "$EXPECTED_REPO" --revision "$EXPECTED_HEAD" &&
+victor review board "$NEW_PRIVATE_DIR/packet.json" --reviewers "$panel" \
+  --policy "$NEW_PRIVATE_DIR/policy.json" --revision "$EXPECTED_HEAD"
+```
+
+Use a new directory under a trusted parent. The collector refuses to replace
+existing output. Exit 0 means **assembled**, not approved. Exit 2 means stop;
+discard any partial output. Retain the protected input, both files, route audit
+and board report. Only the subject, criteria, excerpts and binding IDs are used
+in prompts; do not put secrets in any of them.
+
+## Probe provider behavior independently
+
+```bash
+python -m scripts.qualify_board_modes --live lmstudio:YOUR_MODEL_A vllm:YOUR_MODEL_B
+```
+
+This optional diagnostic can incur inference charges. It sends only mode descriptions
+and synthetic two-choice questions, up to five requests per route, one at a time
+per provider. Each answer is compared to a fixed key, not the other models.
+Review `incorrect`, `invalid`, `unavailable` and `not_run` separately. A provider
+failure stops further cases on that route; missing cases are not successes. A
+nonzero exit is not a positive qualification. Even five correct answers test
+only simple decisions, not actual permissions, tool execution, cancellation,
+model independence, or statistical superiority. A provider can pass these probes
+and still fail structured review by emitting Markdown rather than raw JSON.
+
 ## Reproduce the offline smoke
 
 From a development checkout with the Sandhi binding installed:

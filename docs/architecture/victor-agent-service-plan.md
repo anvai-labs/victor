@@ -49,6 +49,13 @@ before continuation; stop controls distinguish requested from completed cancella
 
 ### Operational mode qualification
 
+- **MODE-02 recovery follow-up — LOCAL_PASS** (Astra, `fix/plan-execution`,
+  `bb9baff92` plus `d4a5277e6`): #2074 CI run 50502720876 had 35 failures
+  in `test_durable_resume.py`; 9 targeted failures reproduced. Receipt fixture
+  used `__new__`, skipping the session scope. Restored production construction,
+  retained all security assertions and production checks. 164 local tests passed
+  across durable and client resume/conversation, independent follow-up PASS.
+  Next: `gh pr checks 2074` including changed tests and vertical Py3.12.
 - **MODE-02 — LOCAL_PASS** (2026-12-19, Astra, `fix/plan-execution`, `b9e2afef4`,
   PR #2074). RED: Review observed Build in concurrent client and detached agent
   tests, API accepted invalid mode, VS Code lost review/delegate, and production
@@ -82,6 +89,17 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
+- **BOARD-03 — MERGED** (Astra, `feat/board-qualification` from `b3eaeaa35`):
+  #2076 reviewed head `05fbdb21b`, applicable checks including vertical Py3.12
+  green, squashed to `develop` as `d4a5277e6`; no release claim.
+  missing protected-record collector and fixed mode probes reproduced; 55 targeted
+  tests passed. Synthetic live review returned INCOMPLETE (fenced JSON; ZAI 401;
+  second panel InferFlux unavailable). Anthropic Haiku answered 5/5 synthetic mode
+  choices; OpenAI unavailable on first request, four not run. These are provider
+  decisions, not actual tool execution, hosted acceptance or measured bias reduction.
+  Next: `python -m pytest -q tests/unit/scripts/test_{collect_board_evidence,qualify_board_modes}.py`.
+- **BOARD-01/02 — MERGED**: PR #2075, reviewed head `11a8327e1`, all applicable CI
+  including vertical Py3.12 passed. Squash `b3eaeaa35` on `develop`, no release claim.
 - **BOARD-02 — LOCAL_PASS** (P0, Astra, `feat/evidence-board`, `da84a408c`, PR #2075):
   13 RED tests for operator pins and failed-check veto; GREEN 213 selected tests,
   234 guards, 42,790 collected, independent review PASS. Host audits reproduced
