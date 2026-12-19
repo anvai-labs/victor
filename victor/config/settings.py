@@ -3069,7 +3069,9 @@ def is_first_time_user() -> bool:
     return not has_ollama
 
 
-def validate_default_model(settings: "Settings") -> tuple[bool, str | None]:
+def validate_default_model(
+    settings: "Settings", *, provider: str | None = None, model: str | None = None
+) -> tuple[bool, str | None]:
     """Check if default model exists in Ollama.
 
     Args:
@@ -3081,10 +3083,10 @@ def validate_default_model(settings: "Settings") -> tuple[bool, str | None]:
         - warning_message: User-friendly message if model not found, None otherwise
     """
     # Only validate for Ollama provider
-    if settings.provider.default_provider.lower() != "ollama":
+    if (provider or settings.provider.default_provider).lower() != "ollama":
         return True, None
 
-    model = settings.provider.default_model
+    model = model or settings.provider.default_model
 
     try:
         import subprocess

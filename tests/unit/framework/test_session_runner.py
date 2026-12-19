@@ -104,6 +104,37 @@ def test_prepare_state_preserves_explicit_reasoning_and_interactive_mode() -> No
     assert settings.one_shot_mode is False
 
 
+@pytest.mark.parametrize("selected,default", [("zai", "ollama"), ("ollama", "zai")])
+def test_model_probe_uses_selected_profile(selected, default):
+    settings = _build_settings()
+    settings.provider.default_provider = default
+    settings.load_profiles = lambda: {
+        "named": SimpleNamespace(provider=selected, model="selected-model")
+    }
+    runner = FrameworkSessionRunner(settings, SessionConfig(agent_profile="named"))
+    with patch("subprocess.run", side_effect=FileNotFoundError) as probe:
+        ok, message = runner.validate_default_model()
+    assert probe.called == (selected == "ollama")
+    assert ok == (selected != "ollama")
+    if not ok:
+        assert "selected-model" in message
+    assert settings.provider.default_provider == default
+
+
+def test_no_local_probe_for_ambiguous_provider_only_switch():
+    from victor.framework.session_config import ProviderOverrideConfig
+
+    settings = _build_settings()
+    settings.load_profiles = lambda: {"named": SimpleNamespace(provider="zai", model="glm-5.3")}
+    config = SessionConfig(
+        agent_profile="named", provider_override=ProviderOverrideConfig(provider="ollama")
+    )
+    runner = FrameworkSessionRunner(settings, config)
+    with patch("subprocess.run") as run:
+        assert runner.validate_default_model() == (True, None)
+        run.assert_not_called()
+
+
 def test_validate_configuration_uses_canonical_framework_validator() -> None:
     settings = _build_settings()
     config = SessionConfig()

@@ -118,10 +118,10 @@ class TestSentenceTransformersEmbedding:
         """Test that embeddings have correct dimensions."""
         selector = SemanticToolSelector(cache_dir=temp_cache_dir)
 
-        with patch("sentence_transformers.SentenceTransformer") as MockST:
-            mock_model = MagicMock()
-            mock_model.encode.return_value = np.random.randn(384).astype(np.float32)
-            MockST.return_value = mock_model
+        with patch("victor.tools.semantic_selector._get_embedding_service_class") as service:
+            service.return_value.get_instance.return_value.embed_text = AsyncMock(
+                return_value=np.ones(384, dtype=np.float32)
+            )
 
             embedding = await selector._get_embedding("test text")
 
@@ -130,17 +130,15 @@ class TestSentenceTransformersEmbedding:
             assert embedding.dtype == np.float32
 
     @pytest.mark.asyncio
-    async def test_sentence_transformer_fallback_on_import_error(self, temp_cache_dir):
-        """Test fallback to random embedding when sentence-transformers not installed."""
-        selector = SemanticToolSelector(cache_dir=temp_cache_dir)
+    async def test_api_outage_never_returns_random_vectors(self, temp_cache_dir):
+        from victor.tools.semantic_selector import EmbeddingUnavailable
 
-        # Mock ImportError when loading sentence-transformers
-        with patch("sentence_transformers.SentenceTransformer", side_effect=ImportError):
-            # Should fall back to random embedding (better than crashing)
-            embedding = await selector._get_sentence_transformer_embedding("test text")
-            # Verify it's a valid embedding (384-dim)
-            assert embedding.shape == (384,)
-            assert embedding.dtype == np.float32
+        selector = SemanticToolSelector(cache_dir=temp_cache_dir)
+        selector._client = AsyncMock()
+        selector._client.post.side_effect = TimeoutError
+        with pytest.raises(EmbeddingUnavailable):
+            await selector._get_api_embedding("test text")
+        assert not selector._tool_embedding_cache
 
 
 class FakeEmbeddingIndex:
@@ -316,21 +314,70 @@ class TestProviderFallback:
             await selector._get_embedding("test text")
 
     @pytest.mark.asyncio
-    async def test_random_fallback_on_sentence_transformer_error(self, temp_cache_dir):
-        """Test fallback to random embedding on error."""
+    async def test_no_fabricated_embeddings_on_model_error(self, temp_cache_dir):
+        from victor.tools.semantic_selector import EmbeddingUnavailable
+
         selector = SemanticToolSelector(cache_dir=temp_cache_dir)
+        with patch(
+            "victor.tools.semantic_selector._get_embedding_service_class", side_effect=ImportError
+        ):
+            with pytest.raises(EmbeddingUnavailable):
+                await selector._get_sentence_transformer_embedding("test text")
 
-        with patch("sentence_transformers.SentenceTransformer") as MockST:
-            mock_model = MagicMock()
-            mock_model.encode.side_effect = Exception("Model error")
-            mock_model.get_sentence_embedding_dimension.return_value = 384
-            MockST.return_value = mock_model
 
-            embedding = await selector._get_sentence_transformer_embedding("test text")
+@pytest.mark.parametrize(
+    "bad", [[], [float("nan")], [float("inf")], [[1, 2]], ["not a number"], [1, 2, 3]]
+)
+async def test_invalid_vectors_never_reach_index(tmp_path, bad):
+    from victor.tools.semantic_selector import EmbeddingUnavailable
 
-            # Should return random embedding as fallback
-            assert embedding.shape == (384,)
-            assert embedding.dtype == np.float32
+    selector = SemanticToolSelector(cache_dir=tmp_path)
+    selector._tool_embedding_cache = {"valid": np.ones(2)}
+    with patch.object(selector, "_get_sentence_transformer_embedding", AsyncMock(return_value=bad)):
+        with pytest.raises(EmbeddingUnavailable):
+            await selector._get_embedding("query")
+    assert selector._tool_embedding_cache.keys() == {"valid"}
+
+
+async def test_partial_embedding_failure_does_not_publish(tmp_path):
+    from victor.tools.semantic_selector import EmbeddingUnavailable
+
+    selector = SemanticToolSelector(cache_dir=tmp_path)
+    tools = MagicMock()
+
+    class SecondTool(MockTool):
+        @property
+        def name(self):
+            return "second"
+
+    tools.list_tools.return_value = [MockTool(), SecondTool()]
+    with (
+        patch.object(selector, "_create_tool_text", return_value="fixture"),
+        patch.object(
+            selector, "_get_embedding", AsyncMock(side_effect=[np.ones(2), EmbeddingUnavailable()])
+        ),
+    ):
+        with pytest.raises(EmbeddingUnavailable):
+            await selector.initialize_tool_embeddings(tools)
+    assert not selector._tool_embedding_cache and not selector.cache_file.exists()
+
+
+async def test_rebuilding_index_can_change_dimensions(tmp_path, mock_tool_registry):
+    selector = SemanticToolSelector(cache_dir=tmp_path)
+    selector._tool_embedding_cache = {"old": np.ones(3)}
+    with patch.object(
+        selector, "_get_sentence_transformer_embedding", AsyncMock(return_value=np.ones(2))
+    ):
+        await selector.initialize_tool_embeddings(mock_tool_registry)
+    assert list(selector._tool_embedding_cache) == ["mock_tool"]
+    assert selector._tool_embedding_cache["mock_tool"].shape == (2,)
+
+
+def test_embedding_cache_hash_includes_provider(tmp_path, mock_tool_registry):
+    selector = SemanticToolSelector(cache_dir=tmp_path)
+    original = selector._calculate_tools_hash(mock_tool_registry)
+    selector.embedding_provider = "vllm"
+    assert original != selector._calculate_tools_hash(mock_tool_registry)
 
 
 class TestToolSelectionWithEmbeddings:
@@ -348,14 +395,16 @@ class TestToolSelectionWithEmbeddings:
         """
         selector = SemanticToolSelector(cache_dir=temp_cache_dir)
 
-        # Mock the _get_embedding method to return predictable embeddings
+        # Stub only the model; exercise vector validation and batch publication.
         async def mock_get_embedding(text: str):
             if "mock" in text.lower():
                 return np.ones(384, dtype=np.float32)
             else:
                 return np.zeros(384, dtype=np.float32)
 
-        with patch.object(selector, "_get_embedding", side_effect=mock_get_embedding):
+        with patch.object(
+            selector, "_get_sentence_transformer_embedding", side_effect=mock_get_embedding
+        ):
             # Initialize embeddings
             await selector.initialize_tool_embeddings(mock_tool_registry)
 

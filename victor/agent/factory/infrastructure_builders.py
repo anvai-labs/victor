@@ -259,10 +259,16 @@ class InfrastructureBuildersMixin:
         Returns:
             ConversationCheckpointManager instance or None if disabled
         """
-        if not getattr(self.settings, "checkpoint_enabled", True):
+        group = getattr(self.settings, "checkpoint", self.settings)
+        if not getattr(group, "checkpoint_enabled", True):
             logger.debug("Checkpoint system disabled via settings")
             return None
 
+        from victor.storage.checkpoints.backends.sqlite_backend import (
+            CheckpointDependencyUnavailable,
+        )
+
+        required = "checkpoint_enabled" in getattr(group, "model_fields_set", ())
         try:
             from victor.storage.checkpoints import (
                 ConversationCheckpointManager,
@@ -277,8 +283,8 @@ class InfrastructureBuildersMixin:
                 db_name="checkpoints.db",
             )
 
-            auto_interval = getattr(self.settings, "checkpoint_auto_interval", 5)
-            max_per_session = getattr(self.settings, "checkpoint_max_per_session", 50)
+            auto_interval = getattr(group, "checkpoint_auto_interval", 5)
+            max_per_session = getattr(group, "checkpoint_max_per_session", 50)
 
             manager = ConversationCheckpointManager(
                 backend=backend,
@@ -292,8 +298,19 @@ class InfrastructureBuildersMixin:
             )
             return manager
 
-        except Exception as e:
-            logger.warning(f"Failed to create ConversationCheckpointManager: {e}")
+        except CheckpointDependencyUnavailable:
+            if required:
+                raise
+            logger.debug(
+                "Optional conversation checkpoints unavailable: install victor-ai[checkpoints]"
+            )
+            return None
+        except Exception as exc:
+            if required:
+                raise
+            logger.warning(
+                "Failed to create ConversationCheckpointManager (%s)", type(exc).__name__
+            )
             return None
 
     def create_hierarchical_compaction_manager(

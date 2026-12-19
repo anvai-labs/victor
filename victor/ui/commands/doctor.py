@@ -148,8 +148,10 @@ class DoctorChecks:
         ]
 
         optional = [
-            ("openai", "OpenAI provider"),
-            ("anthropic", "Anthropic provider"),
+            ("openai", "OpenAI provider", Severity.WARNING),
+            ("anthropic", "Anthropic provider", Severity.WARNING),
+            ("aiosqlite", "conversation checkpoints", Severity.INFO),
+            ("sentence-transformers", "local semantic embeddings", Severity.INFO),
         ]
 
         for package, description in required:
@@ -167,7 +169,7 @@ class DoctorChecks:
                     suggestion=f"Run: pip install {package} or pip install -e .",
                 )
 
-        for package, description in optional:
+        for package, description, missing_severity in optional:
             if self.check_pip_package(package):
                 self.add_check(
                     name=f"Optional: {package}",
@@ -177,9 +179,9 @@ class DoctorChecks:
             else:
                 self.add_check(
                     name=f"Optional: {package}",
-                    severity=Severity.WARNING,
+                    severity=missing_severity,
                     message=f"{package} is not installed ({description})",
-                    suggestion=f"Run: pip install {package} to enable {package.split()[0]} provider",
+                    suggestion=f"For {description}, run: pip install {package}",
                 )
 
     def check_native_extensions(self) -> None:

@@ -838,8 +838,12 @@ def _discover_plugin_capabilities(registry: Any) -> None:
         # Force full registration — capabilities are missing even if
         # the plugin context was set by a previous (now stale) bootstrap.
         plugin_registry.register_all()
-        # Verify registration succeeded (warn once per process — see flag above)
-        if not cap_registry.is_enhanced(CodebaseIndexFactoryProtocol):
+        # Core-only installations intentionally use the stub. Check the registry's
+        # own discovery result, not a second scan of installed packages.
+        if not cap_registry.is_enhanced(CodebaseIndexFactoryProtocol) and (
+            "coding" in plugin_registry.get_vertical_classes()
+            or plugin_registry.get_plugin("coding") is not None
+        ):
             global _codebase_index_unenhanced_warned
             if not _codebase_index_unenhanced_warned:
                 _codebase_index_unenhanced_warned = True

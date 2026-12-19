@@ -121,15 +121,13 @@ class OrchestratorMetricsMixin:
 
         try:
             logger.debug("Starting background embedding preload...")
-            await self.semantic_selector.initialize_tool_embeddings(self.tools)
-            # Mark initialization complete in ToolSelector (single source of truth)
-            self.tool_selector._embeddings_initialized = True
+            await self.tool_selector._ensure_semantic_embeddings_initialized()
             logger.debug(
                 f"{self._presentation.icon('success')} Tool embeddings preloaded successfully in background"
             )
         except Exception as e:
             logger.warning(
-                f"Failed to preload embeddings in background: {e}. "
+                f"Failed to preload embeddings in background: {type(e).__name__}. "
                 "Will load on first query (may add ~5s latency)."
             )
 

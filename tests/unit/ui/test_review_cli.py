@@ -39,7 +39,7 @@ def test_board_cli(tmp_path, monkeypatch, decision, code):
     path = tmp_path / "packet.json"
     path.write_text("packet")
     result = runner.invoke(
-        review_app, ["board", str(path), "--reviewers", "ollama:a,vllm:b", "--timeout", "9"]
+        review_app, ["board", str(path), "--reviewers", "zai:glm-5.3,anthropic:b", "--timeout", "9"]
     )
     assert result.exit_code == code, result.output
     assert json.loads(result.stdout)["verdict"] == decision

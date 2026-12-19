@@ -45,7 +45,9 @@ class ToolAccessPolicy:
 
         selector = self._get_selector()
         if selector is not None and hasattr(selector, "set_enabled_tools"):
-            selector.set_enabled_tools(tools or set())
+            # The service's legacy empty-set reset maps to the selector's None.
+            # Never share the caller's mutable set with the live selector.
+            selector.set_enabled_tools(self.enabled_tools.copy() if self.enabled_tools else None)
             self._logger.debug("Propagated enabled tools to selector")
 
     def get_enabled_tools(self) -> set[str]:

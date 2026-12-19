@@ -121,6 +121,7 @@ class TaskType(Enum):
     SEARCH = "search"
     SETUP = "setup"
     DEPLOYMENT = "deployment"
+    GENERAL_QUERY = "general_query"
     UNKNOWN = "unknown"
 
 
@@ -878,6 +879,14 @@ class FulfillmentDetector:
         """
         normalized_task_type = self._normalize_task_type(task_type)
         strategy = self.strategies.get(normalized_task_type) if normalized_task_type else None
+
+        if not strategy and normalized_task_type == TaskType.GENERAL_QUERY:
+            return FulfillmentResult(
+                status=FulfillmentStatus.UNKNOWN,
+                score=0.0,
+                reason="A conversational response does not establish verified task completion.",
+                metadata={"applicable": False},
+            )
 
         if not strategy:
             log = logger.debug if normalized_task_type == TaskType.UNKNOWN else logger.warning

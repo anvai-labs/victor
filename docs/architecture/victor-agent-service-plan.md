@@ -89,6 +89,37 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
+- **RUNTIME-01 — ACTIVE** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
+  one PR with BOARD-04. Baseline startup KPI, characterize selected profile vs
+  default validation, embedding outages and optional capability behavior. Design
+  review calls for explicit routing, cache invalidation, authorized fallback,
+  strict raw JSON, and unverified conversational fulfillment. RED: named GLM
+  profile checked default Ollama; simultaneous preload and first turn built
+  twice; explicit checkpoint disable ignored the nested setting. GREEN locally:
+  870 selected/guard tests on intermediate head; 19 targeted follow-up passes.
+  `PYTHONPATH=. python scripts/benchmark_startup_kpi.py --iterations 3 --json`
+  agent creation cold 2991→2406 ms, warm mean 790→743 ms; diagnostic only,
+  no inference or performance acceptance. Independent review prompted a real
+  selector regression: with only `read` enabled, an embedding failure returned
+  planned `write` as well. Corrected planned, empty and cached authorization;
+  28 selector tests passed. Final candidate gates pending.
+- **BOARD-04 — ACTIVE** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
+  verified #2074–2076 merged and fetched `develop`. RED: single-route probe
+  rejected by panel minimum. GREEN: 98 board-focused and 581 selected tests
+  locally, including the CLI loopback Coding Plan path. Strict JSON and the
+  two-seat verdict minimum remain. Only examples changed provider selection;
+  Ollama and LM Studio remain supported. Synthetic GLM-5.3 live probe rate
+  limited at Build; 4 not run. No GLM reasoning score. `@haiku` (Claude Haiku
+  4.5) answered 5/5 synthetic mode choices correctly. Live paired negative case
+  INCOMPLETE: GLM rate limited, Haiku returned fenced JSON. No live acceptance.
+  Loopback GLM/InferFlux adapters passed without a live local model. A synthetic
+  Haiku-only retry with the final JSON opening cue returned verified `oppose`
+  on 2 passed / 1 failed, not a full board verdict. After the limit clears run
+  `python -m scripts.qualify_board_modes --live @zai-glm53-direct`. Complete
+  runtime scope and independent candidate review before commit or push.
+- **MODE-02 — MERGED**: #2074 at `ff2b7997d` after reviewed `25f667eb2`
+  passed CI including changed tests (3,720 passed) and vertical Py3.12.
+
 - **BOARD-03 — MERGED** (Astra, `feat/board-qualification` from `b3eaeaa35`):
   #2076 reviewed head `05fbdb21b`, applicable checks including vertical Py3.12
   green, squashed to `develop` as `d4a5277e6`; no release claim.

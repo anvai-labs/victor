@@ -73,28 +73,43 @@ class TestPreloadEmbeddings:
         orch.semantic_selector.initialize_tool_embeddings.assert_not_called()
 
     async def test_success_marks_initialized(self):
+        import asyncio
+        from victor.agent.tool_selection.selector import ToolSelector
+
         orch = make_orch()
-        orch.semantic_selector = MagicMock()
-        orch.semantic_selector.initialize_tool_embeddings = AsyncMock()
+        orch.semantic_selector = MagicMock(embedding_provider="fixture")
+
+        async def build(tools):
+            await asyncio.sleep(0)
+
+        orch.semantic_selector.initialize_tool_embeddings = AsyncMock(side_effect=build)
         orch.tools = MagicMock()
-        orch.tool_selector = MagicMock()
-        orch.tool_selector._embeddings_initialized = False
+        orch.tool_selector = ToolSelector(orch.tools, semantic_selector=orch.semantic_selector)
         orch._presentation = MagicMock()
-        await AgentOrchestrator._preload_embeddings(orch)
+        await asyncio.gather(
+            AgentOrchestrator._preload_embeddings(orch),
+            orch.tool_selector._ensure_semantic_embeddings_initialized(),
+        )
         assert orch.tool_selector._embeddings_initialized is True
+        orch.semantic_selector.initialize_tool_embeddings.assert_awaited_once_with(orch.tools)
 
     async def test_failure_is_swallowed(self):
         # Negative: preload errors are logged, never raised.
         orch = make_orch()
         orch.semantic_selector = MagicMock()
+        from victor.agent.tool_selection.selector import ToolSelector
+
+        orch.semantic_selector.embedding_provider = "fixture"
         orch.semantic_selector.initialize_tool_embeddings = AsyncMock(
-            side_effect=RuntimeError("no network")
+            side_effect=[RuntimeError("no network"), None]
         )
         orch.tools = MagicMock()
-        orch.tool_selector = MagicMock()
-        orch.tool_selector._embeddings_initialized = False
+        orch.tool_selector = ToolSelector(orch.tools, semantic_selector=orch.semantic_selector)
         await AgentOrchestrator._preload_embeddings(orch)  # must not raise
         assert orch.tool_selector._embeddings_initialized is False
+        await orch.tool_selector._ensure_semantic_embeddings_initialized()
+        assert orch.tool_selector._embeddings_initialized is True
+        assert orch.semantic_selector.initialize_tool_embeddings.await_count == 2
 
 
 def SimpleNamespace_initialized():
@@ -145,7 +160,7 @@ class TestRuntimePreload:
 class TestStartEmbeddingPreload:
     def _orch(self, **settings):
         orch = make_orch()
-        orch.settings = MagicMock()
+        orch.settings = MagicMock(preload_embeddings=False)
         for k, v in settings.items():
             setattr(orch.settings, k, v)
         orch.use_semantic_selection = True
@@ -158,6 +173,7 @@ class TestStartEmbeddingPreload:
         orch._create_background_task = MagicMock(return_value="TASK")
         AgentOrchestrator.start_embedding_preload(orch)
         assert orch._runtime_preload_task == "TASK"
+        orch._create_background_task.call_args.args[0].close()
 
     def test_runtime_preload_not_restarted(self):
         orch = self._orch(framework_preload_enabled=True)
@@ -178,6 +194,7 @@ class TestStartEmbeddingPreload:
         orch._create_background_task = MagicMock(return_value="EMB")
         AgentOrchestrator.start_embedding_preload(orch)
         assert orch._embedding_preload_task == "EMB"
+        orch._create_background_task.call_args.args[0].close()
 
 
 class TestRecordingAndStats:

@@ -30,6 +30,7 @@ which only returns deduplicated tools.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,7 +88,7 @@ logger = logging.getLogger(__name__)
 # process so sub-agent orchestrators do not each pay the 2-3 s disk/model init cost.
 # Key: (embedding_model_name, hash(sorted_tool_names))
 # Value: {"tool_embedding_cache": dict, "embedding_index": Any}
-_TOOL_EMBEDDING_PROCESS_CACHE: dict[tuple[str, int], dict] = {}
+_TOOL_EMBEDDING_PROCESS_CACHE: dict[tuple[str, str], dict] = {}
 
 
 # Shared with victor.tools.selection_common (jscpd exact-duplicate extraction):
@@ -706,6 +707,7 @@ class ToolSelector(ModeAwareMixin):
 
         # Track whether embeddings have been initialized
         self._embeddings_initialized = False
+        self._embedding_init_lock = asyncio.Lock()
 
         # Selection statistics
         self.stats = ToolSelectionStats()
@@ -1346,7 +1348,7 @@ class ToolSelector(ModeAwareMixin):
             tools: Set of tool names to enable, or None for all tools
         """
         self._enabled_tools = tools
-        if tools:
+        if tools is not None:
             logger.info(f"Tool selector enabled tools filter: {sorted(tools)}")
         else:
             logger.debug("Tool selector enabled tools filter cleared")
@@ -1661,7 +1663,7 @@ class ToolSelector(ModeAwareMixin):
         Returns:
             Filtered list containing only enabled tools
         """
-        if not self._enabled_tools:
+        if self._enabled_tools is None:
             return tools
 
         filtered = [t for t in tools if t.name in self._enabled_tools]
@@ -1915,33 +1917,38 @@ class ToolSelector(ModeAwareMixin):
         if self._embeddings_initialized:
             return
 
-        model_name = getattr(self.semantic_selector, "embedding_model", "default") or "default"
-        tool_names = tuple(sorted(t.name for t in self.tools.list_tools(only_enabled=True)))
-        cache_key = (model_name, hash(tool_names))
+        async with self._embedding_init_lock:
+            if not self._embeddings_initialized:
+                await self._initialize_embedding_index()
+                self._embeddings_initialized = True
 
+    async def _initialize_embedding_index(self) -> None:
+        selector = self.semantic_selector
+        if selector is None:
+            raise RuntimeError("Missing semantic selector")
+        # Do not share indexes across remote endpoints/accounts or opt-outs.
+        if selector.embedding_provider != "sentence-transformers" or not selector.cache_embeddings:
+            await selector.initialize_tool_embeddings(self.tools)
+            return
+        model_name = selector.embedding_model
+        cache_key = (model_name, selector._calculate_tools_hash(self.tools))
         cached = _TOOL_EMBEDDING_PROCESS_CACHE.get(cache_key)
         if cached is not None:
-            self.semantic_selector._tool_embedding_cache = dict(cached["tool_embedding_cache"])
-            if cached.get("embedding_index") is not None:
-                self.semantic_selector._embedding_index = cached["embedding_index"]
-            self._embeddings_initialized = True
-            logger.debug(
-                "Tool embeddings loaded from process cache (model=%s, tools=%d)",
-                model_name,
-                len(tool_names),
-            )
+            selector._tool_embedding_cache = dict(cached["tool_embedding_cache"])
+            selector._embedding_index = cached.get("embedding_index")
+            logger.debug("Tool embeddings loaded from process cache (model=%s)", model_name)
             return
 
         logger.info("Initializing tool embeddings (one-time operation)...")
-        await self.semantic_selector.initialize_tool_embeddings(self.tools)
-        self._embeddings_initialized = True
-
-        # Store in process cache for subsequent ToolSelector instances
+        await selector.initialize_tool_embeddings(self.tools)
+        # Bound retained indexes when tool descriptions change frequently.
+        if len(_TOOL_EMBEDDING_PROCESS_CACHE) >= 16:
+            _TOOL_EMBEDDING_PROCESS_CACHE.pop(
+                next(iter(_TOOL_EMBEDDING_PROCESS_CACHE), cache_key), None
+            )
         _TOOL_EMBEDDING_PROCESS_CACHE[cache_key] = {
-            "tool_embedding_cache": dict(
-                getattr(self.semantic_selector, "_tool_embedding_cache", {})
-            ),
-            "embedding_index": getattr(self.semantic_selector, "_embedding_index", None),
+            "tool_embedding_cache": dict(selector._tool_embedding_cache),
+            "embedding_index": selector._embedding_index,
         }
 
     async def _build_semantic_candidates(
@@ -2085,6 +2092,8 @@ class ToolSelector(ModeAwareMixin):
         """
         # Import here to avoid circular imports
 
+        if self._enabled_tools is not None and not self._enabled_tools:
+            return []
         if not self.semantic_selector:
             return self.select_keywords(user_message, planned_tools=planned_tools)
 
@@ -2096,14 +2105,20 @@ class ToolSelector(ModeAwareMixin):
             stage=stage,
         )
         if cached_tools:
-            return cached_tools
+            return self._filter_by_enabled(cached_tools)
 
-        tools, stage = await self._build_semantic_candidates(
-            user_message=user_message,
-            conversation_history=conversation_history,
-            conversation_depth=conversation_depth,
-            planned_tools=planned_tools,
-        )
+        from victor.tools.semantic_selector import EmbeddingUnavailable
+
+        try:
+            tools, stage = await self._build_semantic_candidates(
+                user_message=user_message,
+                conversation_history=conversation_history,
+                conversation_depth=conversation_depth,
+                planned_tools=planned_tools,
+            )
+        except EmbeddingUnavailable:
+            logger.debug("Semantic ranking unavailable; using keyword selection")
+            return self.select_keywords(user_message, planned_tools=planned_tools)
         return self._finalize_semantic_selection(
             user_message=user_message,
             tools=tools,
@@ -2133,6 +2148,8 @@ class ToolSelector(ModeAwareMixin):
         """
         from victor.providers.base import ToolDefinition
 
+        if self._enabled_tools is not None and not self._enabled_tools:
+            return []
         all_tools = list(self.tools.list_tools())
 
         # Fallback to SharedToolRegistry if ToolRegistry is empty (registration delay)
@@ -2151,7 +2168,7 @@ class ToolSelector(ModeAwareMixin):
                     all_tools.append(tool)
 
         # Start with planned tools if provided
-        selected_tools: List[ToolDefinition] = list(planned_tools) if planned_tools else []
+        selected_tools: List[ToolDefinition] = self._filter_by_enabled(list(planned_tools or ()))
         existing_names = {t.name for t in selected_tools}
 
         # If vertical has set enabled tools, use those directly
@@ -2192,7 +2209,7 @@ class ToolSelector(ModeAwareMixin):
             )
             if _record:
                 self._record_selection("vertical", len(selected_tools))
-            return selected_tools
+            return self._filter_by_enabled(selected_tools)
 
         # Fallback: Build selected tool names using core tools + registry keyword matches
         # Uses keywords from @tool decorators as single source of truth

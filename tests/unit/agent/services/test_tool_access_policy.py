@@ -37,7 +37,20 @@ def test_access_policy_empty_enabled_tools_means_all_available():
     assert policy.enabled_tools is None
     assert policy.get_enabled_tools() == {"read", "write"}
     assert policy.is_tool_enabled("anything") is True
-    selector.set_enabled_tools.assert_called_once_with(set())
+    selector.set_enabled_tools.assert_called_once_with(None)
+
+
+def test_service_reset_clears_real_selector_filter_without_aliasing_the_input():
+    from victor.agent.tool_selection.selector import ToolSelector
+
+    selector = ToolSelector(MagicMock())
+    policy = _make_policy(selector=selector)
+    enabled = {"read"}
+    policy.set_enabled_tools(enabled)
+    enabled.add("write")
+    assert selector.get_enabled_tools() == {"read"}
+    policy.set_enabled_tools(set())
+    assert selector.get_enabled_tools() is None
 
 
 def test_access_policy_get_available_tools_from_list_tools_objects():

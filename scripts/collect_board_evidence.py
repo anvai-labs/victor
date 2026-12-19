@@ -65,9 +65,18 @@ def collect(raw: str, repository: str, revision: str) -> tuple[bytes, bytes]:
     payload = _encode(packet.model_dump())
     record["packet_sha256"] = hashlib.sha256(payload).hexdigest()
     policy = BoardPolicy.model_validate(record)
-    reviewers = [ReviewerSpec(route.provider, route.model) for route in policy.routes]
+    from victor.framework.board_policy import ProfileReviewer
+
+    reviewers = [
+        (
+            ProfileReviewer(route.provider, route.model, profile_name=route.profile)
+            if route.profile
+            else ReviewerSpec(route.provider, route.model)
+        )
+        for route in policy.routes
+    ]
     validate_panel(reviewers)
-    manifest = _encode(policy.model_dump())
+    manifest = _encode(policy.model_dump(exclude_none=True))
     BoardPolicy.verify(
         manifest.decode(),
         revision=revision,

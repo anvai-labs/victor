@@ -73,6 +73,9 @@ async def test_no_majority_override(reply, expected):
     assert result["verdict"] == expected
     assert len(set(prompts)) == 2
     assert all("no Markdown" in prompt for prompt in prompts)
+    assert all(
+        prompt.endswith('Begin your response immediately with {"analysis":') for prompt in prompts
+    )
     assert len(result["members"]) == 2
     assert "secret" not in json.dumps(result)
 
@@ -104,6 +107,65 @@ async def test_inconsistent_completion_cannot_vote(change):
         return CompletionResponse(model=spec.model, content=vote()).model_copy(update=change)
 
     assert (await run_board(PACKET, PANEL, ask=ask))["verdict"] == "INCOMPLETE"
+
+
+@pytest.mark.parametrize(
+    "code,reason",
+    [
+        (401, "authentication"),
+        (403, "permission"),
+        (429, "rate_limit"),
+        (502, "upstream"),
+        (None, "provider"),
+    ],
+)
+async def test_classify_without_exposing_provider_body(code, reason):
+    from victor.core.errors import ProviderError
+
+    async def ask(*args):
+        raise ProviderError("private body", provider="test", status_code=code)
+
+    report = await run_board(PACKET, PANEL, ask=ask)
+    assert report["verdict"] == "INCOMPLETE"
+    assert all(m["failure_kind"] == reason for m in report["members"])
+    assert "private body" not in json.dumps(report)
+
+
+async def test_unpinned_markdown_reports_format_error():
+    async def ask(spec, prompt):
+        return CompletionResponse(model=spec.model, content=f"```json\n{vote()}\n```")
+
+    report = await run_board(PACKET, PANEL, ask=ask)
+    assert report["verdict"] == "INCOMPLETE"
+    assert report["members"][0]["failure_kind"] == "unexpected_fence"
+
+
+async def test_profile_routes_preserve_account_and_coding_endpoint(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from victor.framework.evidence_board import _ask, parse_board_routes
+
+    settings = Mock()
+    extras = {"coding_plan": True, "gateway": None}
+    settings.load_profiles.return_value = {
+        "coding": SimpleNamespace(
+            provider="zai", model="glm-5.3", account="named", __pydantic_extra__=extras
+        )
+    }
+    settings.get_provider_settings.return_value = {"coding_plan": True}
+    monkeypatch.setattr("victor.config.settings.load_settings", lambda: settings)
+    client = AsyncMock()
+    create = Mock(return_value=client)
+    monkeypatch.setattr("victor.framework.evidence_board.ProviderRegistry.create", create)
+    specs = parse_board_routes(["@coding", "anthropic:haiku"])
+    assert specs[0].model == "glm-5.3"
+    await _ask(specs[0], "synthetic")
+    settings.get_provider_settings.assert_called_once_with("zai", extras, account_name="named")
+    create.assert_called_once_with("zai", coding_plan=True)
+    client.close.assert_awaited_once()
+    with pytest.raises(ValueError):
+        parse_board_routes(["@missing", "anthropic:haiku"])
+    create.assert_called_once()
 
 
 async def test_timeout_cannot_be_suppressed_by_transport():

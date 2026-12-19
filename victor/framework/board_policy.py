@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import dataclass, field
 import json
 from collections.abc import Sequence
 from typing import Annotated, Any, Literal
@@ -33,7 +34,16 @@ class RequiredCheck(_Record):
     exit_code: int
 
 
+@dataclass(frozen=True, kw_only=True)
+class ProfileReviewer(ReviewerSpec):
+    """Only operator input can bind a named route to local configuration."""
+
+    profile_name: str
+    profile: object | None = field(default=None, repr=False, compare=False)
+
+
 class Route(_Record):
+    profile: Label | None = None
     provider: str
     model: str
     family: Label
@@ -79,8 +89,11 @@ class BoardPolicy(_Record):
         ):
             raise ValueError("pinned review requires at least one bound check")
         if (
-            [(r.provider, r.model) for r in policy.routes]
-            != [(s.provider, s.model) for s in reviewers]
+            [(r.provider, r.model, r.profile) for r in policy.routes]
+            != [
+                (s.provider, s.model, s.profile_name if isinstance(s, ProfileReviewer) else None)
+                for s in reviewers
+            ]
             or len({r.family for r in policy.routes}) != len(reviewers)
             or len({r.upstream for r in policy.routes}) != len(reviewers)
         ):
@@ -93,7 +106,7 @@ class BoardPolicy(_Record):
             "repository": self.repository,
             "revision": self.revision,
             "identity_basis": "operator_declared",
-            "routes": [r.model_dump() for r in self.routes],
+            "routes": [r.model_dump(exclude_none=True) for r in self.routes],
             "failed_checks": [
                 key
                 for key, entry in self.sources.items()
