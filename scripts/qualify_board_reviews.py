@@ -55,7 +55,8 @@ async def qualify(specs: Sequence[ReviewerSpec], *, ask: Ask = _ask_board) -> di
                 unscored += 1
                 # Seats that never ran carry only "error": "timeout"; assessed seats
                 # that failed carry the classified kind.
-                failure = seat.get("failure_kind", seat.get("error", "unavailable"))
+                fallback = "timeout" if seat.get("error") == "timeout" else "unavailable"
+                failure = seat.get("failure_kind", fallback)
             else:
                 labels.add(observed)
                 wrong_seats += observed != expected
@@ -116,8 +117,9 @@ def main() -> int:
     args = parser.parse_args()
     try:
         specs = parse_board_routes(args.routes)
+        validate_panel(specs)
     except ValueError:
-        parser.error("Invalid reviewer routes; check profiles and distinct provider/model IDs")
+        parser.error("Expected two to six routes with distinct providers and model IDs")
     try:
         report = asyncio.run(qualify(specs))
     except Exception as exc:  # A transport failure is a failed calibration, not a traceback.

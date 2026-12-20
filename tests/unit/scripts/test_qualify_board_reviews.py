@@ -162,6 +162,18 @@ async def test_unscored_seat_reports_the_real_failure_not_a_timeout():
     assert "private" not in json.dumps(report)
 
 
+def test_cli_rejects_single_route_as_usage_error(monkeypatch):
+    import sys
+
+    from scripts import qualify_board_reviews as cli
+
+    monkeypatch.setattr(sys, "argv", ["qualify_board_reviews", "--live", "openai:mini"])
+    monkeypatch.setattr(cli, "qualify", lambda *_: pytest.fail("invalid panel reached calibration"))
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+    assert exit_info.value.code == 2
+
+
 def test_transport_failure_exits_one_without_a_traceback(monkeypatch, capsys):
     import sys
 

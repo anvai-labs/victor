@@ -99,8 +99,9 @@ Every seat evaluates **all** criteria, not just its assigned lens.
 
 A seat supports a check only when the sources establish it and opposes it only when
 the evidence contradicts it. Absence of proof is not proof of failure: when the
-outcome cannot be determined from the packet, the seat answers `unknown`, which leads
-to `INCOMPLETE` and must be investigated, not treated as either approval or rejection.
+outcome cannot be determined from the packet, the seat answers `unknown`. Without a
+valid objection, that leads to `INCOMPLETE` and must be investigated, not treated as
+approval or rejection.
 This keeps a missing report from being reported as a verified failure; it does not make
 `INCOMPLETE` advisory.
 
@@ -234,8 +235,8 @@ python -m scripts.qualify_board_reviews --live @zai-glm53-direct @haiku
 This makes at most one request per route for each of the three packets and sends only
 the synthetic packets, with a 45-second voting deadline per packet. The JSON report
 scores every seat (`correct`, `wrong_seats`) and every board verdict
-(`false_approvals`, `false_objections`, and `wrong_verdicts` for any other mismatch,
-such as `INCOMPLETE` on failing tests), and reports `disagreements`, `unscored` seats
+(`wrong_verdicts` counts all mismatches, including `false_approvals`,
+`false_objections`, or `INCOMPLETE` on failing tests), and reports `disagreements`, `unscored` seats
 with their failure kind, and cases `not_run`. `passed` is the authoritative result;
 read the counters for diagnosis, not as a substitute for it. A missing seat stops the run and
 fails calibration even when another seat's objection still decides the board verdict.

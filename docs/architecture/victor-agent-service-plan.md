@@ -208,7 +208,8 @@ edit. A mock test is not live provider or C5 evidence.
   passed across teams, planning adapter, framework step, runtime alignment and
   YAML loader. Independent review PASS; hosted CI `50511611511` (corrected PR
   title and reran failed checks) and vertical `50511611312` passed. Merge tree verified.
-- **BOARD-05 — PR OPEN** (Astra, `test/behavioral-qualification`, `d8fa550bf`):
+- **BOARD-05 — PR OPEN** ([#2088](https://github.com/anvai-labs/victor/pull/2088),
+  `test/behavioral-qualification`, updated baseline `9257309c5`):
   `scripts/qualify_board_reviews.py` (`review-decisions-v1`): three labelled synthetic
   packets through a real board; per-seat (`correct`, `wrong_seats`) and per-verdict
   (`false_approvals`, `false_objections`, `wrong_verdicts`) scoring, `disagreements`,
@@ -222,7 +223,14 @@ edit. A mock test is not live provider or C5 evidence.
   and passing tests; missing results Flash `unknown`, Haiku `oppose` -> calibration
   FAILED (1 false objection, 1 disagreement, 0 false approvals, 0 unscored). Not
   re-run after harness scoring changes; no prompt tuning against three examples.
-  Open: held-out cases and counterbalanced lenses before any calibration claim.
+  Follow-up RED/GREEN: a single valid route now exits 2 before calibration; an
+  unclassified seat cannot pass raw error text into the report. `wrong_verdicts`
+  includes all board mismatches. Latest local run: 49 focused plus 80 selected tests,
+  234 guards, and 43,094 collected (not run). The separate Flash reviewer is rate-limited;
+  keep the local candidate unpushed until its exact diff passes review. Next: run the
+  saved review from `victor-behavior/build/2088-followup.diff`, refresh `develop` as
+  needed, then wait for exact-head hosted checks and verify the squash tree. Open:
+  held-out cases and counterbalanced lenses before any calibration claim.
 - **MODE-05 — READY** (unclaimed): drive public `Agent.create`/`VictorClient`/
   `FrameworkSessionRunner` in each of the five modes against deterministic local
   fixtures and assert actual tool dispatch and side effects (reference:
