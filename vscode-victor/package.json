@@ -1253,7 +1253,7 @@
     "@azure/msal-node": "7.1.0",
     "follow-redirects": "1.16.2",
     "glob": "^14.0.6",
-    "minimatch": "11.0.5",
+    "minimatch": "11.0.10",
     "qs": "6.16.1",
     "serialize-javascript": "7.1.3"
   }
