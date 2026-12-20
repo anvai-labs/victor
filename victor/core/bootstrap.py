@@ -234,6 +234,8 @@ def bootstrap_container(
     settings: Optional[Settings] = None,
     vertical: Optional[str] = None,
     override_services: Optional[Dict[Type, Any]] = None,
+    *,
+    publish_global: bool = True,
 ) -> ServiceContainer:
     """Bootstrap the DI container with default service implementations.
 
@@ -249,6 +251,7 @@ def bootstrap_container(
         vertical: Optional vertical name to activate (e.g., "coding", "research")
                  If None, uses settings.default_vertical or None (base mode)
         override_services: Optional dict of service type -> instance for testing
+        publish_global: Install as the legacy global container. Client-owned runtimes opt out.
 
     Returns:
         Configured ServiceContainer
@@ -266,6 +269,7 @@ def bootstrap_container(
     context: Dict[str, Any] = {
         "active_vertical": active_vertical,
         "override_services": override_services,
+        "publish_global": publish_global,
     }
 
     execute_phases(_BOOTSTRAP_PHASES, container, settings, context)
@@ -406,8 +410,9 @@ def _phase_overrides(container, settings, context):
 
 
 def _phase_finalize(container, settings, context):
-    """Phase: Set global container."""
-    set_container(container)
+    """Phase: Publish only application-owned containers globally."""
+    if context.get("publish_global", True):
+        set_container(container)
 
 
 # -------------------------------------------------------------------------

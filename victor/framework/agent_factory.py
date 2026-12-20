@@ -26,6 +26,7 @@ from victor.framework.events import EventSeverity
 if TYPE_CHECKING:
     from victor.agent.orchestrator import AgentOrchestrator
     from victor.config.settings import Settings
+    from victor.core.container import ServiceContainer
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +93,10 @@ class AgentFactory:
         tool_budget: Optional[int] = None,
         max_iterations: Optional[int] = None,
         profile_overrides: Optional[Dict[str, Any]] = None,
+        container: Optional["ServiceContainer"] = None,
     ) -> None:
         self._settings = settings
+        self._container = container
         self._profile = profile
         self._provider = provider
         self._model = model
@@ -247,7 +250,8 @@ class AgentFactory:
         try:
             # Use stored vertical name (preserves original name even if vertical not found)
             vertical_name = self._vertical_name or (self._vertical.name if self._vertical else None)
-            ensure_bootstrapped(self._settings, vertical=vertical_name)
+            if self._container is None:
+                ensure_bootstrapped(self._settings, vertical=vertical_name)
         except Exception as e:
             raise InitializationError(
                 stage="bootstrap",
@@ -262,6 +266,7 @@ class AgentFactory:
                 self._settings,
                 profile_name=self._profile,
                 thinking=self._thinking,
+                container=self._container,
             )
         except ValueError as e:
             # Profile not found, credentials missing, etc.

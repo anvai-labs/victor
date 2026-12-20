@@ -65,7 +65,7 @@ from victor.core.async_utils import aclosing_if_supported as _aclosing
 from victor.agent.services.metrics_service import AgentMetricsService  # noqa: F401
 
 if TYPE_CHECKING:
-    # Type-only imports (created by factory, only used for type hints)
+    from victor.core.container import ServiceContainer
     from victor.agent.orchestrator_integration import OrchestratorIntegration
     from victor.agent.protocols import ToolAccessContext
 
@@ -420,6 +420,8 @@ class AgentOrchestrator(
         profile_name: Optional[str] = None,
         system_prompt_override: Optional[str] = None,
         reasoning_effort: Optional[str] = None,
+        *,
+        container: Optional["ServiceContainer"] = None,
     ):
         """Initialize orchestrator.
 
@@ -439,15 +441,12 @@ class AgentOrchestrator(
                 reasoning-capable models. None inherits/omits. Forwarded to the
                 provider only when it reports support (see
                 ``BaseProvider.supports_reasoning_effort``); ignored otherwise.
+            container: An already configured container owned by the runtime host.
         """
-        # Store profile name for session tracking
         self._profile_name = profile_name
-        # Track active session ID for parallel session support
         self.active_session_id: Optional[str] = None
         self._runtime_identity = RuntimeIdentity(self)
-        # Bootstrap DI container - ensures all services are available
-        # This is idempotent and will only bootstrap if not already done
-        self._container = ensure_bootstrapped(settings)
+        self._container = container if container is not None else ensure_bootstrapped(settings)
 
         # Create factory for component initialization (CRITICAL-001)
         # This enables DI-aware creation with fallback and reduces __init__ complexity
@@ -2055,12 +2054,14 @@ class AgentOrchestrator(
         settings: Settings,
         profile_name: str = "default",
         thinking: bool = False,
+        *,
+        container: Optional["ServiceContainer"] = None,
     ) -> "AgentOrchestrator":
-        """Create orchestrator from settings. Delegates to orchestrator_creation module."""
+        """Create an orchestrator from a settings profile."""
         from victor.agent.orchestrator_creation import create_orchestrator_from_settings
 
         return await create_orchestrator_from_settings(
-            cls, settings, profile_name=profile_name, thinking=thinking
+            cls, settings, profile_name=profile_name, thinking=thinking, container=container
         )
 
 
