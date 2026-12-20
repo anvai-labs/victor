@@ -50,6 +50,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   path. On apache/arrow this recovers 11,554 symbols across 177 files (2,769
   ambiguous declarations and their members stay out); 9 files remain markers.
   Rebuild with `victor graph index --force`.
+- All three deployment locks pin `sandhi-gateway==0.27.2` (the floor stays
+  `>=0.26.0`). api.anthropic.com now tags every `tool_use` block with
+  `caller: {"type": "direct"}`. Sandhi releases up to 0.27.1 refuse that block on
+  the typed path with `output_projection_error`, so each Anthropic tool-calling turn
+  failed with "output projection refused" (502, not retryable). 0.27.2 accepts the
+  documented default. A transport test against the real binding covers the shape.
 
 ## [0.35.1] - Source candidate, 2026-11-29
 

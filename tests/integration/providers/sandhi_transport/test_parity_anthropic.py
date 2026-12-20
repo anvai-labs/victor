@@ -62,6 +62,10 @@ TOOL_USE_BODY = {
     },
 }
 
+# api.anthropic.com now tags every tool_use block with the documented default caller.
+DIRECT_CALLER_TOOL_USE_BODY = json.loads(json.dumps(TOOL_USE_BODY))
+DIRECT_CALLER_TOOL_USE_BODY["content"][0]["caller"] = {"type": "direct"}
+
 MESSAGES = [
     Message(role="system", content="You are terse."),
     Message(role="user", content="hi there"),
@@ -166,6 +170,28 @@ class TestCompletionParity:
         assert sandhi_body["messages"] == [
             {"role": "user", "content": [{"type": "text", "text": "hi there"}]}
         ]
+
+    async def test_tool_use_with_direct_caller_is_portable(
+        self, fixture_server, make_anthropic_pair
+    ):
+        """api.anthropic.com tags every ``tool_use`` block with ``caller: {"type": "direct"}``.
+
+        Sandhi releases up to 0.27.1 refuse that block on the typed path with
+        ``output_projection_error``, so each tool-calling turn fails as a provider
+        error. 0.27.2 accepts the documented default and projects the same tool call
+        as a block without ``caller``.
+        """
+        sandhi_srv = fixture_server(body=json.dumps(DIRECT_CALLER_TOOL_USE_BODY).encode())
+        _, sandhi = make_anthropic_pair(sandhi_srv.url)
+
+        sandhi_resp = await run_chat(sandhi, tools=TOOLS)
+
+        assert sandhi_resp.tool_calls == [
+            {"id": "toolu_01", "name": "get_weather", "arguments": {"city": "Paris"}}
+        ]
+        assert sandhi_resp.stop_reason == "tool_calls"
+        assert not hasattr(sandhi, "_sandhi_demoted")
+        assert len(sandhi_srv.requests) == 1
 
     async def test_no_double_request(self, fixture_server, make_anthropic_pair):
         # Retries are explicitly disabled by this fixture, so there is exactly one
