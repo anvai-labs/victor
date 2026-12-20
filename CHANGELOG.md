@@ -56,6 +56,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the typed path with `output_projection_error`, so each Anthropic tool-calling turn
   failed with "output projection refused" (502, not retryable). 0.27.2 accepts the
   documented default. A transport test against the real binding covers the shape.
+- Two dependencies that Dependabot does not reach move off their open advisories.
+  The CPU-embeddings deployment lock pins `filelock==4.3.0` (was 4.2.1): the 4.2.x
+  releases carry 29 advisories (5 medium, 24 low), and that lock feeds the release
+  Docker image. The VS Code extension's `minimatch` override moves to 11.0.10 (was
+  11.0.5), clearing GHSA-cf2h-pxjq-68xw (high), GHSA-c859-jr93-m5j4 and
+  GHSA-hqmv-qgp3-jx75 (medium) and GHSA-3924-r96c-gp9w (low).
 
 ## [0.35.1] - Source candidate, 2026-11-29
 
