@@ -97,6 +97,14 @@ Every seat evaluates **all** criteria, not just its assigned lens.
 | 2 | `INCOMPLETE` or input error | Unknown check, bad citation, missing criterion, malformed answer, wrong model, timeout or setup error without a valid blocker. Input errors can leave no JSON. Stop and investigate. |
 | 3 | `CANDIDATES` | Explore/plan with all checks supported. Compare alternatives; **never** use this as approval. |
 
+A seat supports a check only when the sources establish it and opposes it only when
+the evidence contradicts it. Absence of proof is not proof of failure: when the
+outcome cannot be determined from the packet, the seat answers `unknown`. Without a
+valid objection, that leads to `INCOMPLETE` and must be investigated, not treated as
+approval or rejection.
+This keeps a missing report from being reported as a verified failure; it does not make
+`INCOMPLETE` advisory.
+
 Limits: 2–6 explicit routes, one call per seat at the board layer, 4,096 requested
 output tokens per call, 65,536 UTF-8 bytes per packet and per answer, 1–16 criteria,
 1–64 sources. Keys use 1–48 ASCII letters, digits, `_` or `-`; text fields are
@@ -211,6 +219,33 @@ nonzero exit is not a positive qualification. Even five correct answers test
 only simple decisions, not actual permissions, tool execution, cancellation,
 model independence, or statistical superiority. A provider can pass these probes
 and still fail structured review by emitting Markdown rather than raw JSON.
+
+## Calibrate reviewers against labelled packets
+
+The mode probe checks simple decisions. To check structured review itself, run a real
+board of two to six independent routes over three fixed synthetic packets: failing
+tests (expect `oppose` / `REQUEST_CHANGES`), passing tests (`support` / `APPROVE`) and
+a job with no recorded results (`unknown` / `INCOMPLETE`). Missing proof is not
+contrary proof, so opposing the third packet counts as a false objection.
+
+```bash
+python -m scripts.qualify_board_reviews --live @zai-glm53-direct @haiku
+```
+
+This makes at most one request per route for each of the three packets and sends only
+the synthetic packets, with a 45-second voting deadline per packet. The JSON report
+scores every seat (`correct`, `wrong_seats`) and every board verdict
+(`wrong_verdicts` counts all mismatches, including `false_approvals`,
+`false_objections`, or `INCOMPLETE` on failing tests), and reports `disagreements`, `unscored` seats
+with their failure kind, and cases `not_run`. `passed` is the authoritative result;
+read the counters for diagnosis, not as a substitute for it. A missing seat stops the run and
+fails calibration even when another seat's objection still decides the board verdict.
+Raw model reasoning is not included. Exit status is 0 when every label and verdict
+matches, 1 when calibration fails and 2 for usage errors; `--live` is required.
+
+Three packets are a smoke test of reviewer behavior, not statistical evidence of
+reviewer quality or bias. A passing run does not qualify a route for unlabelled work,
+and agreement between seats is not correctness.
 
 ## Reproduce the offline smoke
 

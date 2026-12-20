@@ -89,7 +89,8 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
-- **FORM-08 — ACTIVE** (Astra, `fix/formation-failure-semantics`, `168337a0d`):
+- **FORM-08 — MERGED** ([#2087](https://github.com/anvai-labs/victor/pull/2087),
+  `d8fa550bf`, reviewed `1a0d37cf7`, 2026-12-19; not released):
   Debate, handoff, group chat and dynamic routing qualified through the real
   coordinator. Their success semantics were already strict (JSON turn contracts, failed
   members raise, debate requires a judge), but every failed team result had an empty
@@ -104,6 +105,7 @@ edit. A mock test is not live provider or C5 evidence.
   becomes the error only for error/capture_error terminations (member failures otherwise
   reported); a declared-limit violation now outranks the member error it caused (not a
   deadline); docs narrowed (PARALLEL keeps its failure summary output).
+  Hosted checks including Python 3.12 verticals passed; squash tree identical to reviewed head.
 - **FORM-07 — MERGED** ([#2086](https://github.com/anvai-labs/victor/pull/2086),
   `168337a0d`, reviewed `58c5c1de8`, 2026-12-19; not released):
   Opt-in coding-plan reflection with bounded acceptance. Probe of the real coordinator:
@@ -120,6 +122,7 @@ edit. A mock test is not live provider or C5 evidence.
   every round; each run must use 1..budget tools (member adapter), proven for reviewer 0/99
   and executor 0. Acceptance is the reviewer's judgment, not proof. Reviews: one doc
   block (critic-failure scope, budget wording) and two evidence gaps, all closed.
+  Hosted checks including Python 3.12 verticals passed; squash tree identical to reviewed head.
 - **FORM-06 — MERGED** ([#2085](https://github.com/anvai-labs/victor/pull/2085),
   `e4a802f99`, reviewed `d197e9749`, 2026-12-19; not released):
   TeamConfig limits are enforced. RED: 14 tests (budget, refund, overrun, run limit,
@@ -146,6 +149,7 @@ edit. A mock test is not live provider or C5 evidence.
   research synthesis 400->525). Their vertical suites pass. No spec uses reflection,
   consensus or debate. Final reviews PASS (Python >=3.12; worktree cleanup is synchronous
   in `finally`, so the deadline cannot interrupt it).
+  Hosted checks including Python 3.12 verticals passed; squash tree identical to reviewed head.
 - **FORM-05 — MERGED** ([#2084](https://github.com/anvai-labs/victor/pull/2084),
   `0748506cc`, reviewed `551837f88`, 2026-12-19; not released):
   Coordinator entry-point parity. RED: 8 of 9 new coordinator tests and 2 formation
@@ -204,7 +208,35 @@ edit. A mock test is not live provider or C5 evidence.
   passed across teams, planning adapter, framework step, runtime alignment and
   YAML loader. Independent review PASS; hosted CI `50511611511` (corrected PR
   title and reran failed checks) and vertical `50511611312` passed. Merge tree verified.
-- **RUNTIME-01 — ACTIVE** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
+- **BOARD-05 — PR OPEN** ([#2088](https://github.com/anvai-labs/victor/pull/2088),
+  `test/behavioral-qualification`, updated baseline `9257309c5`):
+  `scripts/qualify_board_reviews.py` (`review-decisions-v1`): three labelled synthetic
+  packets through a real board; per-seat (`correct`, `wrong_seats`) and per-verdict
+  (`false_approvals`, `false_objections`, `wrong_verdicts`) scoring, `disagreements`,
+  `unscored` with the real failure kind, `not_run`; a missing seat fails calibration;
+  transport failures exit 1 with a JSON error; exit 0/1/2. Review (GLM-5.3-Flash via
+  the Coding Plan, because the usual Anthropic-backed reviewer was out of credits, so
+  less independent) PASS; notes applied: `wrong_verdicts`, real failure kinds, transport
+  errors handled, absence rule documented in the board semantics. Board prompt clarified that
+  absence of proof is not proof of failure. Recorded live result (bounded, synthetic,
+  Coding Plan `glm-5.3-flash` in-memory override + Haiku 4.5): both correct on failing
+  and passing tests; missing results Flash `unknown`, Haiku `oppose` -> calibration
+  FAILED (1 false objection, 1 disagreement, 0 false approvals, 0 unscored). Not
+  re-run after harness scoring changes; no prompt tuning against three examples.
+  Follow-up RED/GREEN: a single valid route now exits 2 before calibration; an
+  unclassified seat cannot pass raw error text into the report. `wrong_verdicts`
+  includes all board mismatches. Latest local run: 49 focused plus 80 selected tests,
+  234 guards, and 43,094 collected (not run). The separate Flash reviewer is rate-limited;
+  keep the local candidate unpushed until its exact diff passes review. Next: run the
+  saved review from `victor-behavior/build/2088-followup.diff`, refresh `develop` as
+  needed, then wait for exact-head hosted checks and verify the squash tree. Open:
+  held-out cases and counterbalanced lenses before any calibration claim.
+- **MODE-05 — READY** (unclaimed): drive public `Agent.create`/`VictorClient`/
+  `FrameworkSessionRunner` in each of the five modes against deterministic local
+  fixtures and assert actual tool dispatch and side effects (reference:
+  `tests/integration/providers/test_sandhi_framework_agent_loop.py`; avoid binaries,
+  credentials and live inference).
+- **RUNTIME-01 — MERGED** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
   one PR with BOARD-04. Baseline startup KPI, characterize selected profile vs
   default validation, embedding outages and optional capability behavior. Design
   review calls for explicit routing, cache invalidation, authorized fallback,
@@ -217,8 +249,10 @@ edit. A mock test is not live provider or C5 evidence.
   no inference or performance acceptance. Independent review prompted a real
   selector regression: with only `read` enabled, an embedding failure returned
   planned `write` as well. Corrected planned, empty and cached authorization;
-  28 selector tests passed. Final candidate gates pending.
-- **BOARD-04 — ACTIVE** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
+  28 selector tests passed. #2079 reviewed `4cfd7f665` passed 934 local tests,
+  234 guards, 900 hosted changed tests and vertical Python 3.12; merged with
+  BOARD-04 at `ed515c747`. No release or live panel acceptance implied.
+- **BOARD-04 — MERGED** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
   verified #2074–2076 merged and fetched `develop`. RED: single-route probe
   rejected by panel minimum. GREEN: 98 board-focused and 581 selected tests
   locally, including the CLI loopback Coding Plan path. Strict JSON and the
