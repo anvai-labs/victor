@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `victor doctor` reports a `TLS Posture` row. The HTTPS connections Victor negotiates
+  itself (a Sandhi gateway over TLS, SSO, web tools) get a hybrid post-quantum key exchange
+  only when the interpreter links OpenSSL 3.5 or newer; older builds have no post-quantum
+  group. Python exposes neither the groups offered nor the one negotiated, so the row reports
+  the library's capability rather than a measured handshake. An older library is information,
+  not a warning: it does not change whether `victor doctor` calls the install ready. The
+  release Docker image (Ubuntu 24.04, OpenSSL 3.0.13) reports this row.
 - `victor graph index --compile-commands PATH` (setting
   `search.graph.precise_index_compile_commands`) names the `scip-clang`
   compilation database for `--precise`. It may sit outside the indexed tree but

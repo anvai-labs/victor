@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import os
+import ssl
 from importlib import import_module
 import subprocess
 import sys
@@ -621,6 +622,39 @@ class DoctorChecks:
                 ),
             )
 
+    def check_tls_posture(self) -> None:
+        """Report whether this interpreter's TLS can negotiate a post-quantum key exchange.
+
+        Every HTTPS connection Victor negotiates itself (a Sandhi gateway over TLS, SSO,
+        web tools) is handled by the OpenSSL build the interpreter links. OpenSSL 3.5 and
+        newer offer the hybrid ``X25519MLKEM768`` group first, so a server that supports
+        it gets a post-quantum handshake. Older builds have no post-quantum group and the
+        connection stays classical. Python exposes neither the groups offered nor the one
+        negotiated, so this reports the library's capability, not a measured handshake.
+        The library is a property of the installation, not of Victor's configuration, so
+        an older one is information rather than a warning.
+        """
+        library = ssl.OPENSSL_VERSION
+        if library.startswith("OpenSSL ") and ssl.OPENSSL_VERSION_INFO >= (3, 5, 0):
+            self.add_check(
+                name="TLS Posture",
+                severity=Severity.SUCCESS,
+                message=f"TLS library {library}: hybrid post-quantum key exchange available",
+            )
+            return
+        self.add_check(
+            name="TLS Posture",
+            severity=Severity.INFO,
+            message=(
+                f"TLS library {library}: no post-quantum key exchange; connections "
+                "Victor negotiates itself stay classical"
+            ),
+            suggestion=(
+                "For hybrid post-quantum key exchange, run Python linked against "
+                "OpenSSL 3.5 or newer"
+            ),
+        )
+
     def check_api_keys(self) -> None:
         """Check for API keys in environment."""
         api_keys = {
@@ -1057,6 +1091,7 @@ class DoctorChecks:
         self.check_native_extensions()
         self.check_graph_indexing()
         self.check_sandbox_posture()
+        self.check_tls_posture()
         self.check_mcp_clients()
         self.check_airgapped_readiness()
         self.check_api_keys()
