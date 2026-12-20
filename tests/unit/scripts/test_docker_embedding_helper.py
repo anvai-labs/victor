@@ -44,7 +44,11 @@ def test_helper_requires_current_persisted_snapshot(tmp_path, monkeypatch, write
                 label="Stale helper fixture",
             )
 
-        async def _get_embedding(self, text):
+        async def _get_embedding(self, text, *, rebuilding=False):
+            # Matches SemanticToolSelector._get_embedding: a stale index is rebuilt
+            # through the same entry point with rebuilding=True.
+            if not rebuilding:
+                raise AssertionError("a stale tools hash must rebuild the index")
             return np.ones(384)
 
     monkeypatch.setattr(semantic_selector, "SemanticToolSelector", Selector)
