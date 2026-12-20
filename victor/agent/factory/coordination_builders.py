@@ -598,10 +598,15 @@ class CoordinationBuildersMixin:
             # ADR-023 pillar 2: a team member's member-tagging ASK handler (published on
             # the context var during member-orchestrator construction) wins over the
             # container-resolved one; None (top-level/single-agent) falls back unchanged.
-            from victor.agent.member_approval_context import current_member_approval_handler
+            from victor.agent.member_approval_context import (
+                MEMBER_APPROVAL_FALLBACK,
+                current_member_approval_handler,
+            )
 
             approval_handler = current_member_approval_handler.get()
-            if approval_handler is None:
+            if approval_handler is MEMBER_APPROVAL_FALLBACK:
+                approval_handler = resolve_policy_approval_handler(governance)
+            elif approval_handler is None:
                 approval_handler = self._resolve_policy_approval_handler(governance)
             middleware = PolicyEngineMiddleware(
                 engine,

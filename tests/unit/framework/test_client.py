@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from victor.core.container import ServiceContainer
 from victor.framework.agent import Agent
 from victor.framework.agent_components import AgentSession
 from victor.framework.client import VictorClient
@@ -15,7 +16,8 @@ from victor.framework.session_config import SessionConfig
 @pytest.mark.asyncio
 async def test_victor_client_ensure_initialized_uses_provider_defaults() -> None:
     config = SessionConfig.from_cli_flags(tool_budget=4)
-    client = VictorClient(config, container=object())
+    container = ServiceContainer()
+    client = VictorClient(config, container=container)
     settings = SimpleNamespace(
         provider=SimpleNamespace(
             default_provider="ollama",
@@ -36,13 +38,15 @@ async def test_victor_client_ensure_initialized_uses_provider_defaults() -> None
         provider="ollama",
         model="mistral-tools:7b-instruct",
         session_config=config,
+        _container=container,
     )
 
 
 @pytest.mark.asyncio
 async def test_victor_client_does_not_clobber_profile_with_settings_defaults() -> None:
     config = SessionConfig.from_cli_flags(agent_profile="zai-coding")
-    client = VictorClient(config, container=object())
+    container = ServiceContainer()
+    client = VictorClient(config, container=container)
     settings = SimpleNamespace(
         provider=SimpleNamespace(
             default_provider="ollama",
@@ -63,6 +67,7 @@ async def test_victor_client_does_not_clobber_profile_with_settings_defaults() -
         provider=None,
         model=None,
         session_config=config,
+        _container=container,
     )
 
 
@@ -115,18 +120,27 @@ def test_session_config_rejects_endpoint_for_cloud_provider() -> None:
         SessionConfig.from_cli_flags(provider="openai", endpoint="https://custom.example")
 
 
+def test_victor_client_rejects_a_container_already_owned_by_another_client() -> None:
+    container = ServiceContainer()
+    first = VictorClient(SessionConfig(), container=container)
+    with pytest.raises(ValueError, match="already owned"):
+        VictorClient(SessionConfig(), container=container)
+    assert first._container is container
+
+
 def test_victor_client_bootstrap_container_uses_bootstrap_factory_result() -> None:
     client = VictorClient(SessionConfig())
     sentinel_container = object()
+    settings = object()
 
     with patch(
         "victor.core.bootstrap.bootstrap_container",
         return_value=sentinel_container,
     ) as bootstrap_container:
-        result = client._bootstrap_container()
+        result = client._bootstrap_container(settings)
 
     assert result is sentinel_container
-    bootstrap_container.assert_called_once_with()
+    bootstrap_container.assert_called_once_with(settings=settings, publish_global=False)
 
 
 @pytest.mark.asyncio

@@ -89,6 +89,27 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
+- **MODE-05 — LOCAL_PASS** (owner: coding agent, `test/five-mode-dispatch`, rebased
+  onto `d334ce7fd`):
+  `tests/integration/test_five_mode_dispatch.py` drives public `FrameworkSessionRunner`
+  → `VictorClient` → `Agent.create`, with scripted model replies and real file tools.
+  Fifteen cases (five modes × buffered, aggregated, event-streamed) verify a read
+  receipt, one sandbox append, and project writes in Build only. RED: a second
+  default client disposed the first client's container. With an injected shared
+  container, a trace showed a turn resolving the other client's provider. GREEN:
+  `VictorClient` bootstraps and owns one non-global container and passes it through
+  agent construction; a second client cannot claim it. A barrier proves concurrent
+  Build/Review calls reach both providers, Review cannot write outside the sandbox,
+  and closing Review leaves Build registered. Member approval now resolves the
+  owning parent container, not another runtime's handler; without a parent handler,
+  the configured console or policy fallback still applies. The legacy application
+  bootstrap default is unchanged. The selected suite exposed a stale preload fake on
+  unchanged `develop`; its tests now use the real selector with a synthetic embedding
+  backend. Before the tracker-only rebase: 394 focused, 1,356 selected, 234 guards,
+  43,100 collected, types and docs passed. Separate Flash review PASS after verifying
+  the approval fallback in the sole middleware builder. This does not qualify
+  arbitrary in-process global services, other API hosts, or live providers.
+  Next: push the reviewed rebased candidate and verify the exact hosted head before merge.
 - **FORM-08 — MERGED** ([#2087](https://github.com/anvai-labs/victor/pull/2087),
   `d8fa550bf`, reviewed `1a0d37cf7`, 2026-12-19; not released):
   Debate, handoff, group chat and dynamic routing qualified through the real
@@ -208,8 +229,8 @@ edit. A mock test is not live provider or C5 evidence.
   passed across teams, planning adapter, framework step, runtime alignment and
   YAML loader. Independent review PASS; hosted CI `50511611511` (corrected PR
   title and reran failed checks) and vertical `50511611312` passed. Merge tree verified.
-- **BOARD-05 — PR OPEN** ([#2088](https://github.com/anvai-labs/victor/pull/2088),
-  `test/behavioral-qualification`, updated baseline `9257309c5`):
+- **BOARD-05 — MERGED** ([#2088](https://github.com/anvai-labs/victor/pull/2088),
+  `d334ce7fd`, reviewed `d40cffe37`, 2026-12-20; not released):
   `scripts/qualify_board_reviews.py` (`review-decisions-v1`): three labelled synthetic
   packets through a real board; per-seat (`correct`, `wrong_seats`) and per-verdict
   (`false_approvals`, `false_objections`, `wrong_verdicts`) scoring, `disagreements`,
@@ -226,16 +247,10 @@ edit. A mock test is not live provider or C5 evidence.
   Follow-up RED/GREEN: a single valid route now exits 2 before calibration; an
   unclassified seat cannot pass raw error text into the report. `wrong_verdicts`
   includes all board mismatches. Latest local run: 49 focused plus 80 selected tests,
-  234 guards, and 43,094 collected (not run). The separate Flash reviewer is rate-limited;
-  keep the local candidate unpushed until its exact diff passes review. Next: run the
-  saved review from `victor-behavior/build/2088-followup.diff`, refresh `develop` as
-  needed, then wait for exact-head hosted checks and verify the squash tree. Open:
-  held-out cases and counterbalanced lenses before any calibration claim.
-- **MODE-05 — READY** (unclaimed): drive public `Agent.create`/`VictorClient`/
-  `FrameworkSessionRunner` in each of the five modes against deterministic local
-  fixtures and assert actual tool dispatch and side effects (reference:
-  `tests/integration/providers/test_sandhi_framework_agent_loop.py`; avoid binaries,
-  credentials and live inference).
+  234 guards, and 43,094 collected (not run). Exact updated diff reviewed PASS.
+  Hosted CI `50669766038` and Python 3.12 verticals `50669765899` passed; squash
+  tree identical to reviewed head. Open: held-out cases and counterbalanced lenses
+  before any calibration claim.
 - **RUNTIME-01 — MERGED** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
   one PR with BOARD-04. Baseline startup KPI, characterize selected profile vs
   default validation, embedding outages and optional capability behavior. Design

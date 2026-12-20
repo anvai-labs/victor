@@ -386,12 +386,18 @@ class SubAgent(IAgent):  # type: ignore[misc]
         """
         return None
 
-    def _build_member_approval_handler(self) -> Optional["ApprovalHandler"]:
-        """Wrap the session's policy ASK approval handler to tag this member (ADR-023).
+    def _member_approval_container(self) -> Any:
+        """Return the parent runtime's container, if this parent exposes one."""
+        from victor.core.container import ServiceContainer
 
-        Team members share the session's DI container (the global container the client
-        registers the terminal approval handler into), so a member's ASK-gated tool already
-        resolves that handler. This wrapper stamps the member's identity onto each
+        accessor = getattr(self.parent, "get_service_container", None)
+        container = accessor() if callable(accessor) else None
+        return container if isinstance(container, ServiceContainer) else None
+
+    def _build_member_approval_handler(self) -> Optional["ApprovalHandler"]:
+        """Wrap the owning session's policy ASK approval handler (ADR-023).
+
+        This wrapper stamps the member's identity onto each
         :class:`ApprovalRequest` (``context["member_id"]`` / ``["member_role"]``) so the
         shared terminal modal can show *which* member is asking (surfaces read the context;
         the framework policy site stays member-agnostic).
@@ -410,7 +416,10 @@ class SubAgent(IAgent):  # type: ignore[misc]
             from victor.core import get_container
             from victor.agent.policies import PolicyApprovalHandler
 
-            holder = get_container().get_optional(PolicyApprovalHandler)
+            container = self._member_approval_container()
+            holder = (container if container is not None else get_container()).get_optional(
+                PolicyApprovalHandler
+            )
         except Exception:  # pragma: no cover - defensive; approval is best-effort
             holder = None
         inner = getattr(holder, "handler", None) if holder is not None else None
@@ -490,9 +499,18 @@ class SubAgent(IAgent):  # type: ignore[misc]
         # middleware (built synchronously in __init__) resolves it — tagging the shared
         # terminal modal with member_id — without threading a constructor param through the
         # decomposed orchestrator hotspot. Reset immediately: the middleware has captured it.
-        from victor.agent.member_approval_context import current_member_approval_handler
+        from victor.agent.member_approval_context import (
+            MEMBER_APPROVAL_FALLBACK,
+            current_member_approval_handler,
+        )
 
-        _approval_token = current_member_approval_handler.set(self._build_member_approval_handler())
+        handler = self._build_member_approval_handler()
+        approval_binding = (
+            MEMBER_APPROVAL_FALLBACK
+            if handler is None and self._member_approval_container() is not None
+            else handler
+        )
+        _approval_token = current_member_approval_handler.set(approval_binding)
         try:
             orchestrator = AgentOrchestrator(
                 settings=settings,

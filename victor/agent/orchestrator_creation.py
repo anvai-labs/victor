@@ -6,11 +6,12 @@ Extracted from AgentOrchestrator.from_settings() to reduce orchestrator LOC.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from victor.agent.orchestrator import AgentOrchestrator
     from victor.config.settings import Settings
+    from victor.core.container import ServiceContainer
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,8 @@ async def create_orchestrator_from_settings(
     settings: "Settings",
     profile_name: str = "default",
     thinking: bool = False,
+    *,
+    container: Optional["ServiceContainer"] = None,
 ) -> "AgentOrchestrator":
     """Create orchestrator from settings.
 
@@ -87,6 +90,7 @@ async def create_orchestrator_from_settings(
         thinking=thinking,
         provider_name=profile.provider,
         profile_name=profile_name,
+        **({"container": container} if container is not None else {}),
     )
 
     # Setup JSONL exporter if enabled

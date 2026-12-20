@@ -60,6 +60,20 @@ logger = logging.getLogger(__name__)
 _CLOSE_DRAIN_TIMEOUT_SECONDS = 10.0
 
 
+class _ClientContainerClaim:
+    """Marker for the single client that owns this mutable runtime container."""
+
+
+def _claim_container(container: Optional["ServiceContainer"]) -> None:
+    from victor.core.container import ServiceAlreadyRegisteredError, ServiceContainer
+
+    if isinstance(container, ServiceContainer):
+        try:
+            container.register_instance(_ClientContainerClaim, _ClientContainerClaim())
+        except ServiceAlreadyRegisteredError:
+            raise ValueError("Service container is already owned by another VictorClient") from None
+
+
 class _StreamEvent:
     """Concrete StreamEventProtocol implementation."""
 
@@ -304,14 +318,16 @@ class VictorClient:
 
         Args:
             config: SessionConfig with CLI/runtime overrides (immutable)
-            container: Optional pre-built DI container. If None, one is
-                       bootstrapped lazily on first use.
+            container: Optional pre-built DI container transferred to this client. It must
+                       not be shared, since the client binds services to its agent and
+                       disposes the container on close. Otherwise one is created lazily.
         """
         from victor.core.mode_controller import AgentMode, AgentModeController
 
         self._config = config
         mode = getattr(config, "mode", None)
         self._session_mode = AgentModeController(AgentMode(mode)) if isinstance(mode, str) else None
+        _claim_container(container)
         self._container = container
         self._agent: Optional["Agent"] = None
         self._context: Optional["RuntimeExecutionContext"] = None
@@ -323,12 +339,8 @@ class VictorClient:
         # closed." close() drains active streams (bounded) before shutting down.
         self._active_streams = 0
         self._closing = False
-        # Per-session policy ASK approval handler. Stored here and registered into the
-        # session's DI container during _ensure_initialized — AFTER _bootstrap_container()
-        # (which swaps/disposes the global container) and BEFORE Agent.create() builds the
-        # policy middleware. Registering into the global container earlier (e.g. from a UI
-        # on_chat_start) is lost when bootstrap disposes that container, which made every
-        # ASK-gated tool hit ask_fallback (deny) in the chat UI.
+        # Install this approval handler into the owned container before Agent.create()
+        # builds the policy middleware; never register approvals into a global container.
         self._approval_handler: Optional[Any] = None
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -360,14 +372,13 @@ class VictorClient:
         from victor.framework.agent import Agent
         from victor.config.settings import load_settings
 
-        # Bootstrap DI container if not provided
+        settings = load_settings(fresh=True)
+        self._config.apply_to_settings(settings)
         if self._container is None:
-            self._container = self._bootstrap_container()
+            self._container = self._bootstrap_container(settings)
+            _claim_container(self._container)
 
-        # Register the per-session policy ASK approval handler into THIS container, after
-        # bootstrap (which may have swapped/disposed the previous global container) and
-        # before Agent.create() builds the policy middleware. This is the only point where
-        # the handler is guaranteed to land in the same container the middleware reads from.
+        # Register approval in the same owned container used to build agent middleware.
         if self._approval_handler is not None:
             try:
                 from victor.framework.policies import register_policy_approval_handler
@@ -375,13 +386,6 @@ class VictorClient:
                 register_policy_approval_handler(self._approval_handler, container=self._container)
             except Exception:  # approval is best-effort; chat still works without it
                 logger.debug("approval handler registration skipped", exc_info=True)
-
-        # Load base settings. fresh=True: mutated immediately below by
-        # SessionConfig.apply_to_settings — must not disturb the snapshot.
-        settings = load_settings(fresh=True)
-
-        # Apply SessionConfig overrides to settings (ONLY place where settings is mutated)
-        self._config.apply_to_settings(settings)
 
         provider_override = getattr(self._config, "provider_override", None)
         provider_name = None
@@ -403,7 +407,8 @@ class VictorClient:
             profile=self._config.agent_profile,  # Pass agent_profile from SessionConfig
             provider=provider_name,
             model=model_name,
-            session_config=self._config,  # Pass SessionConfig
+            session_config=self._config,
+            _container=self._container,
         )
         if self._session_mode is not None:
             self._agent.mode_controller = self._session_mode
@@ -557,25 +562,11 @@ class VictorClient:
                 logger.debug("get_last_turn_cost failed", exc_info=True)
         return {}
 
-    def _bootstrap_container(self) -> "ServiceContainer":
-        """Bootstrap the DI container with core services."""
-        try:
-            # Bootstrap core services
-            try:
-                from victor.core.bootstrap import bootstrap_container
+    def _bootstrap_container(self, settings: Any) -> "ServiceContainer":
+        """Compose this client's services without replacing another runtime's container."""
+        from victor.core.bootstrap import bootstrap_container
 
-                return bootstrap_container()
-            except ImportError:
-                logger.debug("bootstrap_container not available, using minimal DI")
-
-            from victor.core.container import ServiceContainer
-
-            return ServiceContainer()
-        except Exception as e:
-            logger.warning(f"DI container bootstrap failed, continuing without: {e}")
-            from victor.core.container import ServiceContainer
-
-            return ServiceContainer()
+        return bootstrap_container(settings=settings, publish_global=False)
 
     # ─────────────────────────────────────────────────────────────────────────
     # Public API — the UI layer uses ONLY these methods

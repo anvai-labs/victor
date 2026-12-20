@@ -83,6 +83,7 @@ def _build_verifier(mode: str, orchestrator: Any = None):
 
 
 if TYPE_CHECKING:
+    from victor.core.container import ServiceContainer
     from victor.core.protocols import OrchestratorProtocol as AgentOrchestrator
     from victor.teams import TeamFormation
     from victor.framework.agent_components import AgentSession
@@ -211,6 +212,7 @@ class Agent:
         enable_observability: bool = True,
         session_id: Optional[str] = None,
         session_config: Optional["SessionConfig"] = None,
+        _container: Optional["ServiceContainer"] = None,
     ) -> "Agent":
         """Create a new Agent instance.
 
@@ -368,6 +370,7 @@ class Agent:
                 session_id=session_id,
                 enable_observability=enable_observability,
                 profile_overrides=profile_overrides,
+                container=_container,
             )
             orchestrator = await factory.create()
 

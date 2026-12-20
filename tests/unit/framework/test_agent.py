@@ -2204,6 +2204,7 @@ class TestAgentCreate:
                 "auth_mode": "oauth",
                 "coding_plan": True,
             },
+            container=None,
         )
 
     @pytest.mark.asyncio
@@ -2249,6 +2250,7 @@ class TestAgentCreate:
             session_id=None,
             enable_observability=True,
             profile_overrides={"timeout": 180},
+            container=None,
         )
 
 

@@ -302,6 +302,34 @@ async def test_member_context_handler_wins_over_container_and_console(monkeypatc
         mgr.disable(FeatureFlag.USE_POLICY_ENGINE)
 
 
+def test_member_fallback_does_not_resolve_approval_from_the_child_container():
+    from victor.agent.member_approval_context import (
+        MEMBER_APPROVAL_FALLBACK,
+        current_member_approval_handler,
+    )
+    from victor.framework.policies import PolicyApprovalHandler
+
+    async def foreign_handler(_request):
+        pytest.fail("approval should stay with the parent")
+
+    mgr = get_feature_flag_manager()
+    mgr.enable(FeatureFlag.USE_POLICY_ENGINE)
+    token = current_member_approval_handler.set(MEMBER_APPROVAL_FALLBACK)
+    try:
+        s = _governed_settings(interactive_approval=False, ask_fallback="deny")
+        host = _Host(
+            s, _FakeContainer({PolicyApprovalHandler: PolicyApprovalHandler(foreign_handler)})
+        )
+        chain = MiddlewareChain()
+        host._maybe_add_policy_engine(chain)
+        middleware = _policy_middleware(chain)
+        assert middleware._approval_handler is None
+        assert middleware._ask_fallback == "deny"
+    finally:
+        current_member_approval_handler.reset(token)
+        mgr.disable(FeatureFlag.USE_POLICY_ENGINE)
+
+
 async def test_no_member_context_uses_container_handler():
     """Without a member handler on the context var, the container handler is used (unchanged)."""
     from victor.agent.member_approval_context import current_member_approval_handler
