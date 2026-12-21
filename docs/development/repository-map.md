@@ -22,6 +22,7 @@ current API semantics were reviewed only where cited. There are no Git submodule
 | Completed or superseded work; do not redo | [Compact history](completed-work.md), with immutable original records and failed evidence |
 | Next API/UI/recovery/formation task | [Canonical VAS tracker](../architecture/victor-agent-service-plan.md) and [formation coverage/gaps](../architecture/multiagent-formation-coverage-handoff.md) |
 | Public session design and proposed storage boundary | [FEP-0039 S1–S4 decision](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#session-decision-record) and [ADR-034](../architecture/adr/034-canonical-session-ownership-and-bounded-admission.md); delivery evidence stays in the VAS tracker |
+| Draft session HTTP binding, schema and experiments | [Unshipped preview](../architecture/agent-service-session-http-preview.md), [OpenAPI artifact](../architecture/contracts/session-http-preview.openapi.yaml), `tests/unit/scripts/test_session_http_preview.py`; not the live server schema |
 | Broader codebase priorities | [Roadmap](../roadmap.md), [Stage C](../architecture/stage-c-reassessment.md), [review backlog](../architecture/CODEBASE_REVIEW_BACKLOG.md) |
 | Decision status | [ADRs](../architecture/adr/README.md), [FEP index](https://github.com/anvai-labs/victor/blob/develop/feps/README.md); Draft is not delivered |
 | Historical independent review | [U1–U10 review](../reviews/2026-09-03-codesign/README.md); dated findings, not current certification |

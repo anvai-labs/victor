@@ -379,6 +379,19 @@ edit. A mock test is not live provider or C5 evidence.
   design; VAS-07 qualifies durable recovery separately. Record the required
   FEP and concrete public-binding approvals before exposure. No implementation, hosted acceptance, deployment
   or release is recorded.
+- **VAS-06-http-preview — LOCAL_PASS** (owner: coding agent,
+  `docs/session-http-contract-preview`, baseline `f39bb8be2`): [review-only HTTP
+  binding](agent-service-session-http-preview.md) and dormant OpenAPI preview for
+  scoped, ephemeral sessions. Bounded experiments show that a late SSE conflict
+  retains 200, serialization alone can replay a stale reset, legacy removal can
+  return capacity before cleanup, and JSON Schema length is not a UTF-8 byte cap.
+  Client and lifecycle review refined close-result visibility, pre-header claim
+  ownership, and required budgets without treating timeout as termination.
+  Follow-up probes cover a busy revision and a failed first send after handoff.
+  134 draft/legacy boundary/dispatch and 76 preview/docs-tooling tests passed;
+  OpenAPI structural validation, FEP validation, docs/link/hygiene passed. Accepted S1–S4 prose is unchanged.
+  Next: review concrete semantics and remaining auth, SSE, WS and recovery
+  contracts; no route registration, SDK generation or public binding approval.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
