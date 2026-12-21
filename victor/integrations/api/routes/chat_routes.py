@@ -238,7 +238,6 @@ def create_router(server: "VictorFastAPIServer") -> APIRouter:
 
         return ChatSSEResponse(
             event_generator(),
-            media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",
@@ -284,7 +283,6 @@ def create_router(server: "VictorFastAPIServer") -> APIRouter:
 
         return ChatSSEResponse(
             event_generator(),
-            media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
                 "Connection": "keep-alive",

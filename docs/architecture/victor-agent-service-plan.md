@@ -108,8 +108,8 @@ edit. A mock test is not live provider or C5 evidence.
   against `6169b95fc`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2098#issuecomment-7897711653)
   confirmed a tree-identical squash. Next: qualify public host disconnect paths
   separately; this fixture does not exercise browser, IDE or API transport.
-- **MODE-07 — LOCAL_PASS** (owner: coding agent, `fix/api-stream-disconnect`, based on
-  `6b2dbd6e3`): exercise legacy and wire SSE chat routes through the production
+- **MODE-07 — MERGED** ([#2099](https://github.com/anvai-labs/victor/pull/2099),
+  `7a29a335c`, 2026-12-21; not released): exercise legacy and wire SSE chat routes through the production
   ASGI application. RED: eight cases across both routes and ASGI HTTP 2.3/2.4
   missed cleanup when sending or while awaiting the model. GREEN: keep the
   response iterator in one sender task, detect peers closing in either state, and
@@ -120,9 +120,29 @@ edit. A mock test is not live provider or C5 evidence.
   no claim about provider-side cancellation or browser/IDE frontend behavior.
   Local: 446 API/framework/dispatch tests, 2 response-owner tests, 135 selected
   tests, 234 guards, and 43,139 collected (not executed). Independent Flash review
-  of the source and tests passed. Next: open the PR, qualify the exact head on
-  hosted CI, then verify the squash tree. The separate `web/server/main.py`
-  SSE route and IDE/browser hosts are not qualified by this fixture.
+  of the source and tests passed. Exact head `495562517` passed
+  [CI](https://github.com/anvai-labs/victor/actions/runs/50703996205) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50703995941)
+  against `6b2dbd6e3`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2099#issuecomment-7898274051)
+  confirmed a tree-identical squash. Next: test `web/server/main.py`'s separate
+  SSE route in `tests/unit/web`, including session connection counts and cleanup
+  when a disconnect interrupts a send or a model pull. IDE/browser frontends
+  remain unqualified.
+- **MODE-08 — LOCAL_PASS** (owner: coding agent, `fix/web-sse-session-drain`, based on
+  `7a29a335c`): qualify the separate web server's `/chat/stream` response. RED:
+  six ASGI 2.3/2.4 cases across headers, a body send and a blocked model pull
+  missed cleanup or leaked the acquired connection. GREEN: share the chat SSE
+  response owner with the integrated API and release the web connection only
+  after draining, even if the peer leaves before the response body begins.
+  A newly created session stays available with zero connections; a client not
+  admitted to the store is closed on rejection or startup cancellation. An
+  authenticated loopback request confirmed a real sandbox append was not replayed
+  and the same session answered a fresh request. Local: 123 affected tests,
+  116 selected, 234 guards, 43,150 collected (not executed), and independent Flash
+  review PASS. Standalone web typing still reports the same pre-existing missing
+  `_background_tasks` annotation as the base. No new ownership or auth contract,
+  wire format, durable continuation or frontend acceptance. Next: open the PR,
+  qualify the exact head on hosted CI and verify the squash tree.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):

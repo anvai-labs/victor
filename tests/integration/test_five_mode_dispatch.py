@@ -276,9 +276,9 @@ async def test_cancelling_model_pull_keeps_both_clients_usable(tmp_path, local_r
     assert fresh_note.read_text(encoding="utf-8") == "fresh"
 
 
-@pytest.mark.parametrize("path", ["/chat/stream", "/chat/wire-stream"])
+@pytest.mark.parametrize("surface", ["api-legacy", "api-wire", "web"])
 async def test_http_disconnect_after_real_append_drains_review_turn(
-    tmp_path, monkeypatch, local_runners, path
+    tmp_path, monkeypatch, local_runners, surface
 ):
     import socket
 
@@ -310,21 +310,40 @@ async def test_http_disconnect_after_real_append_drains_review_turn(
         ]
     )
     runner, client = local_runners("review", provider, stream=True)
-    monkeypatch.setattr(
-        fastapi_server, "load_fastapi_router_registrations", lambda *, workspace_root: []
-    )
-    host = fastapi_server.VictorFastAPIServer(
-        workspace_root=str(tmp_path), enable_graphql=False, api_keys={"sk-fixture": "fixture"}
-    )
+    path = "/chat/wire-stream" if surface == "api-wire" else "/chat/stream"
+    web_session = None
+    if surface == "web":
+        from web.server import main as web_server
+        from web.server.session_store import InMemorySessionStore, WebSession
 
-    async def get_client():
-        return client
+        store = InMemorySessionStore(max_sessions=2)
+        web_session = WebSession(session_id="loopback-web", agent=client)
+        await store.add(web_session)
+        monkeypatch.setattr(web_server, "SESSION_STORE", store)
+        monkeypatch.setattr(web_server, "API_KEY", "sk-fixture")
+        host_app = web_server.app
+    else:
+        monkeypatch.setattr(
+            fastapi_server, "load_fastapi_router_registrations", lambda *, workspace_root: []
+        )
+        host = fastapi_server.VictorFastAPIServer(
+            workspace_root=str(tmp_path), enable_graphql=False, api_keys={"sk-fixture": "fixture"}
+        )
 
-    monkeypatch.setattr(host, "_get_victor_client", get_client)
+        async def get_client():
+            return client
+
+        monkeypatch.setattr(host, "_get_victor_client", get_client)
+        host_app = host.app
+
+    def payload(message):
+        if web_session is not None:
+            return {"message": message, "session_id": web_session.session_id}
+        return {"messages": [{"role": "user", "content": message}]}
 
     async def app(scope, receive, send):
         try:
-            await host.app(scope, receive, send)
+            await host_app(scope, receive, send)
         finally:
             if scope.get("path") == path:
                 response_returned.set()
@@ -355,31 +374,40 @@ async def test_http_disconnect_after_real_append_drains_review_turn(
                         async with http.stream(
                             "POST",
                             path,
-                            json={
-                                "messages": [{"role": "user", "content": "Write the fixture note."}]
-                            },
+                            json=payload("Write the fixture note."),
                         ) as response:
                             assert response.status_code == 200
                             lines = response.aiter_lines()
-                            assert (await anext(lines)).startswith("data: ")
+                            if web_session is None:
+                                assert (await anext(lines)).startswith("data: ")
                             await reached_pull_or_returned.wait()
                             if response_returned.is_set():
                                 pytest.fail(
                                     f"response finished early: {[line async for line in lines]}"
                                 )
                             assert note.read_text(encoding="utf-8") == "once"
+                            if web_session is not None:
+                                assert web_session.connection_count == 1
                         await response_returned.wait()
+                        if web_session is not None:
+                            assert web_session.connection_count == 0
                         assert provider_cleaned.is_set()
                         assert (
                             provider.turn_index == 1
                         ), "interrupted turn replayed after disconnect"
                         assert not agent.execution_context.services.chat._turn_lock.locked()
+                        response_returned.clear()
                         fresh = await http.post(
-                            "/chat",
-                            json={"messages": [{"role": "user", "content": "New fixture turn."}]},
+                            path if web_session is not None else "/chat",
+                            json=payload("New fixture turn."),
                         )
                         assert fresh.status_code == 200
-                        assert fresh.json()["content"] == "Fresh fixture reply."
+                        if web_session is not None:
+                            await response_returned.wait()
+                            assert "Fresh fixture reply." in fresh.text
+                            assert web_session.connection_count == 0
+                        else:
+                            assert fresh.json()["content"] == "Fresh fixture reply."
             finally:
                 server.should_exit = True
                 await serving
