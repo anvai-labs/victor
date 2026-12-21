@@ -610,6 +610,46 @@ async def test_stream_message_events_forwards_overrides_and_run_context_when_sup
     assert captured["kwargs"]["response_prompt"] == "research"
 
 
+async def test_stream_start_leaves_consumer_outside_run_and_member_scopes():
+    from contextlib import aclosing
+
+    from victor.framework.approval_pause import current_durable_pause_enabled
+    from victor.framework.member_event_sink import current_member_sink
+    from victor.framework.message_execution import stream_message_events
+    from victor.runtime.policy_snapshot import current_run_policy_snapshot
+
+    class Runtime:
+        async def stream_chat(self, message):
+            pytest.fail("closing at stream_start must not start the runtime")
+            yield  # pragma: no cover
+
+    orchestrator = _make_orchestrator()
+    orchestrator.settings.governance.durable = True
+    context = SimpleNamespace(services=SimpleNamespace(chat=Runtime()))
+    before = (
+        current_run_policy_snapshot(),
+        current_member_sink.get(),
+        current_durable_pause_enabled.get(),
+    )
+    async with aclosing(
+        stream_message_events(
+            orchestrator=orchestrator, execution_context=context, user_message="fixture"
+        )
+    ) as events:
+        assert (await anext(events)).type is EventType.STREAM_START
+        during = (
+            current_run_policy_snapshot(),
+            current_member_sink.get(),
+            current_durable_pause_enabled.get(),
+        )
+    assert during == before
+    assert (
+        current_run_policy_snapshot(),
+        current_member_sink.get(),
+        current_durable_pause_enabled.get(),
+    ) == before
+
+
 @pytest.mark.asyncio
 async def test_stream_with_events_sniffs_stream_chat_signature() -> None:
     """Legacy stream_chat(message-only) runtimes silently drop the new kwargs;

@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import deque
+from contextlib import aclosing
 from copy import deepcopy
 
 import pytest
@@ -187,3 +188,89 @@ async def test_build_and_review_clients_keep_their_default_runtimes(tmp_path, lo
         assert any("MODE-OVERLAP-READ" in str(content) for content in provider.tool_messages)
     assert build_file.read_text(encoding="utf-8") == "build"
     assert not review_file.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("surface", ["stream", "stream_chat"])
+async def test_stopping_public_stream_drains_turn_without_replaying_a_write(
+    tmp_path, local_runners, surface
+):
+    notes = tmp_path / ".victor" / "sandbox"
+    committed = notes / "written.txt"
+    provider = ModeProbeProvider(
+        [
+            _turn("write-first", "write", path=str(committed), content="once", mode="append"),
+            TurnScript(content="Committed the fixture note."),
+        ]
+    )
+    runner, client = local_runners("review", provider, stream=True)
+    async with client:
+        agent = await runner.initialize_client(client)
+        chat_service = agent.execution_context.services.chat
+        source = getattr(client, surface)("Write the fixture note.")
+        async with asyncio.timeout(20), aclosing(source) as events:
+            async for event in events:
+                if "Committed the fixture note." in (event.content or "") and committed.exists():
+                    break
+            else:
+                pytest.fail("the committed write did not reach the response stream")
+            assert committed.read_text(encoding="utf-8") == "once"
+            assert chat_service._turn_lock.locked()
+            await asyncio.create_task(events.aclose())
+            assert not chat_service._turn_lock.locked(), "the stream returned before turn cleanup"
+    assert committed.read_text(encoding="utf-8") == "once"
+
+
+@pytest.mark.asyncio
+async def test_cancelling_model_pull_keeps_both_clients_usable(tmp_path, local_runners):
+    entered = asyncio.Event()
+    cleaned = asyncio.Event()
+    fresh_note = tmp_path / ".victor" / "sandbox" / "fresh-turn.txt"
+
+    class WaitingProvider(ModeProbeProvider):
+        async def _observe(self, messages):
+            if cleaned.is_set():
+                await super()._observe(messages)
+                return
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cleaned.set()
+
+    waiting = WaitingProvider(
+        [
+            _turn("write-fresh", "write", path=str(fresh_note), content="fresh", mode="append"),
+            TurnScript(content="Fresh turn finished."),
+        ]
+    )
+    other = ModeProbeProvider([TurnScript(content="Other session ready.")])
+    waiting_runner, waiting_client = local_runners("review", waiting, stream=True)
+    other_runner, other_client = local_runners("build", other, stream=False)
+
+    async def collect_waiting():
+        async with aclosing(waiting_client.stream("Write the fixture note.")) as events:
+            return [event async for event in events]
+
+    async with waiting_client, other_client:
+        agent = await waiting_runner.initialize_client(waiting_client)
+        await other_runner.initialize_client(other_client)
+        async with asyncio.timeout(20):
+            consumer = asyncio.create_task(collect_waiting())
+            try:
+                await entered.wait()
+                result = await other_client.chat("What is the fixture status?")
+                assert "Other session ready." in result.content
+                assert not consumer.done()
+            finally:
+                consumer.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await consumer
+        assert cleaned.is_set()
+        assert waiting.turn_index == 0
+        assert not fresh_note.exists()
+        assert not agent.execution_context.services.chat._turn_lock.locked()
+        async with asyncio.timeout(20):
+            result = await waiting_client.chat("Write the note for the fresh turn.", stream=True)
+        assert "Fresh turn finished." in result.content
+    assert fresh_note.read_text(encoding="utf-8") == "fresh"

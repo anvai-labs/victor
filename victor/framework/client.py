@@ -36,6 +36,7 @@ from contextlib import AbstractContextManager, aclosing
 from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator, Dict, List, Optional, TYPE_CHECKING
 
+from victor.core.async_utils import aclosing_if_supported
 from victor.framework.message_execution import (
     execute_message,
     iter_runtime_stream_events,
@@ -619,7 +620,9 @@ class VictorClient:
         """Send a message and yield streaming events.
 
         Uses the shared framework runtime-event iterator so chat services and
-        Agent wrappers present the same event contract to UI callers.
+        Agent wrappers present the same event contract to UI callers. If exiting
+        early, close the iterator (for example with ``contextlib.aclosing``) to
+        await local cleanup. Closing does not undo writes already committed.
 
         Args:
             message: User's message
@@ -643,19 +646,19 @@ class VictorClient:
         self._active_streams += 1
         try:
             if hasattr(agent, "get_orchestrator"):
-                async for event in stream_message_events(
+                source = stream_message_events(
                     orchestrator=agent.get_orchestrator(),
                     execution_context=self._context,
                     user_message=message,
                     use_planning=self._config.planning_enabled,
-                ):
+                )
+            else:
+                if self._config.planning_enabled is not None:
+                    raise RuntimeError("Legacy agent does not support explicit planning controls")
+                source = iter_runtime_stream_events(agent, message)
+            async with aclosing_if_supported(source) as events:
+                async for event in events:
                     yield _to_stream_event(event)
-                return
-
-            if self._config.planning_enabled is not None:
-                raise RuntimeError("Legacy agent does not support explicit planning controls")
-            async for event in iter_runtime_stream_events(agent, message):
-                yield _to_stream_event(event)
         finally:
             self._active_streams = max(0, self._active_streams - 1)
 
@@ -663,53 +666,56 @@ class VictorClient:
         """Yield renderer-compatible chunks for legacy UI streaming helpers."""
         from victor.framework.events import EventType
 
-        async for event in self.stream(message):
-            metadata = dict(event.metadata or {})
+        async with aclosing(self.stream(message)) as events:
+            async for event in events:
+                metadata = dict(event.metadata or {})
 
-            if event.event_type == "thinking":
-                if event.content:
-                    metadata["reasoning_content"] = event.content
-                yield _RenderChunk(metadata=metadata)
-                continue
+                if event.event_type == "thinking":
+                    if event.content:
+                        metadata["reasoning_content"] = event.content
+                    yield _RenderChunk(metadata=metadata)
+                    continue
 
-            if event.event_type == "tool_call":
-                metadata["tool_start"] = {
-                    "name": event.tool_name or "unknown",
-                    "arguments": metadata.get("arguments", {}),
-                }
-                yield _RenderChunk(metadata=metadata)
-                continue
+                if event.event_type == "tool_call":
+                    metadata["tool_start"] = {
+                        "name": event.tool_name or "unknown",
+                        "arguments": metadata.get("arguments", {}),
+                    }
+                    yield _RenderChunk(metadata=metadata)
+                    continue
 
-            if event.event_type == "tool_result":
-                result_payload = event.result if isinstance(event.result, dict) else metadata
-                tool_result: Dict[str, Any] = {
-                    "name": event.tool_name or "unknown",
-                    "result": event.content or result_payload.get("result", ""),
-                    "success": result_payload.get("success", True),
-                    "arguments": result_payload.get("arguments", {}),
-                }
-                # Preserve the telemetry the Rich renderer expects rather than
-                # cherry-picking 4 keys — see StreamRenderer.on_tool_result.
-                for key in (
-                    "elapsed",
-                    "error",
-                    "follow_up_suggestions",
-                    "was_pruned",
-                    "original_result",
-                ):
-                    if key in result_payload:
-                        tool_result[key] = result_payload[key]
-                metadata["tool_result"] = tool_result
-                yield _RenderChunk(metadata=metadata)
-                continue
+                if event.event_type == "tool_result":
+                    result_payload = event.result if isinstance(event.result, dict) else metadata
+                    tool_result: Dict[str, Any] = {
+                        "name": event.tool_name or "unknown",
+                        "result": event.content or result_payload.get("result", ""),
+                        "success": result_payload.get("success", True),
+                        "arguments": result_payload.get("arguments", {}),
+                    }
+                    # Preserve the telemetry the Rich renderer expects rather than
+                    # cherry-picking 4 keys — see StreamRenderer.on_tool_result.
+                    for key in (
+                        "elapsed",
+                        "error",
+                        "follow_up_suggestions",
+                        "was_pruned",
+                        "original_result",
+                    ):
+                        if key in result_payload:
+                            tool_result[key] = result_payload[key]
+                    metadata["tool_result"] = tool_result
+                    yield _RenderChunk(metadata=metadata)
+                    continue
 
-            if event.event_type == EventType.ERROR:
-                error_message = event.content or metadata.get("error", "Unknown streaming error")
-                metadata["error"] = error_message
-                yield _RenderChunk(content=f"Error: {error_message}\n", metadata=metadata)
-                continue
+                if event.event_type == EventType.ERROR:
+                    error_message = event.content or metadata.get(
+                        "error", "Unknown streaming error"
+                    )
+                    metadata["error"] = error_message
+                    yield _RenderChunk(content=f"Error: {error_message}\n", metadata=metadata)
+                    continue
 
-            yield _RenderChunk(content=event.content or "", metadata=metadata)
+                yield _RenderChunk(content=event.content or "", metadata=metadata)
 
     async def create_session(
         self,

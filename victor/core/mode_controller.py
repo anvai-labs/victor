@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Set, TypeVar
 
+from victor.core.async_utils import scoped_async_iterator
 from victor.tools.core_tool_aliases import canonicalize_core_tool_name
 
 logger = logging.getLogger(__name__)
@@ -685,23 +686,11 @@ def execution_mode_scope(controller: AgentModeController | None) -> Iterator[Non
 _Event = TypeVar("_Event")
 
 
-async def mode_scoped_events(
+def mode_scoped_events(
     events: AsyncIterator[_Event], controller: AgentModeController | None
 ) -> AsyncGenerator[_Event, None]:
     """Bind each pull, never the consumer's code between yields."""
-    try:
-        while True:
-            try:
-                with execution_mode_scope(controller):
-                    event = await anext(events)
-            except StopAsyncIteration:
-                return
-            yield event
-    finally:
-        close = getattr(events, "aclose", None)
-        if close is not None:
-            with execution_mode_scope(controller):
-                await close()
+    return scoped_async_iterator(events, lambda: execution_mode_scope(controller))
 
 
 # Global instance (legacy - prefer DI container)

@@ -89,8 +89,25 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
-- **MODE-05 — LOCAL_PASS** (owner: coding agent, `test/five-mode-dispatch`, rebased
-  onto `d334ce7fd`):
+- **MODE-06 — LOCAL_PASS** (owner: coding agent, `fix/client-stream-drain`, based on
+  `6169b95fc`):
+  RED: stream-start leaked run policy, durable approval and member-sink bindings;
+  closing the public event stream or renderer from another task returned before
+  the turn unlocked. The legacy runtime adapter likewise left its source open.
+  GREEN: scopes bind on each pull/close, and wrappers drain their owned iterators
+  and pending member/chunk pulls. Public Review stream fixtures keep a committed
+  sandbox append exactly once; cancelling a blocked model call leaves a concurrent
+  Build client running. The interrupted client then starts a fresh turn and appends
+  exactly once, with no writes before the new turn. A member-event fixture holds
+  cleanup open and verifies that close waits. Local: 296 affected/streaming tests,
+  545 selected tests, 234 guards, 68 UI, member-stream and durable-pause smoke tests,
+  and 43,127 collected (collection only). Separate Flash review PASS. This is local
+  cancellation, not undo, durable recovery or a guarantee of remote cancellation.
+  Next: push the branch, open a PR, qualify the exact head on hosted CI, and verify
+  the squash tree after merge.
+
+- **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
+  `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
   `tests/integration/test_five_mode_dispatch.py` drives public `FrameworkSessionRunner`
   → `VictorClient` → `Agent.create`, with scripted model replies and real file tools.
   Fifteen cases (five modes × buffered, aggregated, event-streamed) verify a read
@@ -109,7 +126,9 @@ edit. A mock test is not live provider or C5 evidence.
   43,100 collected, types and docs passed. Separate Flash review PASS after verifying
   the approval fallback in the sole middleware builder. This does not qualify
   arbitrary in-process global services, other API hosts, or live providers.
-  Next: push the reviewed rebased candidate and verify the exact hosted head before merge.
+  Rebased smoke: 62 passed; 43,121 collected. Hosted CI `50671007678` and Python
+  3.12 verticals `50671007609` passed. Verified identical squash tree. Next: qualify
+  other client hosts and cancellation/recovery separately before claiming broader isolation.
 - **FORM-08 — MERGED** ([#2087](https://github.com/anvai-labs/victor/pull/2087),
   `d8fa550bf`, reviewed `1a0d37cf7`, 2026-12-19; not released):
   Debate, handoff, group chat and dynamic routing qualified through the real
