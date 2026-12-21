@@ -189,8 +189,9 @@ edit. A mock test is not live provider or C5 evidence.
   confirmed a tree-identical squash. Next: qualify the real `RemoteChatClient`
   through the production wire SSE path with scripted loopback inference and test
   how disconnect affects a concurrent, independent browser session.
-- **MODE-11 — LOCAL_PASS** (owner: coding agent, `test/chainlit-remote-disconnect`, based
-  on `407c8bd42`): qualify the real Chainlit `RemoteChatClient` through authenticated
+- **MODE-11 — MERGED** ([#2103](https://github.com/anvai-labs/victor/pull/2103),
+  `1c592490c`, 2026-12-21; not released): qualify the real Chainlit `RemoteChatClient`
+  through authenticated
   wire SSE while a second browser is streaming against an independently composed
   API client. Two headed Chromium contexts and two Chainlit hosts reached distinct
   principals and distinct scripted API clients concurrently. Closing A drained its
@@ -205,10 +206,13 @@ edit. A mock test is not live provider or C5 evidence.
   234 guards and 43,167 collected (not executed). The earlier larger rerun passed
   1,662 tests after an unexplained aggregate segfault. Headed lost-terminal RED
   reproduced on the base; both headed candidate paths passed again after the fix.
-  Next: obtain a PASS on the revised exact diff before commit or push, then qualify
-  hosted CI. This does not establish isolation within one
-  server-wide conversation client, real provider cancellation, deployment
-  acceptance or durable continuation.
+  Exact head `e91e077a0` passed GLM-5.3-Flash follow-up and fresh GLM-5.4 review,
+  [CI and extension guards](https://github.com/anvai-labs/victor/actions/runs/50736220061),
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50736219503)
+  against `407c8bd42`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2103#issuecomment-7902932342)
+  confirmed a tree-identical squash. The tested disconnect sequence is complete.
+  Separate follow-ups: server-wide conversation-client isolation under VAS-06,
+  real provider cancellation, deployment acceptance and durable continuation.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
@@ -374,6 +378,17 @@ edit. A mock test is not live provider or C5 evidence.
   Hosted CI `50669766038` and Python 3.12 verticals `50669765899` passed; squash
   tree identical to reviewed head. Open: held-out cases and counterbalanced lenses
   before any calibration claim.
+- **BOARD-06 — LOCAL_PASS** (owner: coding agent, `test/board-held-out-calibration`,
+  based on `1c592490c`): separate six-packet held-out corpus, both lens assignments
+  on each packet, and per-seat/per-verdict diagnostics plus paired-label counts.
+  RED: no selectable held-out corpus or bounded pair/rotation scoring. GREEN:
+  190 affected tests including established loopback provider fixtures; 56 selected,
+  234 guards, 43,175 collected (not executed). Invalid JSON, invented citations
+  and unavailable seats stop calibration; no answer keys in reviewer prompts.
+  At most 24 reviewer invocations with exactly two routes and explicit live opt-in.
+  Default smoke, production board prompt and pinned policy unchanged. No live
+  calibration or causal claim about lens effects. Next: independently review the
+  exact patch with GLM-5.4, qualify the PR once on hosted CI and verify the squash tree.
 - **RUNTIME-01 — MERGED** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
   one PR with BOARD-04. Baseline startup KPI, characterize selected profile vs
   default validation, embedding outages and optional capability behavior. Design
