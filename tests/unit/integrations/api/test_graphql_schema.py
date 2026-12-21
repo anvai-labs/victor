@@ -200,6 +200,17 @@ class TestResetConversationMutation:
         assert result.errors is None
         assert result.data["resetConversation"] is True
 
+    @pytest.mark.asyncio
+    async def test_reset_does_not_touch_retiring_orchestrator(self, schema, mock_server):
+        from fastapi import HTTPException
+
+        mock_server._orchestrator = MagicMock()
+        mock_server._require_runtime.side_effect = HTTPException(status_code=503)
+        result = await schema.execute("mutation { resetConversation }")
+        assert result.errors is None
+        assert result.data == {"resetConversation": False}
+        mock_server._orchestrator.reset_conversation.assert_not_called()
+
 
 class TestGraphQLDisabledWithoutStrawberry:
     """Test graceful fallback when strawberry is not installed."""

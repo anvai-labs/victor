@@ -51,6 +51,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+async def disconnect_runtime_event_bus(observability: Any) -> None:
+    """Retire explicit runtime buses without disconnecting the application singleton."""
+    if isinstance(observability, ObservabilityIntegration) and observability._uses_application_bus:
+        return
+    bus = getattr(observability, "event_bus", None)
+    disconnect = getattr(bus, "disconnect", None)
+    if disconnect is not None:
+        try:
+            await disconnect()
+        except Exception as exc:
+            logger.debug("Observability event bus shutdown skipped: %s", exc)
+
+
 class ObservabilityIntegration:
     """Integrates EventBus with Victor components.
 
@@ -79,10 +92,11 @@ class ObservabilityIntegration:
         """Initialize the integration.
 
         Args:
-            event_bus: ObservabilityBus to use (default: singleton).
+            event_bus: Runtime-owned bus to use; the default singleton is borrowed.
             session_id: Optional session ID for correlation.
         """
-        self._bus = event_bus or get_observability_bus()
+        self._uses_application_bus = event_bus is None
+        self._bus = get_observability_bus() if event_bus is None else event_bus
         self._session_id = session_id
         self._wired_components: List[str] = []
         self._tool_start_times: Dict[str, float] = {}

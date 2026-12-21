@@ -119,7 +119,7 @@ from victor.agent.task_analyzer import get_task_analyzer
 
 # Observability
 # from victor.observability.event_bus import EventBus, EventCategory, VictorEvent  # DELETED
-from victor.observability.integration import ObservabilityIntegration
+from victor.observability.integration import ObservabilityIntegration, disconnect_runtime_event_bus
 
 # Tool execution - functions and enums
 from victor.agent.tool_calling import ToolCallParseResult
@@ -1927,13 +1927,7 @@ class AgentOrchestrator(
         # Delegate to LifecycleManager for shutdown
         await self._lifecycle_manager.shutdown()
 
-        observability = getattr(self, "observability", None)
-        event_bus = getattr(observability, "event_bus", None)
-        if event_bus is not None and hasattr(event_bus, "disconnect"):
-            try:
-                await event_bus.disconnect()
-            except Exception as e:
-                logger.debug("Observability event bus shutdown skipped: %s", e)
+        await disconnect_runtime_event_bus(getattr(self, "observability", None))
         logger.debug("AgentOrchestrator shutdown complete")
 
     async def close(self) -> None:
