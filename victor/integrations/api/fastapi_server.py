@@ -1287,15 +1287,22 @@ class VictorFastAPIServer:
         return self._orchestrator
 
     async def _get_victor_client(self) -> Any:
-        """Get or create the framework-managed client for API conversation access."""
-        if self._victor_client is None:
-            if self._orchestrator is not None:
-                self._victor_client = _LegacyOrchestratorClientAdapter(self._orchestrator)
-            else:
-                self._victor_client = self._session_runner.create_client(self._session_config)
-                await self._session_runner.initialize_client(self._victor_client)
+        """Get the ready client for API conversation access."""
+        from victor.framework.client import VictorClient
 
-        return self._victor_client
+        client = self._victor_client
+        if client is None:
+            if self._orchestrator is not None:
+                client = self._victor_client = _LegacyOrchestratorClientAdapter(self._orchestrator)
+            else:
+                client = self._victor_client = self._session_runner.create_client(
+                    self._session_config
+                )
+                await self._session_runner.initialize_client(client)
+        elif isinstance(client, VictorClient):
+            # The cache can contain a cold client. Join its own readiness attempt.
+            await client.initialize()
+        return client
 
     async def update_session_config(self, session_config: "SessionConfig") -> None:
         """Replace runtime session config and reset cached runtime owners."""

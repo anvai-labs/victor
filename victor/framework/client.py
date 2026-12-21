@@ -65,6 +65,23 @@ class _ClientContainerClaim:
     """Marker for the single client that owns this mutable runtime container."""
 
 
+@dataclass
+class _Initialization:
+    task: asyncio.Task[Agent] = field(init=False)
+    waiters: int = 0
+    stopping: bool = False
+    cleaning_up: bool = False
+
+    async def cancel_and_drain(self) -> None:
+        if not self.task.done():
+            if not self.stopping:
+                self.stopping = True
+                if not self.cleaning_up:
+                    self.task.cancel()
+            # Unlike awaiting the task itself, a cancelled waiter cannot interrupt its cleanup.
+            await asyncio.wait((self.task,))
+
+
 def _claim_container(container: Optional["ServiceContainer"]) -> None:
     from victor.core.container import ServiceAlreadyRegisteredError, ServiceContainer
 
@@ -333,6 +350,8 @@ class VictorClient:
         self._agent: Optional["Agent"] = None
         self._context: Optional["RuntimeExecutionContext"] = None
         self._initialized = False
+        self._initialization: _Initialization | None = None
+        self._close_lock = asyncio.Lock()
         # Close-guard: keep close() from tearing down the agent/provider while a
         # stream() is still iterating. Without this, a UI on_chat_end firing on a
         # WebSocket disconnect mid-run closes the provider's httpx client and the
@@ -366,10 +385,42 @@ class VictorClient:
             self._session_mode.switch_mode(selected)
 
     async def _ensure_initialized(self) -> "Agent":
-        """Lazily initialize agent via Agent.create() with SessionConfig."""
-        if self._agent is not None:
-            return self._agent
+        """Share the cold attempt without making any one waiter own its cancellation."""
+        while True:
+            if self._closing:
+                raise RuntimeError("VictorClient is closing; cannot initialize")
+            if self._agent is not None:
+                return self._agent
+            flight = self._initialization
+            if flight is None:
+                flight = _Initialization()
+                flight.task = asyncio.create_task(self._build_agent(flight))
+                self._initialization = flight
+                flight.task.add_done_callback(self._initialization_finished)
+            if not flight.stopping:
+                break
+            # A previous cohort abandoned startup. Drain before admitting a new attempt.
+            await asyncio.wait((flight.task,))
+            self._initialization_finished(flight.task)
 
+        flight.waiters += 1
+        try:
+            agent = await asyncio.shield(flight.task)
+            if self._closing:
+                raise RuntimeError("VictorClient is closing; cannot initialize")
+            return agent
+        finally:
+            flight.waiters -= 1
+            if not flight.waiters:
+                await flight.cancel_and_drain()
+
+    def _initialization_finished(self, task: asyncio.Task[Agent]) -> None:
+        if self._initialization is not None and self._initialization.task is task:
+            self._initialization = None
+        if not task.cancelled():
+            task.exception()  # Retrieve failures even if all waiters have left.
+
+    async def _build_agent(self, flight: _Initialization) -> "Agent":
         from victor.framework.agent import Agent
         from victor.config.settings import load_settings
 
@@ -403,24 +454,34 @@ class VictorClient:
             if model_name is None:
                 model_name = getattr(provider_settings, "default_model", None)
 
-        # Create agent with SessionConfig (including agent_profile if specified)
-        self._agent = await Agent.create(
-            profile=self._config.agent_profile,  # Pass agent_profile from SessionConfig
+        agent = await Agent.create(
+            profile=self._config.agent_profile,
             provider=provider_name,
             model=model_name,
             session_config=self._config,
             _container=self._container,
         )
-        if self._session_mode is not None:
-            self._agent.mode_controller = self._session_mode
-        execution_context = getattr(self._agent, "execution_context", None)
-        if execution_context is not None:
-            self._context = execution_context
-        elif hasattr(self._agent, "get_orchestrator"):
-            from victor.runtime.context import resolve_execution_context
+        try:
+            if self._session_mode is not None:
+                agent.mode_controller = self._session_mode
+            context = getattr(agent, "execution_context", None)
+            if context is None and hasattr(agent, "get_orchestrator"):
+                from victor.runtime.context import resolve_execution_context
 
-            orchestrator = self._agent.get_orchestrator()
-            self._context = resolve_execution_context(orchestrator)
+                context = resolve_execution_context(agent.get_orchestrator())
+            if self._closing:
+                raise RuntimeError("VictorClient is closing; cannot initialize")
+            if flight.stopping:
+                raise asyncio.CancelledError
+        except (Exception, asyncio.CancelledError):
+            flight.cleaning_up = True
+            try:
+                await agent.close()
+            except Exception:
+                logger.debug("Could not close unready agent", exc_info=True)
+            raise
+        self._context = context
+        self._agent = agent
         self._initialized = True
 
         logger.info(
@@ -429,7 +490,7 @@ class VictorClient:
             self._config.tool_budget,
             self._config.smart_routing.enabled,
         )
-        return self._agent
+        return agent
 
     async def initialize(self) -> "Agent":
         """Public initialization hook for UI surfaces."""
@@ -1114,6 +1175,13 @@ class VictorClient:
         on a mid-run WebSocket disconnect) does not close the provider out from under it.
         """
         self._closing = True
+        async with self._close_lock:
+            await self._close_owned_runtime()
+
+    async def _close_owned_runtime(self) -> None:
+        initializing = self._initialization
+        if initializing is not None:
+            await initializing.cancel_and_drain()
 
         if self._active_streams > 0:
             deadline = time.monotonic() + _CLOSE_DRAIN_TIMEOUT_SECONDS
