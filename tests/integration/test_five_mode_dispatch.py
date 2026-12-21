@@ -276,17 +276,21 @@ async def test_cancelling_model_pull_keeps_both_clients_usable(tmp_path, local_r
     assert fresh_note.read_text(encoding="utf-8") == "fresh"
 
 
-@pytest.mark.parametrize("surface", ["api-legacy", "api-wire", "web"])
-async def test_http_disconnect_after_real_append_drains_review_turn(
+@pytest.mark.parametrize("surface", ["api-legacy", "api-wire", "web", "web-ws"])
+async def test_transport_disconnect_after_real_append_drains_review_turn(
     tmp_path, monkeypatch, local_runners, surface
 ):
     import socket
+    from urllib.parse import urlencode
 
     from httpx import AsyncClient
     import uvicorn
 
     from victor.integrations.api import fastapi_server
 
+    websocket_client = (
+        pytest.importorskip("websockets.asyncio.client") if surface == "web-ws" else None
+    )
     reached_pull_or_returned = asyncio.Event()
     provider_cleaned = asyncio.Event()
     response_returned = asyncio.Event()
@@ -310,9 +314,9 @@ async def test_http_disconnect_after_real_append_drains_review_turn(
         ]
     )
     runner, client = local_runners("review", provider, stream=True)
-    path = "/chat/wire-stream" if surface == "api-wire" else "/chat/stream"
+    path = {"api-wire": "/chat/wire-stream", "web-ws": "/ws"}.get(surface, "/chat/stream")
     web_session = None
-    if surface == "web":
+    if surface in {"web", "web-ws"}:
         from web.server import main as web_server
         from web.server.session_store import InMemorySessionStore, WebSession
 
@@ -322,6 +326,9 @@ async def test_http_disconnect_after_real_append_drains_review_turn(
         monkeypatch.setattr(web_server, "SESSION_STORE", store)
         monkeypatch.setattr(web_server, "API_KEY", "sk-fixture")
         host_app = web_server.app
+        token = (
+            web_server._issue_session_token(web_session.session_id) if websocket_client else None
+        )
     else:
         monkeypatch.setattr(
             fastapi_server, "load_fastapi_router_registrations", lambda *, workspace_root: []
@@ -351,7 +358,11 @@ async def test_http_disconnect_after_real_append_drains_review_turn(
 
     server = uvicorn.Server(
         uvicorn.Config(
-            app, lifespan="off", ws="none", log_level="warning", timeout_graceful_shutdown=5
+            app,
+            lifespan="off",
+            ws="websockets" if websocket_client else "none",
+            log_level="warning",
+            timeout_graceful_shutdown=5,
         )
     )
     async with client:
@@ -371,23 +382,35 @@ async def test_http_disconnect_after_real_append_drains_review_turn(
                         base_url=f"http://127.0.0.1:{port}",
                         headers={"Authorization": "Bearer sk-fixture"},
                     ) as http:
-                        async with http.stream(
-                            "POST",
-                            path,
-                            json=payload("Write the fixture note."),
-                        ) as response:
-                            assert response.status_code == 200
-                            lines = response.aiter_lines()
-                            if web_session is None:
-                                assert (await anext(lines)).startswith("data: ")
-                            await reached_pull_or_returned.wait()
-                            if response_returned.is_set():
-                                pytest.fail(
-                                    f"response finished early: {[line async for line in lines]}"
-                                )
-                            assert note.read_text(encoding="utf-8") == "once"
-                            if web_session is not None:
+                        if websocket_client:
+                            query = urlencode({"session_token": token})
+                            async with websocket_client.connect(
+                                f"ws://127.0.0.1:{port}/ws?{query}",
+                                additional_headers={"Authorization": "Bearer sk-fixture"},
+                            ) as ws:
+                                assert await ws.recv() == f"[session] {token}"
+                                assert "session" in await ws.recv()
+                                await ws.send("Write the fixture note.")
+                                await reached_pull_or_returned.wait()
+                                assert not response_returned.is_set(), "quiet WS turn exited early"
+                                assert note.read_text(encoding="utf-8") == "once"
                                 assert web_session.connection_count == 1
+                        else:
+                            async with http.stream(
+                                "POST", path, json=payload("Write the fixture note.")
+                            ) as response:
+                                assert response.status_code == 200
+                                lines = response.aiter_lines()
+                                if web_session is None:
+                                    assert (await anext(lines)).startswith("data: ")
+                                await reached_pull_or_returned.wait()
+                                if response_returned.is_set():
+                                    pytest.fail(
+                                        f"response finished early: {[line async for line in lines]}"
+                                    )
+                                assert note.read_text(encoding="utf-8") == "once"
+                                if web_session is not None:
+                                    assert web_session.connection_count == 1
                         await response_returned.wait()
                         if web_session is not None:
                             assert web_session.connection_count == 0
@@ -398,12 +421,13 @@ async def test_http_disconnect_after_real_append_drains_review_turn(
                         assert not agent.execution_context.services.chat._turn_lock.locked()
                         response_returned.clear()
                         fresh = await http.post(
-                            path if web_session is not None else "/chat",
+                            "/chat/stream" if web_session is not None else "/chat",
                             json=payload("New fixture turn."),
                         )
                         assert fresh.status_code == 200
                         if web_session is not None:
-                            await response_returned.wait()
+                            if path != "/ws":
+                                await response_returned.wait()
                             assert "Fresh fixture reply." in fresh.text
                             assert web_session.connection_count == 0
                         else:
@@ -454,7 +478,6 @@ async def test_websocket_send_failure_after_real_append_keeps_session_reusable(
         [
             {"type": "websocket.connect"},
             {"type": "websocket.receive", "text": "Append the fixture note."},
-            {"type": "websocket.disconnect", "code": 1006},
         ]
     )
     frames = []
@@ -469,7 +492,10 @@ async def test_websocket_send_failure_after_real_append_keeps_session_reusable(
     monkeypatch.setattr(client, "stream_chat", track_turn)
 
     async def receive():
-        return next(incoming)
+        frame = next(incoming, None)
+        if frame is not None:
+            return frame
+        return await asyncio.Future()  # This fixture detects peer closure only through send.
 
     async def send(frame):
         text = frame.get("text")

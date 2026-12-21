@@ -673,16 +673,29 @@ async def rl_stats(_: None = Depends(_require_api_key)) -> Dict[str, Any]:
     return {"success": True, "stats": {}}
 
 
-async def _stream_websocket_turn(websocket: WebSocket, agent: VictorClient, message: str) -> None:
-    """Own explicit iterator close after failed or cancelled sends.
+async def _stream_websocket_turn(
+    websocket: WebSocket, agent: VictorClient, message: str, read_ahead: asyncio.Task[str]
+) -> None:
+    """Own the turn until close; a pending receive can signal a quiet disconnect.
 
-    Endpoint cancellation during a pull still cancels that pull once: the
-    iterator, not the transport, owns any internal unwinding in __anext__().
+    A received message remains in read_ahead for the next loop iteration.
+    Endpoint cancellation or disconnect during a pull cancels that pull once;
+    the iterator owns any internal unwinding in __anext__().
     """
 
     closing_iterator = False
+    abandoning = False
+
+    def require_connected_peer() -> None:
+        if read_ahead.done() and not read_ahead.cancelled():
+            # A queued message or another receive error belongs to the next turn.
+            error = read_ahead.exception()
+            if isinstance(error, WebSocketDisconnect):
+                raise error
 
     async def send_text(text: str) -> None:
+        # The reader may have completed before the supervising task is rescheduled.
+        require_connected_peer()
         try:
             await websocket.send_text(text)
         except OSError as exc:
@@ -696,6 +709,8 @@ async def _stream_websocket_turn(websocket: WebSocket, agent: VictorClient, mess
             async with aclosing_if_supported(agent.stream_chat(message)) as chunks:
                 try:
                     async for chunk in chunks:
+                        if abandoning:
+                            break
                         if chunk.content:
                             try:
                                 await send_text(chunk.content)
@@ -718,8 +733,12 @@ async def _stream_websocket_turn(websocket: WebSocket, agent: VictorClient, mess
     # cancellation so pending model work and iterator finalizers can unwind.
     sender = asyncio.create_task(send_turn())
     try:
-        await asyncio.wait((sender,))
-    except asyncio.CancelledError:
+        done, _ = await asyncio.wait((sender, read_ahead), return_when=asyncio.FIRST_COMPLETED)
+        require_connected_peer()
+        if sender not in done:
+            await asyncio.wait((sender,))
+    except (asyncio.CancelledError, WebSocketDisconnect):
+        abandoning = True
         if not sender.done() and not closing_iterator:
             sender.cancel()
         with CancelScope(shield=True):
@@ -747,6 +766,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
     """Enhanced WebSocket endpoint with heartbeat, timeout, and error handling."""
     scope = None
     heartbeat_task = None
+    read_ahead: asyncio.Task[str] | None = None
     store = SESSION_STORE
 
     try:
@@ -800,9 +820,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         while True:
             try:
                 # Receive message with timeout to prevent hanging
-                user_message = await asyncio.wait_for(
-                    websocket.receive_text(), timeout=MESSAGE_TIMEOUT
-                )
+                if read_ahead is None:
+                    read_ahead = asyncio.create_task(websocket.receive_text())
+                user_message = await asyncio.wait_for(read_ahead, timeout=MESSAGE_TIMEOUT)
+                read_ahead = None
 
                 logger.info(f"Session {session_id}: Received message")
 
@@ -823,9 +844,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     logger.info(f"Session {session_id}: Conversation reset")
                     continue
 
-                # Stream the agent's response back to the client.
+                # Read one message ahead, but never dispatch it until this turn
+                # completes. No second receive starts while the slot is full.
+                read_ahead = asyncio.create_task(websocket.receive_text())
                 try:
-                    await _stream_websocket_turn(websocket, agent, user_message)
+                    await _stream_websocket_turn(websocket, agent, user_message, read_ahead)
                 except WebSocketDisconnect:
                     raise
                 except Exception as e:
@@ -855,17 +878,18 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         except (WebSocketDisconnect, RuntimeError) as send_error:
             logger.debug(f"Failed to send error message to client: {send_error}")
     finally:
-        # Cancel heartbeat task
-        if heartbeat_task and not heartbeat_task.done():
-            heartbeat_task.cancel()
-            try:
-                await heartbeat_task
-            except asyncio.CancelledError:
-                pass
-
-        if scope is not None:
+        background = tuple(task for task in (read_ahead, heartbeat_task) if task is not None)
+        try:
             with CancelScope(shield=True):
-                await store.release_scoped_connection(scope)
-            logger.debug(f"Session {scope.session_id}: Connection released")
+                for task in background:
+                    if not task.done():
+                        task.cancel()
+                if background:
+                    await asyncio.gather(*background, return_exceptions=True)
+        finally:
+            if scope is not None:
+                with CancelScope(shield=True):
+                    await store.release_scoped_connection(scope)
+                logger.debug(f"Session {scope.session_id}: Connection released")
 
         logger.info("WebSocket connection closed and cleaned up.")

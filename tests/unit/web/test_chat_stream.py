@@ -169,7 +169,17 @@ async def test_failed_first_send_releases_new_session_connection(web_app, monkey
 _AUTH = {"Authorization": "Bearer web-test-key"}
 
 
-async def _websocket(app, frames, *, token=None, on_send=None, messages=(), keyed=True):
+async def _websocket(
+    app,
+    frames,
+    *,
+    token=None,
+    on_send=None,
+    messages=(),
+    keyed=True,
+    peer_left=None,
+    on_receive=None,
+):
     query = urlencode({"session_token": token}).encode() if token else b""
     scope = {
         **_scope("2.4"),
@@ -184,17 +194,31 @@ async def _websocket(app, frames, *, token=None, on_send=None, messages=(), keye
         [
             {"type": "websocket.connect"},
             *({"type": "websocket.receive", "text": text} for text in messages),
-            {"type": "websocket.disconnect", "code": 1000},
         ]
     )
+    peer_closed = peer_left if peer_left is not None else asyncio.Event()
+    replies = 0
+    if peer_left is None and not messages:
+        peer_closed.set()
 
     async def receive():
-        return next(incoming)
+        frame = next(incoming, None)
+        if frame is not None:
+            if on_receive is not None:
+                on_receive(frame)
+            return frame
+        await peer_closed.wait()
+        return {"type": "websocket.disconnect", "code": 1000}
 
     async def send(frame):
+        nonlocal replies
         frames.append(frame)
         if on_send is not None:
             await on_send(frame)
+        if peer_left is None and frame.get("text") in {"", "[session] reset"}:
+            replies += 1
+            if replies == len(messages):
+                peer_closed.set()
 
     await app(scope, receive, send)
 
@@ -453,6 +477,185 @@ async def test_websocket_first_token_send_failure_releases_claim(web_app, monkey
     assert await store.count() == int(existing)
     if existing:
         assert session.connection_count == 0
+
+
+@pytest.mark.parametrize("swallow_cancel", [False, True])
+async def test_websocket_quiet_turn_drains_after_peer_disconnect(web_app, swallow_cancel):
+    from web.server import main
+
+    app, store = web_app
+    pulled = asyncio.Event()
+    peer_left = asyncio.Event()
+    closing = asyncio.Event()
+    release_close = asyncio.Event()
+    closed = asyncio.Event()
+    calls = []
+    frames = []
+
+    class Agent:
+        async def stream(self, message):
+            calls.append(message)
+            if message == "quiet":
+                pulled.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    if not swallow_cancel:
+                        raise
+                    asyncio.current_task().uncancel()
+                finally:
+                    closing.set()
+                    await release_close.wait()
+                    closed.set()
+            yield SimpleNamespace(event_type="content", content="fresh")
+
+        stream_chat = stream
+
+    session, _ = await store.add(WebSession("session", Agent(), connection_count=1))
+    serving = asyncio.create_task(
+        _websocket(
+            app,
+            frames,
+            token=main._issue_session_token(session.session_id),
+            messages=("quiet",),
+            peer_left=peer_left,
+        )
+    )
+    try:
+        async with asyncio.timeout(3):
+            await pulled.wait()
+            peer_left.set()
+            await closing.wait()
+            assert session.connection_count == 2 and not serving.done()
+            release_close.set()
+            await serving
+            assert closed.is_set()
+            assert session.connection_count == 1
+            assert len(frames) == 3  # Only accept plus the two legacy handshake frames.
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as http:
+                response = await http.post(
+                    "/chat/stream",
+                    headers=_AUTH,
+                    json={"message": "next", "session_id": session.session_id},
+                )
+            assert response.status_code == 200 and "fresh" in response.text
+            assert session.connection_count == 1
+            assert calls == ["quiet", "next"]
+    finally:
+        release_close.set()
+        if not serving.done():
+            serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
+
+
+@pytest.mark.parametrize("produce_content", [False, True])
+async def test_websocket_disconnect_wins_when_receive_and_sender_wake_together(
+    web_app, produce_content
+):
+    from web.server import main
+
+    app, store = web_app
+    pulling = asyncio.Event()
+    finish_pull = asyncio.Event()
+    peer_left = asyncio.Event()
+    frames = []
+
+    class Agent:
+        async def stream_chat(self, _message):
+            pulling.set()
+            await finish_pull.wait()
+            if produce_content:
+                yield SimpleNamespace(content="too late")
+
+    session, _ = await store.add(WebSession("session", Agent()))
+    serving = asyncio.create_task(
+        _websocket(
+            app,
+            frames,
+            token=main._issue_session_token(session.session_id),
+            messages=("turn",),
+            peer_left=peer_left,
+        )
+    )
+    try:
+        async with asyncio.timeout(3):
+            await pulling.wait()
+            # Wake receive first, and then the sender, without yielding to the
+            # endpoint that supervises their tasks.
+            peer_left.set()
+            finish_pull.set()
+            await serving
+        assert len(frames) == 3
+        assert session.connection_count == 0
+    finally:
+        finish_pull.set()
+        if not serving.done():
+            serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
+
+
+async def test_websocket_read_ahead_retains_one_message_then_dispatches_in_order(web_app):
+    from web.server import main
+
+    app, store = web_app
+    entered = asyncio.Event()
+    release_first = asyncio.Event()
+    read_ahead = asyncio.Event()
+    calls = []
+    reads = []
+    frames = []
+
+    class Agent:
+        async def stream_chat(self, message):
+            calls.append(message)
+            if message == "first":
+                entered.set()
+                await release_first.wait()
+            yield SimpleNamespace(content=message)
+
+        async def reset_conversation(self):
+            calls.append("reset")
+
+    session, _ = await store.add(WebSession("session", Agent()))
+
+    def observe_read(frame):
+        if frame["type"] == "websocket.receive":
+            reads.append(frame["text"])
+            if len(reads) == 2:
+                read_ahead.set()
+
+    async def observe_send(frame):
+        if frame.get("text") == "first":
+            assert reads == ["first", "__reset_session__"]
+
+    serving = asyncio.create_task(
+        _websocket(
+            app,
+            frames,
+            token=main._issue_session_token(session.session_id),
+            messages=("first", "__reset_session__", "second"),
+            on_receive=observe_read,
+            on_send=observe_send,
+        )
+    )
+    try:
+        async with asyncio.timeout(3):
+            await entered.wait()
+            await read_ahead.wait()
+            assert calls == ["first"]
+            release_first.set()
+            await serving
+    finally:
+        release_first.set()
+        if not serving.done():
+            serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
+    assert calls == ["first", "reset", "second"]
+    assert reads == ["first", "__reset_session__", "second"]
+    assert [f.get("text") for f in frames[3:]] == ["first", "", "[session] reset", "second", ""]
+    assert session.connection_count == 0
 
 
 @pytest.mark.parametrize(
