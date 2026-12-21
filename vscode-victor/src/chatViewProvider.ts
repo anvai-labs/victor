@@ -15,6 +15,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     private _view?: vscode.WebviewView;
     private _messages: ChatMessage[] = [];
     private _disposables: vscode.Disposable[] = [];
+    private _viewDisposables: vscode.Disposable[] = [];
+    private _activeTurn?: AbortController;
     private _webviewReady = false;
     private _useSvelteUI = true; // Use Svelte-built UI by default
     private _activeRequestId: string | null = null;
@@ -50,11 +52,32 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 
     public dispose(): void {
         this._eventBridgeStarted = false;
-        this._view = undefined;
+        this._detachView();
         // Clean up all registered event listeners
         this._disposables.forEach(d => d.dispose());
         this._disposables = [];
         this._eventBridge.disconnect();
+    }
+
+    private _detachView(): void {
+        this._view = undefined;
+        this._webviewReady = false;
+        this._cancelActiveTurn();
+        this._viewDisposables.forEach(disposable => disposable.dispose());
+        this._viewDisposables = [];
+    }
+
+    private _cancelActiveTurn(): void {
+        const turn = this._activeTurn;
+        this._activeTurn = undefined;
+        this._clearTurnState();
+        turn?.abort();
+    }
+
+    private _clearTurnState(): void {
+        this._activeRequestId = null;
+        this._activeToolCalls = [];
+        this._trackedToolCalls.clear();
     }
 
     public resolveWebviewView(
@@ -62,6 +85,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         _context: vscode.WebviewViewResolveContext,
         _token: vscode.CancellationToken
     ) {
+        this._detachView();
         this._view = webviewView;
         this._log?.appendLine('[Chat] Webview resolved');
 
@@ -76,6 +100,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 
         // Handle messages from the webview - store disposable for cleanup
         const messageListener = webviewView.webview.onDidReceiveMessage(async (data) => {
+            if (this._view !== webviewView) { return; }
             this._log?.appendLine(`[Chat] Received message from webview: ${data?.type ?? 'unknown'}`);
             try {
                 switch (data.type) {
@@ -91,6 +116,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
                         await this.sendMessage(data.message);
                         break;
                     case 'clearHistory':
+                        this._cancelActiveTurn();
+                        this._postMessage({ type: 'thinking', thinking: false });
                         this._messages = [];
                         this._client.resetChatSession();
                         this._updateMessages();
@@ -100,6 +127,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
                         break;
                 }
             } catch (error) {
+                if (this._view !== webviewView) { return; }
                 const errorMessage = error instanceof Error ? error.message : String(error);
                 console.error('[Chat] Error handling webview message:', errorMessage);
                 this._log?.appendLine(`[Chat] Error: ${errorMessage}`);
@@ -109,14 +137,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
                 this._postMessage({ type: 'error', message: errorMessage });
             }
         });
-        this._disposables.push(messageListener);
+        this._viewDisposables.push(messageListener);
 
-        // Clean up when webview is disposed
         const viewDisposedListener = webviewView.onDidDispose(() => {
-            this._view = undefined;
-            this._webviewReady = false;
+            if (this._view === webviewView) { this._detachView(); }
         });
-        this._disposables.push(viewDisposedListener);
+        this._viewDisposables.push(viewDisposedListener);
 
         // Initialize with welcome message
         this._postMessage({
@@ -136,10 +162,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
             return;
         }
 
+        if (this._activeTurn) {
+            this._log?.appendLine('[Chat] Ignoring send (turn already active)');
+            return;
+        }
         if (!this._webviewReady) {
             this._log?.appendLine('[Chat] Warning: webviewReady not observed yet');
         }
 
+        const turn = new AbortController();
+        this._activeTurn = turn;
+        this._clearTurnState();
+        const ownsView = () => this._activeTurn === turn;
         this._log?.appendLine(`[Chat] Sending user message (${content.length} chars)`);
 
         // Add user message
@@ -153,14 +187,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
         try {
             // Stream response
             let assistantContent = '';
-            this._activeRequestId = null;
-            this._activeToolCalls = [];
-            this._trackedToolCalls.clear();
             this._ensureEventBridgeConnected();
 
             await this._client.streamChat(
                 this._messages,
                 (chunk: string) => {
+                    if (!ownsView()) { return; }
                     assistantContent += chunk;
                     this._postMessage({
                         type: 'stream',
@@ -168,6 +200,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
                     });
                 },
                 (toolCall: ToolCall) => {
+                    if (!ownsView()) { return; }
                     const trackedToolCall = this._upsertTrackedToolCall(toolCall);
                     this._postMessage({
                         type: 'toolCall',
@@ -175,10 +208,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
                     });
                 },
                 (event: StreamEvent) => {
-                    this._handleStreamEvent(event);
-                }
+                    if (ownsView()) { this._handleStreamEvent(event); }
+                },
+                turn.signal
             );
 
+            if (!ownsView()) { return; }
             // Add assistant message
             const assistantMessage: ChatMessage = {
                 role: 'assistant',
@@ -189,6 +224,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
             this._updateMessages();
 
         } catch (error) {
+            if (!ownsView()) { return; }
             this._log?.appendLine(`[Chat] Error: ${error}`);
 
             // Format user-friendly error message
@@ -238,11 +274,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
                 });
             }
         } finally {
-            this._activeRequestId = null;
-            this._activeToolCalls = [];
-            this._trackedToolCalls.clear();
-            this._log?.appendLine('[Chat] Done');
-            this._postMessage({ type: 'thinking', thinking: false });
+            if (ownsView()) {
+                this._activeTurn = undefined;
+                this._clearTurnState();
+                this._log?.appendLine('[Chat] Done');
+                this._postMessage({ type: 'thinking', thinking: false });
+            }
         }
     }
 
@@ -302,12 +339,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
     }
 
     private async _hydrateRecentToolEvents(requestId: string): Promise<void> {
+        const turn = this._activeTurn;
         try {
             const events = await this._client.getRecentEvents({
                 limit: 12,
                 categories: ['tool.start', 'tool.progress', 'tool.complete', 'tool.error'],
                 correlationId: requestId,
             });
+            if (this._activeTurn !== turn || this._activeRequestId !== requestId) { return; }
             for (const event of events.reverse()) {
                 this._handleEventBridgeEvent(event);
             }

@@ -128,8 +128,9 @@ edit. A mock test is not live provider or C5 evidence.
   SSE route in `tests/unit/web`, including session connection counts and cleanup
   when a disconnect interrupts a send or a model pull. IDE/browser frontends
   remain unqualified.
-- **MODE-08 — LOCAL_PASS** (owner: coding agent, `fix/web-sse-session-drain`, based on
-  `7a29a335c`): qualify the separate web server's `/chat/stream` response. RED:
+- **MODE-08 — MERGED** ([#2100](https://github.com/anvai-labs/victor/pull/2100),
+  `071194f97`, 2026-12-21; not released): qualify the separate web server's
+  `/chat/stream` response. RED:
   six ASGI 2.3/2.4 cases across headers, a body send and a blocked model pull
   missed cleanup or leaked the acquired connection. GREEN: share the chat SSE
   response owner with the integrated API and release the web connection only
@@ -141,8 +142,27 @@ edit. A mock test is not live provider or C5 evidence.
   116 selected, 234 guards, 43,150 collected (not executed), and independent Flash
   review PASS. Standalone web typing still reports the same pre-existing missing
   `_background_tasks` annotation as the base. No new ownership or auth contract,
-  wire format, durable continuation or frontend acceptance. Next: open the PR,
-  qualify the exact head on hosted CI and verify the squash tree.
+  wire format, durable continuation or frontend acceptance. Exact head `d8a730352`
+  passed [CI](https://github.com/anvai-labs/victor/actions/runs/50708229930) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50708229765)
+  against `7a29a335c`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2100#issuecomment-7898911077)
+  confirmed a tree-identical squash. Next: qualify VS Code chat view disposal and
+  its owned HTTP stream in `vscode-victor/src/chatViewProvider.ts` and
+  `vscode-victor/src/test-unit/victorClientStream.unit.test.ts`, separately from
+  browser frontend behavior.
+- **MODE-09 — LOCAL_PASS** (owner: coding agent, `fix/vscode-chat-stream-disposal`, based
+  on `071194f97`): qualify disposal of the VS Code chat view during an owned HTTP
+  stream. RED: view/provider disposal did not abort, old callbacks could affect
+  a replacement view, and the HTTP consumer did not honor cancellation. GREEN:
+  the view owns one abort controller per turn, drops obsolete callbacks and tool
+  hydration, and cancels on disposal, replacement or history clear. The compiled
+  Node client aborts the live HTTP response on both production routes after the
+  first chunk; the route drains the local turn with no POST replay. Local: 123
+  Vitest tests, 1,011 existing Electron tests, 31 affected Python tests (including
+  both compiled-client loopbacks), 234 guards and 43,152 collected (not executed).
+  VSIX packaging and independent Flash review passed. Next: open the PR, qualify
+  the exact head on hosted CI and verify the squash tree. No claim about headed
+  disposal acceptance, rollback or remote inference.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
