@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import pytest
 from anyio import create_task_group
+from fastapi import WebSocketDisconnect
 from httpx import ASGITransport, AsyncClient
 
-from web.server.session_store import InMemorySessionStore, SessionLimitReached, WebSession
+from web.server.session_store import InMemorySessionStore, WebSession
 
 
 @pytest.fixture
@@ -164,7 +166,131 @@ async def test_failed_first_send_releases_new_session_connection(web_app, monkey
     assert session.connection_count == 0
 
 
-async def test_capacity_race_closes_unadmitted_client(web_app, monkeypatch):
+_AUTH = {"Authorization": "Bearer web-test-key"}
+
+
+async def _websocket(app, frames, *, token=None, on_send=None, messages=()):
+    query = urlencode({"session_token": token}).encode() if token else b""
+    scope = {
+        **_scope("2.4"),
+        "type": "websocket",
+        "scheme": "ws",
+        "path": "/ws",
+        "query_string": query,
+        "subprotocols": [],
+    }
+    incoming = iter(
+        [
+            {"type": "websocket.connect"},
+            *({"type": "websocket.receive", "text": text} for text in messages),
+            {"type": "websocket.disconnect", "code": 1000},
+        ]
+    )
+
+    async def receive():
+        return next(incoming)
+
+    async def send(frame):
+        frames.append(frame)
+        if on_send is not None:
+            await on_send(frame)
+
+    await app(scope, receive, send)
+
+
+@pytest.mark.parametrize("first_ws", [False, True])
+async def test_cold_sse_and_websocket_share_capacity_before_construction(
+    web_app, monkeypatch, first_ws
+):
+    from web.server import main
+
+    app, _ = web_app
+    store = InMemorySessionStore(max_sessions=2)
+    monkeypatch.setattr(main, "SESSION_STORE", store)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    constructions = []
+    prompts = []
+
+    class Agent:
+        def __init__(self, _config):
+            constructions.append(self)
+            self.first = len(constructions) == 1
+
+        async def initialize(self):
+            if self.first:
+                entered.set()
+                await release.wait()
+
+        async def start_embedding_preload(self):
+            pass
+
+        async def close(self):
+            pass
+
+        async def stream(self, prompt):
+            prompts.append(prompt)
+            yield SimpleNamespace(event_type="content", content="fixture")
+
+        stream_chat = stream
+
+    active = WebSession(session_id="existing", agent=object.__new__(Agent))
+    await store.add(active)
+    monkeypatch.setattr(main, "VictorClient", Agent)
+    frames = []
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+
+        async def sse(prompt, session_id=None):
+            return await http.post(
+                "/chat/stream", json={"message": prompt, "session_id": session_id}, headers=_AUTH
+            )
+
+        first = asyncio.create_task(
+            _websocket(app, frames, messages=("accepted",)) if first_ws else sse("accepted")
+        )
+        try:
+            async with asyncio.timeout(5):
+                await entered.wait()
+                # Existing-session work does not need a new slot or a cold-start lock.
+                assert (await sse("existing", "existing")).status_code == 200
+                assert active.connection_count == 0
+                if first_ws:
+                    rejected = await sse("rejected")
+                    assert rejected.status_code == 429
+                else:
+                    await _websocket(app, frames, messages=("rejected",))
+                    assert [f["type"] for f in frames] == [
+                        "websocket.accept",
+                        "websocket.send",
+                        "websocket.close",
+                    ]
+                    assert frames[-1]["code"] == 1013
+                assert len(constructions) == 1
+                release.set()
+                response = await first
+        finally:
+            release.set()
+            await asyncio.gather(first, return_exceptions=True)
+
+    if first_ws:
+        token = frames[1]["text"].removeprefix("[session] ")
+        assert json.loads(frames[2]["text"]) == {"type": "session", "token": token}
+        session_id = main._parse_session_token(token)[0]
+        reconnected = []
+        await _websocket(app, reconnected, token=token, messages=("resumed",))
+        assert reconnected[1]["text"] == frames[1]["text"]
+        assert [f["text"] for f in reconnected[3:]] == ["fixture", ""]
+    else:
+        assert response.status_code == 200
+        session_id = response.headers["X-Session-Id"]
+    session = await store.get(session_id)
+    assert session is not None and session.agent is constructions[0]
+    assert session.connection_count == 0
+    assert prompts == ["existing", "accepted"] + (["resumed"] if first_ws else [])
+    assert len(constructions) == 1
+
+
+async def test_websocket_preload_failure_closes_client_and_does_not_publish(web_app, monkeypatch):
     from web.server import main
 
     app, store = web_app
@@ -174,60 +300,125 @@ async def test_capacity_race_closes_unadmitted_client(web_app, monkeypatch):
         async def initialize(self):
             lifecycle.append("initialize")
 
+        async def start_embedding_preload(self):
+            raise RuntimeError("fixture preload failed")
+
         async def close(self):
             lifecycle.append("close")
 
-    async def reject(_session):
-        raise SessionLimitReached("another request took the slot")
-
     monkeypatch.setattr(main, "VictorClient", lambda _config: Agent())
-    monkeypatch.setattr(store, "add", reject)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
-        response = await http.post(
-            "/chat/stream",
-            json={"message": "fixture"},
-            headers={"Authorization": "Bearer web-test-key"},
-        )
-    assert response.status_code == 429
+    frames = []
+    await _websocket(app, frames)
+    assert frames[-1]["code"] == 1011
     assert lifecycle == ["initialize", "close"]
     assert await store.count() == 0
 
 
-async def test_host_cancellation_during_initialization_closes_unadmitted_client(
-    web_app, monkeypatch
-):
+@pytest.mark.parametrize("existing", [False, True])
+async def test_websocket_first_token_send_failure_releases_claim(web_app, monkeypatch, existing):
     from web.server import main
 
     app, store = web_app
+    token = None
+    if existing:
+        token = main._issue_session_token("existing")
+        session, _ = await store.add(WebSession(session_id="existing", agent=object()))
+
+    def unexpected_client(_config):
+        pytest.fail("a failed handshake must not construct a client")
+
+    async def fail_send(frame):
+        if frame["type"] == "websocket.send":
+            raise WebSocketDisconnect(code=1006)
+
+    monkeypatch.setattr(main, "VictorClient", unexpected_client)
+    await _websocket(app, [], token=token, on_send=fail_send)
+    assert await store.count() == int(existing)
+    if existing:
+        assert session.connection_count == 0
+
+
+@pytest.mark.parametrize("websocket", [False, True])
+@pytest.mark.parametrize("repeat_raw_cancel", [False, True])
+async def test_host_cancellation_during_initialization_closes_unadmitted_client(
+    web_app, monkeypatch, websocket, repeat_raw_cancel
+):
+    from web.server import main
+
+    app, _ = web_app
+    store = InMemorySessionStore(max_sessions=1)
+    monkeypatch.setattr(main, "SESSION_STORE", store)
     initializing = asyncio.Event()
+    closing = asyncio.Event()
+    release_close = asyncio.Event()
     closed = asyncio.Event()
+    constructions = []
 
     class Agent:
+        def __init__(self, _config):
+            constructions.append(self)
+
         async def initialize(self):
-            initializing.set()
-            await asyncio.Event().wait()
+            if self is constructions[0]:
+                initializing.set()
+                await asyncio.Event().wait()
+
+        async def stream(self, prompt):
+            yield SimpleNamespace(event_type="content", content=prompt)
 
         async def close(self):
-            await asyncio.sleep(0)
+            closing.set()
+            await release_close.wait()
             closed.set()
 
-    monkeypatch.setattr(main, "VictorClient", lambda _config: Agent())
+    monkeypatch.setattr(main, "VictorClient", Agent)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
 
+        async def sse():
+            return await http.post("/chat/stream", json={"message": "fixture"}, headers=_AUTH)
+
         async def request():
-            await http.post(
-                "/chat/stream",
-                json={"message": "fixture"},
-                headers={"Authorization": "Bearer web-test-key"},
-            )
+            if websocket:
+                await _websocket(app, [])
+            else:
+                await sse()
 
-        async with asyncio.timeout(5), create_task_group() as group:
-            group.start_soon(request)
-            await initializing.wait()
-            group.cancel_scope.cancel()
+        async def cancellable_group():
+            async with create_task_group() as group:
+                group.start_soon(request)
+                await initializing.wait()
+                group.cancel_scope.cancel()
 
-    assert closed.is_set()
-    assert await store.count() == 0
+        cancelled = asyncio.create_task(request() if repeat_raw_cancel else cancellable_group())
+        try:
+            async with asyncio.timeout(5):
+                await initializing.wait()
+                if repeat_raw_cancel:
+                    cancelled.cancel()
+                await closing.wait()
+                if repeat_raw_cancel:
+                    cancelled.cancel()
+                    await asyncio.sleep(0)
+                    assert not cancelled.done()
+                health = await http.get("/health", headers=_AUTH)
+                assert health.json()["active_sessions"] == 0
+                assert (await sse()).status_code == 429
+                assert len(constructions) == 1
+                release_close.set()
+                if repeat_raw_cancel:
+                    with pytest.raises(asyncio.CancelledError):
+                        await cancelled
+                else:
+                    await cancelled
+                assert closed.is_set()
+                assert await store.count() == 0
+                assert (await sse()).status_code == 200
+                assert len(constructions) == 2
+        finally:
+            release_close.set()
+            if not cancelled.done():
+                cancelled.cancel()
+            await asyncio.gather(cancelled, return_exceptions=True)
 
 
 async def test_stream_auth_and_natural_eof_leave_session_available(web_app):

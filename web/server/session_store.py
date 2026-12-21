@@ -14,8 +14,9 @@ Design notes (derived from the previous inline implementation's usage sites):
   global lock across ``await agent.initialize()`` (one cold init blocked every
   other connect and heartbeat) and across ``await agent.shutdown()`` in the
   cleanup loop; the protocol shape makes that mistake impossible to repeat.
-- The session cap is enforced atomically inside ``add()`` — pre-checks via
-  ``has_capacity()`` are advisory UX, ``add()`` is the authoritative gate.
+- The session cap is shared by ``add()`` and reservations. The web routes
+  reserve before client construction and convert the reservation into a connected
+  session atomically; ``has_capacity()`` is only advisory for token issuance.
 - The token index lives with the store so removing a session always revokes
   its token in the same critical section.
 - Scoped admission (ADR-034 / VAS-06b) reserves capacity before agent
@@ -101,7 +102,7 @@ class WebSession:
 
 
 class SessionLimitReached(RuntimeError):
-    """Raised by ``add()`` when the store is at its session cap."""
+    """Raised when the store is at its session cap."""
 
 
 class PrincipalSessionLimitReached(RuntimeError):
@@ -142,6 +143,8 @@ class SessionStore(Protocol):
 
     async def count(self) -> int: ...
 
+    async def active_count(self) -> int: ...
+
     async def has_capacity(self, principal_id: Optional[str] = None) -> bool: ...
 
     async def touch(self, session_id: str) -> None: ...
@@ -160,12 +163,21 @@ class SessionStore(Protocol):
 
     async def revoke_token(self, token: str) -> None: ...
 
+    async def reserve_legacy_session(self) -> SessionReservation: ...
+
+    async def discard_reservation(self, reservation: SessionReservation) -> None: ...
+
     async def reserve_scope(self, principal_id: str, workspace_id: str) -> SessionReservation: ...
 
     async def begin_initialization(self, reservation: SessionReservation) -> SessionReservation: ...
 
     async def complete_initialization(
-        self, reservation: SessionReservation, agent: Any
+        self,
+        reservation: SessionReservation,
+        agent: Any,
+        *,
+        connect: bool = False,
+        session_token: Optional[str] = None,
     ) -> WebSession: ...
 
     async def fail_initialization(self, reservation: SessionReservation) -> None: ...
@@ -274,9 +286,10 @@ class InMemorySessionStore:
                 f"Principal session limit reached ({self._max_sessions_per_principal})"
             )
 
-    def _new_session_id(self) -> str:
+    def _new_session_id(self, *, legacy: bool = False) -> str:
         while True:
-            session_id = uuid.uuid4().hex
+            value = uuid.uuid4()
+            session_id = str(value) if legacy else value.hex
             if session_id not in self._sessions and session_id not in self._reservations:
                 return session_id
 
@@ -322,6 +335,10 @@ class InMemorySessionStore:
         async with self._lock:
             self._expire_reservations()
             return self._active_count() + len(self._reservations)
+
+    async def active_count(self) -> int:
+        async with self._lock:
+            return self._active_count()
 
     async def has_capacity(self, principal_id: Optional[str] = None) -> bool:
         async with self._lock:
@@ -376,23 +393,48 @@ class InMemorySessionStore:
             existing = self._sessions.get(session.session_id)
             if existing is not None:
                 return existing, False
+            if session.session_id in self._reservations:
+                raise SessionReservationInvalid(f"Session {session.session_id} is reserved")
             principal = session.scope.principal_id if session.scope is not None else "legacy:shared"
             self._assert_capacity(principal)
-            if session.scope is None:
-                session.scope = SessionScope(
-                    principal_id="legacy:shared",
-                    workspace_id="legacy:default",
-                    session_id=session.session_id,
-                )
-                self._scoped_sessions[session.scope] = session
-                self._sessions[session.session_id] = session
-            else:
-                self._scoped_sessions[session.scope] = session
-                self._sessions[session.session_id] = session
-            session.state = SessionState.ACTIVE
-            if session.session_token:
-                self._tokens[session.session_token] = session.session_id
+            self._publish_session_locked(session)
             return session, True
+
+    def _publish_session_locked(self, session: WebSession) -> None:
+        if session.scope is None:
+            session.scope = SessionScope("legacy:shared", "legacy:default", session.session_id)
+        self._scoped_sessions[session.scope] = session
+        self._sessions[session.session_id] = session
+        session.state = SessionState.ACTIVE
+        if session.session_token:
+            self._tokens[session.session_token] = session.session_id
+
+    async def reserve_legacy_session(self) -> SessionReservation:
+        """Claim a slot until startup *or its cleanup* completes.
+
+        Unlike an externally held scoped lease, this reservation is owned by a
+        running request. Expiring it mid-startup would let another client start
+        before the previous one has stopped.
+        """
+        async with self._lock:
+            self._expire_reservations()
+            self._assert_capacity("legacy:shared")
+            session_id = self._new_session_id(legacy=True)
+            reservation = SessionReservation(
+                reservation_id=session_id,
+                scope=SessionScope("legacy:shared", "legacy:default", session_id),
+                state=SessionState.INITIALIZING,
+                lease_expires_at=float("inf"),
+            )
+            self._reservations[session_id] = reservation
+            return reservation
+
+    async def discard_reservation(self, reservation: SessionReservation) -> None:
+        """Discard exactly this reservation; no-op after publication or shutdown."""
+        async with self._lock:
+            key = reservation.reservation_id
+            if self._reservations.get(key) is reservation:
+                del self._reservations[key]
 
     async def reserve_scope(self, principal_id: str, workspace_id: str) -> SessionReservation:
         if not principal_id:
@@ -427,20 +469,24 @@ class InMemorySessionStore:
             return initializing
 
     async def complete_initialization(
-        self, reservation: SessionReservation, agent: Any
+        self,
+        reservation: SessionReservation,
+        agent: Any,
+        *,
+        connect: bool = False,
+        session_token: Optional[str] = None,
     ) -> WebSession:
         async with self._lock:
             stored = self._admitted_reservation(reservation, SessionState.INITIALIZING)
-
             session = WebSession(
                 session_id=stored.scope.session_id,
                 agent=agent,
                 scope=stored.scope,
-                state=SessionState.ACTIVE,
+                session_token=session_token,
+                connection_count=int(connect),
             )
-            self._reservations.pop(stored.reservation_id, None)
-            self._scoped_sessions[stored.scope] = session
-            self._sessions[session.session_id] = session
+            del self._reservations[stored.reservation_id]
+            self._publish_session_locked(session)
             return session
 
     async def fail_initialization(self, reservation: SessionReservation) -> None:
