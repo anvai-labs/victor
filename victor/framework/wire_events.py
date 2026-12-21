@@ -57,7 +57,10 @@ Design notes:
 from __future__ import annotations
 
 import json
+from contextlib import aclosing
 from typing import Any, AsyncIterator, Dict, Optional
+
+from victor.core.async_utils import aclosing_if_supported
 
 WIRE_VERSION = 1
 
@@ -340,21 +343,22 @@ def encode_sse(wire_event: Dict[str, Any]) -> str:
 async def stream_wire_events(client: Any, message: str) -> AsyncIterator[Dict[str, Any]]:
     """Drive ``client.stream(message)`` and yield v1 wire events.
 
-    Guarantees: every stream terminates with exactly one ``stream_end``, and
-    an in-stream exception surfaces as an ``error`` event before it — a wire
-    consumer never sees a silently truncated stream.
+    While consumed, the stream terminates with exactly one ``stream_end``;
+    an in-stream exception surfaces as an ``error`` event. An early close or
+    cancellation instead drains the source without synthesizing completion.
     """
     ended = False
     try:
-        async for event in client.stream(message):
-            wire = to_wire_event(event)
-            if wire is None:
-                continue
-            if wire["event"] == "stream_end":
-                if ended:
+        async with aclosing_if_supported(client.stream(message)) as events:
+            async for event in events:
+                wire = to_wire_event(event)
+                if wire is None:
                     continue
-                ended = True
-            yield wire
+                if wire["event"] == "stream_end":
+                    if ended:
+                        continue
+                    ended = True
+                yield wire
     except Exception as exc:  # surface, then terminate — never truncate silently
         yield {"v": WIRE_VERSION, "event": "error", "message": str(exc)}
     if not ended:
@@ -363,5 +367,6 @@ async def stream_wire_events(client: Any, message: str) -> AsyncIterator[Dict[st
 
 async def stream_sse(client: Any, message: str) -> AsyncIterator[str]:
     """SSE-framed variant of :func:`stream_wire_events` for HTTP surfaces."""
-    async for wire in stream_wire_events(client, message):
-        yield encode_sse(wire)
+    async with aclosing(stream_wire_events(client, message)) as events:
+        async for wire in events:
+            yield encode_sse(wire)

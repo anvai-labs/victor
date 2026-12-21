@@ -89,8 +89,8 @@ edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
 
-- **MODE-06 — LOCAL_PASS** (owner: coding agent, `fix/client-stream-drain`, based on
-  `6169b95fc`):
+- **MODE-06 — MERGED** ([#2098](https://github.com/anvai-labs/victor/pull/2098),
+  `6b2dbd6e3`, 2026-12-21; not released):
   RED: stream-start leaked run policy, durable approval and member-sink bindings;
   closing the public event stream or renderer from another task returned before
   the turn unlocked. The legacy runtime adapter likewise left its source open.
@@ -103,8 +103,26 @@ edit. A mock test is not live provider or C5 evidence.
   545 selected tests, 234 guards, 68 UI, member-stream and durable-pause smoke tests,
   and 43,127 collected (collection only). Separate Flash review PASS. This is local
   cancellation, not undo, durable recovery or a guarantee of remote cancellation.
-  Next: push the branch, open a PR, qualify the exact head on hosted CI, and verify
-  the squash tree after merge.
+  Exact head `d8eedcec1` passed [CI](https://github.com/anvai-labs/victor/actions/runs/50699910035)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50699909966)
+  against `6169b95fc`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2098#issuecomment-7897711653)
+  confirmed a tree-identical squash. Next: qualify public host disconnect paths
+  separately; this fixture does not exercise browser, IDE or API transport.
+- **MODE-07 — LOCAL_PASS** (owner: coding agent, `fix/api-stream-disconnect`, based on
+  `6b2dbd6e3`): exercise legacy and wire SSE chat routes through the production
+  ASGI application. RED: eight cases across both routes and ASGI HTTP 2.3/2.4
+  missed cleanup when sending or while awaiting the model. GREEN: keep the
+  response iterator in one sender task, detect peers closing in either state, and
+  cancel and await local cleanup before the request returns. Loopback HTTP checks
+  a real sandbox append is not replayed and another request can start a fresh
+  turn. ASGI cases verify the original principal and request ID during cleanup.
+  No change to shared-session ownership, authentication, replay or wire schemas;
+  no claim about provider-side cancellation or browser/IDE frontend behavior.
+  Local: 446 API/framework/dispatch tests, 2 response-owner tests, 135 selected
+  tests, 234 guards, and 43,139 collected (not executed). Independent Flash review
+  of the source and tests passed. Next: open the PR, qualify the exact head on
+  hosted CI, then verify the squash tree. The separate `web/server/main.py`
+  SSE route and IDE/browser hosts are not qualified by this fixture.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
