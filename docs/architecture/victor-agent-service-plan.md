@@ -150,8 +150,8 @@ edit. A mock test is not live provider or C5 evidence.
   its owned HTTP stream in `vscode-victor/src/chatViewProvider.ts` and
   `vscode-victor/src/test-unit/victorClientStream.unit.test.ts`, separately from
   browser frontend behavior.
-- **MODE-09 — LOCAL_PASS** (owner: coding agent, `fix/vscode-chat-stream-disposal`, based
-  on `071194f97`): qualify disposal of the VS Code chat view during an owned HTTP
+- **MODE-09 — MERGED** ([#2101](https://github.com/anvai-labs/victor/pull/2101),
+  `faf2d6b79`, 2026-12-21; not released): qualify disposal of the VS Code chat view during an owned HTTP
   stream. RED: view/provider disposal did not abort, old callbacks could affect
   a replacement view, and the HTTP consumer did not honor cancellation. GREEN:
   the view owns one abort controller per turn, drops obsolete callbacks and tool
@@ -160,9 +160,29 @@ edit. A mock test is not live provider or C5 evidence.
   first chunk; the route drains the local turn with no POST replay. Local: 123
   Vitest tests, 1,011 existing Electron tests, 31 affected Python tests (including
   both compiled-client loopbacks), 234 guards and 43,152 collected (not executed).
-  VSIX packaging and independent Flash review passed. Next: open the PR, qualify
-  the exact head on hosted CI and verify the squash tree. No claim about headed
-  disposal acceptance, rollback or remote inference.
+  VSIX packaging and independent Flash review passed. Exact head `395144f331` passed
+  [CI/extension guards](https://github.com/anvai-labs/victor/actions/runs/50711108429)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50711108220)
+  against `071194f97`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2101#issuecomment-7899278912)
+  confirmed a tree-identical squash. No claim about headed disposal acceptance,
+  rollback or remote inference. Next: qualify Chainlit `on_chat_end` and its
+  actual stream ownership in `victor/ui/chat_app/app.py` using
+  `tests/unit/ui/chat_app/test_app_control.py` before planning a browser smoke.
+- **MODE-10 — LOCAL_PASS** (owner: coding agent, `fix/chainlit-chat-stream-disconnect`,
+  based on `faf2d6b79`): qualify the Chainlit message handler and `on_chat_end`
+  when native Stop and disconnect overlap during a model pull or render. RED:
+  the second cancellation interrupted stream cleanup; plain disconnect also sent
+  an obsolete Stop notice. GREEN: Stop and disconnect signal the owned turn once,
+  drain independently of waiter cancellation, and keep admission closed until
+  the child finishes. Even after repeated Stop cancels the waiter, a fresh turn
+  can replace the finished slot without a reconnect. A headed local
+  Chromium/Chainlit smoke with a scripted client
+  reproduced premature close on the base and observed ordered teardown for both
+  tab close and Stop-then-close on the candidate. No live inference, rollback,
+  durable continuation or remote provider cancellation. Local: 20 control tests,
+  1,278 affected, 105 selected, 234 guards, 43,159 collected (not executed),
+  and independent Flash review PASS after the repeated-Stop admission check.
+  Next: open the PR, qualify the exact head on hosted CI, and verify the squash tree.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):

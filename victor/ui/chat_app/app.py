@@ -213,23 +213,32 @@ def _require_open_session() -> None:
         raise RuntimeError("Chat session is closed. Start a new conversation.")
 
 
+async def _cancel_and_drain_turn(task: asyncio.Task[None]) -> None:
+    """Request cancellation once and await cleanup without forwarding waiter cancellation."""
+    if not task.done():
+        if not task.cancelling():
+            task.cancel()
+        await asyncio.wait((task,))
+    if not task.cancelled():
+        try:
+            task.result()
+        except Exception:
+            logger.debug("active turn failed while draining", exc_info=True)
+
+
+def _retire_turn(task: asyncio.Task[None]) -> None:
+    if task.done() and cl.user_session.get(_TASK_KEY) is task:
+        cl.user_session.set(_TASK_KEY, None)
+
+
 async def _drain_active_turn() -> None:
     """Close the active turn before replacing or disposing its client."""
     task = cl.user_session.get(_TASK_KEY)
-    if task is None or task.done():
-        return
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        caller = asyncio.current_task()
-        if caller is not None and caller.cancelling():
-            raise
-    except Exception:
-        logger.debug("active turn failed while draining", exc_info=True)
-    finally:
-        if cl.user_session.get(_TASK_KEY) is task:
-            cl.user_session.set(_TASK_KEY, None)
+    if task is not None:
+        try:
+            await _cancel_and_drain_turn(task)
+        finally:
+            _retire_turn(task)
 
 
 def _profile_names() -> list[str]:
@@ -475,9 +484,9 @@ async def on_message(message: cl.Message) -> None:
 async def _start_turn(content: str) -> None:
     """Run one turn owned by Chainlit's native cancellable message task.
 
-    Chainlit's native Stop cancels this message task and its child turn. The UI closes
-    its client iterator in the owning task; downstream runtime/provider cancellation
-    is a separate lifecycle contract.
+    Chainlit's native Stop cancels this message task. Stop and disconnect share
+    explicit cancellation of the child so neither interrupts its stream cleanup.
+    Downstream provider cancellation is a separate lifecycle contract.
     """
     async with _session_lock():
         _require_open_session()
@@ -491,27 +500,15 @@ async def _start_turn(content: str) -> None:
         task = asyncio.create_task(_run_turn(client, content))
         cl.user_session.set(_TASK_KEY, task)
     try:
-        await task
+        await asyncio.shield(task)
     except asyncio.CancelledError:
-        # Today the child is this task's _fut_waiter, so cancellation reaches
-        # it via await — pinned by test_native_stop_cancels_and_drains_the_turn.
-        # Cancel explicitly anyway: if a future Chainlit cancels a surrounding
-        # context instead of this task, a detached _run_turn would keep
-        # streaming while the session slot clears and a second turn could
-        # interleave in the same transcript.
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            logger.debug("turn task failed while being cancelled", exc_info=True)
-        await cl.Message(content="⏹ _Turn stopped._").send()
+        await _cancel_and_drain_turn(task)
+        if cl.user_session.get(_TASK_KEY) is task and not cl.user_session.get(_CLOSED_KEY, False):
+            await cl.Message(content="⏹ _Turn stopped._").send()
     except Exception:  # _run_turn renders its own recovery card; this is a backstop
         logger.debug("turn task raised after handling", exc_info=True)
     finally:
-        if cl.user_session.get(_TASK_KEY) is task:
-            cl.user_session.set(_TASK_KEY, None)
+        _retire_turn(task)
 
 
 @cl.action_callback("retry_turn")
