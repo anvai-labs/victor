@@ -274,3 +274,113 @@ async def test_cancelling_model_pull_keeps_both_clients_usable(tmp_path, local_r
             result = await waiting_client.chat("Write the note for the fresh turn.", stream=True)
         assert "Fresh turn finished." in result.content
     assert fresh_note.read_text(encoding="utf-8") == "fresh"
+
+
+@pytest.mark.parametrize("path", ["/chat/stream", "/chat/wire-stream"])
+async def test_http_disconnect_after_real_append_drains_review_turn(
+    tmp_path, monkeypatch, local_runners, path
+):
+    import socket
+
+    from httpx import AsyncClient
+    import uvicorn
+
+    from victor.integrations.api import fastapi_server
+
+    reached_pull_or_returned = asyncio.Event()
+    provider_cleaned = asyncio.Event()
+    response_returned = asyncio.Event()
+    note = tmp_path / ".victor" / "sandbox" / "stream-note.txt"
+
+    class WaitingAfterAppend(ModeProbeProvider):
+        async def _observe(self, messages):
+            if self.turn_index == 1 and not provider_cleaned.is_set():
+                reached_pull_or_returned.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    await asyncio.sleep(0)
+                    provider_cleaned.set()
+            await super()._observe(messages)
+
+    provider = WaitingAfterAppend(
+        [
+            _turn("http-append", "write", path=str(note), content="once", mode="append"),
+            TurnScript(content="Fresh fixture reply."),
+        ]
+    )
+    runner, client = local_runners("review", provider, stream=True)
+    monkeypatch.setattr(
+        fastapi_server, "load_fastapi_router_registrations", lambda *, workspace_root: []
+    )
+    host = fastapi_server.VictorFastAPIServer(
+        workspace_root=str(tmp_path), enable_graphql=False, api_keys={"sk-fixture": "fixture"}
+    )
+
+    async def get_client():
+        return client
+
+    monkeypatch.setattr(host, "_get_victor_client", get_client)
+
+    async def app(scope, receive, send):
+        try:
+            await host.app(scope, receive, send)
+        finally:
+            if scope.get("path") == path:
+                response_returned.set()
+                reached_pull_or_returned.set()
+
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app, lifespan="off", ws="none", log_level="warning", timeout_graceful_shutdown=5
+        )
+    )
+    async with client:
+        agent = await runner.initialize_client(client)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            serving = asyncio.create_task(server.serve(sockets=[listener]))
+            try:
+                async with asyncio.timeout(20):
+                    while not server.started:
+                        if serving.done():
+                            serving.result()
+                            pytest.fail("loopback HTTP server exited during startup")
+                        await asyncio.sleep(0.01)
+                    async with AsyncClient(
+                        base_url=f"http://127.0.0.1:{port}",
+                        headers={"Authorization": "Bearer sk-fixture"},
+                    ) as http:
+                        async with http.stream(
+                            "POST",
+                            path,
+                            json={
+                                "messages": [{"role": "user", "content": "Write the fixture note."}]
+                            },
+                        ) as response:
+                            assert response.status_code == 200
+                            lines = response.aiter_lines()
+                            assert (await anext(lines)).startswith("data: ")
+                            await reached_pull_or_returned.wait()
+                            if response_returned.is_set():
+                                pytest.fail(
+                                    f"response finished early: {[line async for line in lines]}"
+                                )
+                            assert note.read_text(encoding="utf-8") == "once"
+                        await response_returned.wait()
+                        assert provider_cleaned.is_set()
+                        assert (
+                            provider.turn_index == 1
+                        ), "interrupted turn replayed after disconnect"
+                        assert not agent.execution_context.services.chat._turn_lock.locked()
+                        fresh = await http.post(
+                            "/chat",
+                            json={"messages": [{"role": "user", "content": "New fixture turn."}]},
+                        )
+                        assert fresh.status_code == 200
+                        assert fresh.json()["content"] == "Fresh fixture reply."
+            finally:
+                server.should_exit = True
+                await serving
+    assert note.read_text(encoding="utf-8") == "once"

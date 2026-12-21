@@ -19,12 +19,15 @@ from __future__ import annotations
 import json
 import logging
 import time
+from contextlib import aclosing
 from typing import TYPE_CHECKING, AsyncIterator, Optional
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from victor.core.async_utils import aclosing_if_supported
 from victor.framework.wire_events import stream_sse
+from victor.integrations.api.chat_sse_response import ChatSSEResponse
 from victor.integrations.api.operator_posture import posture_json_response
 from victor.integrations.api.fastapi_server import (
     ChatRequest,
@@ -194,30 +197,33 @@ def create_router(server: "VictorFastAPIServer") -> APIRouter:
                 yield f'data: {json.dumps({"type": "request", "request_id": request_id})}\n\n'
 
                 with request_correlation_id(request_id):
-                    async for chunk in client.stream_chat(request.messages[-1].content):
-                        if hasattr(chunk, "content") or hasattr(chunk, "tool_calls"):
-                            content = getattr(chunk, "content", "")
-                            tool_calls = getattr(chunk, "tool_calls", None)
-                            if content:
-                                event = {
-                                    "type": "content",
-                                    "content": content,
-                                    "request_id": request_id,
-                                }
-                            elif tool_calls:
-                                event = {
-                                    "type": "tool_call",
-                                    "tool_call": tool_calls,
-                                    "request_id": request_id,
-                                }
+                    async with aclosing_if_supported(
+                        client.stream_chat(request.messages[-1].content)
+                    ) as chunks:
+                        async for chunk in chunks:
+                            if hasattr(chunk, "content") or hasattr(chunk, "tool_calls"):
+                                content = getattr(chunk, "content", "")
+                                tool_calls = getattr(chunk, "tool_calls", None)
+                                if content:
+                                    event = {
+                                        "type": "content",
+                                        "content": content,
+                                        "request_id": request_id,
+                                    }
+                                elif tool_calls:
+                                    event = {
+                                        "type": "tool_call",
+                                        "tool_call": tool_calls,
+                                        "request_id": request_id,
+                                    }
+                                else:
+                                    continue
                             else:
-                                continue
-                        else:
-                            event = chunk
-                            if isinstance(event, dict):
-                                event.setdefault("request_id", request_id)
+                                event = chunk
+                                if isinstance(event, dict):
+                                    event.setdefault("request_id", request_id)
 
-                        yield f"data: {json.dumps(event)}\n\n"
+                            yield f"data: {json.dumps(event)}\n\n"
 
                 yield "data: [DONE]\n\n"
 
@@ -230,7 +236,7 @@ def create_router(server: "VictorFastAPIServer") -> APIRouter:
                 }
                 yield f"data: {json.dumps(error_event)}\n\n"
 
-        return StreamingResponse(
+        return ChatSSEResponse(
             event_generator(),
             media_type="text/event-stream",
             headers={
@@ -263,8 +269,11 @@ def create_router(server: "VictorFastAPIServer") -> APIRouter:
                 client = await server._get_victor_client()
                 yield (f'data: {json.dumps({"event": "request", "request_id": request_id})}\n\n')
                 with request_correlation_id(request_id):
-                    async for sse_record in stream_sse(client, request.messages[-1].content):
-                        yield sse_record
+                    async with aclosing(
+                        stream_sse(client, request.messages[-1].content)
+                    ) as records:
+                        async for sse_record in records:
+                            yield sse_record
             except Exception as e:
                 logger.exception("Wire-stream chat error")
                 error_event = {"event": "error", "message": str(e), "request_id": request_id}
@@ -273,7 +282,7 @@ def create_router(server: "VictorFastAPIServer") -> APIRouter:
                 # stream_end — including failure paths (never truncate silently).
                 yield f'data: {json.dumps({"event": "stream_end"})}\n\n'
 
-        return StreamingResponse(
+        return ChatSSEResponse(
             event_generator(),
             media_type="text/event-stream",
             headers={
