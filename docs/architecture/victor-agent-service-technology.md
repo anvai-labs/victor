@@ -1,6 +1,6 @@
 # Agent-service technology and product-family decision
 
-Design recommendation, updated 2026-10-09. Implementation and acceptance status live only
+Design recommendation, updated 2026-12-21. Implementation and acceptance status live only
 in the [canonical tracker](victor-agent-service-plan.md). This extends the existing
 [native acceleration policy](native-acceleration-strategy.md); it does not approve
 a new orchestration engine or replace the FEP-0039 acceptance gate (currently Review).
@@ -68,6 +68,29 @@ engine or Rust service solely to unify language or chase assumed speed. A real
 need for crash isolation, independent scaling or a missing latency target can
 justify a process boundary, with its ownership/version/recovery costs recorded.
 
+## Session ownership and deployment boundary
+
+The proposed [FEP-0039 session contract](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#recommended-session-decisions)
+and [ADR-034](adr/034-canonical-session-ownership-and-bounded-admission.md) retain
+one Python service/store owner for admission and reconnect records. Use typed
+async I/O and bounded reservations, not a new coordinator or broker. The initial
+in-memory deployment provides one active owner per scope and explicit restart
+invalidation, not shared state across workers. Sticky routing, key reuse, or
+partner login are not substitutes for ownership. An unsupported topology or
+unqualified durable backend must not advertise a stronger capability.
+
+Treat durable run admission, receipts and recovery as a separate database/engine
+qualification. Key each durable mutation exclusion slot to the exact scoped,
+recorded conversation, not the run or ephemeral attachment. The slot records
+which run owns it. A reconnecting observer owns no execution.
+Continuation needs a new atomic claim from that durable owner after the prior
+executor is known stopped or fenced; elapsed time and a new epoch do not prove
+that. Keep external effects outside the local transaction; an opaque attachment
+handle is not a durable receipt or a transaction key, and process death does not
+turn an unknown effect into a safe retry. A second
+storage engine or distributed leasing layer needs measured deployment demand and
+failure/ownership evidence, not merely matching SDK APIs.
+
 ## Database transaction and external-effect boundary
 
 Use the database as the authority for durable local state. Its constraints,
@@ -79,7 +102,7 @@ human waits and external tool requests outside that transaction.
 | Boundary | Required guarantee | Recovery rule |
 | --- | --- | --- |
 | Approval and action intent | Verify the exact binding and current state; atomically commit the local records required by an authorized transition | A losing claimant cannot dispatch. A consumed claim with missing intent must not be reopened by assumption. |
-| Durable admission and dispatch | Commit accepted work and its dispatch record together, or use an existing durable engine with equivalent guarantees | Recover delivery from committed state. Outbox delivery can repeat; it does not make an external effect exactly once. |
+| Durable admission and dispatch | Commit the scoped turn claim, idempotency binding, accepted work and dispatch record as one authoritative transition, or use an existing durable engine with equivalent guarantees | Recover delivery from committed state. Outbox delivery can repeat; it does not make an external effect exactly once. |
 | External tool effect | Use a stable action key only where the backend actually guarantees its semantics; preserve backend identity and request binding | A timeout after possible dispatch leaves the outcome unknown unless authoritative evidence establishes it. Query authoritative status/receipt before retry; without a safe backend contract, stop for reconciliation. |
 | Receipt and continuation | Validate receipt provenance and exact action identity; commit monotonic outcome/checkpoint changes through the existing store owner | Receipt lookup must not execute the effect. Crash or duplicate reconciliation must not publish duplicate results or rerun completed work. |
 
