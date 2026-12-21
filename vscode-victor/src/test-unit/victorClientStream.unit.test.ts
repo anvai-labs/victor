@@ -4,6 +4,7 @@
 // are exercised end to end without a server.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 
 const mockClient = {
     get: vi.fn(),
@@ -122,6 +123,52 @@ describe('streamChat v1 wire contract', () => {
         });
         await expect(client.streamChat([{ role: 'user', content: 'hi' }], () => undefined))
             .rejects.toThrowError(VictorError);
+        expect(mockClient.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not dispatch an already cancelled turn', async () => {
+        const controller = new AbortController();
+        controller.abort();
+        await expect(client.streamChat([], vi.fn(), undefined, undefined, controller.signal))
+            .rejects.toMatchObject({ name: 'AbortError' });
+        expect(mockClient.post).not.toHaveBeenCalled();
+    });
+
+    it('destroys a response that arrives after cancellation without adopting its session', async () => {
+        const controller = new AbortController();
+        const stream = new PassThrough();
+        const onChunk = vi.fn();
+        mockClient.post.mockImplementationOnce(async () => {
+            controller.abort();
+            stream.end('data: [DONE]\n\n');
+            return { data: stream, headers: { 'x-session-id': 'late-session' } };
+        });
+        await expect(client.streamChat([], onChunk, undefined, undefined, controller.signal))
+            .rejects.toMatchObject({ name: 'AbortError' });
+        expect(mockClient.post.mock.calls[0][2].signal).toBe(controller.signal);
+        expect(stream.destroyed).toBe(true);
+        expect(client.getChatSessionId()).toBeNull();
+        expect(onChunk).not.toHaveBeenCalled();
+    });
+
+    it('cancels from a callback without delivering buffered events or a terminal success', async () => {
+        const controller = new AbortController();
+        const stream = new PassThrough();
+        mockClient.post.mockResolvedValueOnce({ data: stream, headers: {} });
+        const chunks: string[] = [];
+        const onEvent = vi.fn();
+        const result = client.streamChat([], chunk => {
+            chunks.push(chunk);
+            controller.abort();
+        }, undefined, onEvent, controller.signal);
+        const cancelled = expect(result).rejects.toMatchObject({ name: 'AbortError' });
+        await Promise.resolve();
+        stream.write('data: {"v":1,"event":"content","content":"first"}\n\n' +
+            'data: {"v":1,"event":"content","content":"late"}\n\n' + 'data: [DONE]\n\n');
+        await cancelled;
+        expect(stream.destroyed).toBe(true);
+        expect(chunks).toEqual(['first']);
+        expect(onEvent).not.toHaveBeenCalled();
         expect(mockClient.post).toHaveBeenCalledTimes(1);
     });
 
