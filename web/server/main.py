@@ -10,6 +10,7 @@ import time
 import os
 from datetime import datetime, timezone
 from typing import AsyncIterator, Callable, Dict, Any, Optional, Tuple
+from anyio import CancelScope
 from pydantic import BaseModel
 from fastapi import (
     Depends,
@@ -25,8 +26,10 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from victor.config.settings import load_settings
+from victor.core.async_utils import aclosing_if_supported
 from victor.framework.client import VictorClient
 from victor.framework.session_config import SessionConfig
+from victor.integrations.api.chat_sse_response import ChatSSEResponse
 from web.server.session_store import (
     InMemorySessionStore,
     SessionLimitReached,
@@ -508,43 +511,53 @@ async def chat_stream(
     """
     from victor.framework.wire_events import stream_sse
 
-    session = None
+    store = SESSION_STORE
     if payload.session_id:
-        session = await SESSION_STORE.acquire_connection(payload.session_id)
+        session = await store.acquire_connection(payload.session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="Session not found")
         agent = session.agent
         session_id = payload.session_id
     else:
-        if not await SESSION_STORE.has_capacity():
+        if not await store.has_capacity():
             raise HTTPException(status_code=429, detail="Session limit reached")
         agent = VictorClient(SessionConfig())
-        await agent.initialize()
         session_id = str(uuid.uuid4())
+        created = False
         try:
-            session, created = await SESSION_STORE.add(
+            await agent.initialize()
+            session, created = await store.add(
                 WebSession(session_id=session_id, agent=agent, connection_count=1)
             )
-            if not created:
-                await _shutdown_session_agent(WebSession(session_id=session_id, agent=agent))
-                agent = session.agent
-                await SESSION_STORE.acquire_connection(session_id)
         except SessionLimitReached as exc:
-            await _shutdown_session_agent(WebSession(session_id=session_id, agent=agent))
             raise HTTPException(status_code=429, detail="Session limit reached") from exc
+        finally:
+            if not created:
+                # The client belongs to this request until the store adopts it.
+                with CancelScope(shield=True):
+                    try:
+                        await agent.close()
+                    except Exception:
+                        logger.warning("Failed to close an unadmitted chat client", exc_info=True)
+        if not created:
+            session = await store.acquire_connection(session_id)
+            if session is None:
+                raise HTTPException(status_code=404, detail="Session not found")
+            agent = session.agent
 
     async def event_source() -> AsyncIterator[str]:
-        try:
-            async for frame in stream_sse(agent, payload.message):
+        async with aclosing_if_supported(stream_sse(agent, payload.message)) as frames:
+            async for frame in frames:
                 yield frame
-            await SESSION_STORE.touch(session_id)
-        finally:
-            await SESSION_STORE.release_connection(session_id)
+        await store.touch(session_id)
 
-    return StreamingResponse(
+    async def release_connection() -> None:
+        await store.release_connection(session_id)
+
+    return ChatSSEResponse(
         event_source(),
-        media_type="text/event-stream",
         headers={"X-Session-Id": session_id, "Cache-Control": "no-cache"},
+        on_close=release_connection,
     )
 
 

@@ -12,7 +12,7 @@ from victor.integrations.api.chat_sse_response import ChatSSEResponse
 
 async def test_server_cancellation_awaits_cleanup_outside_level_cancellation():
     pulling = asyncio.Event()
-    cleaned = asyncio.Event()
+    cleanup_order = []
 
     async def chunks():
         try:
@@ -21,7 +21,7 @@ async def test_server_cancellation_awaits_cleanup_outside_level_cancellation():
             yield "unreachable"
         finally:
             await asyncio.sleep(0)
-            cleaned.set()
+            cleanup_order.append("turn")
 
     async def receive():
         await asyncio.Event().wait()
@@ -29,13 +29,17 @@ async def test_server_cancellation_awaits_cleanup_outside_level_cancellation():
     async def send(_message):
         pass
 
-    response = ChatSSEResponse(chunks())
+    async def release():
+        await asyncio.sleep(0)
+        cleanup_order.append("lease")
+
+    response = ChatSSEResponse(chunks(), on_close=release)
     async with asyncio.timeout(5), create_task_group() as group:
         group.start_soon(response, {"type": "http"}, receive, send)
         await pulling.wait()
         group.cancel_scope.cancel()
 
-    assert cleaned.is_set(), "the cancelled ASGI task returned before async cleanup"
+    assert cleanup_order == ["turn", "lease"]
 
 
 async def test_disconnected_send_does_not_hide_an_error_in_body_cleanup():

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 
 from anyio import CancelScope
 from starlette.responses import StreamingResponse
@@ -32,7 +33,27 @@ class _PeerClosed(Exception):
 class ChatSSEResponse(StreamingResponse):
     """Cancel and drain the local turn on disconnect, even between response writes."""
 
+    def __init__(
+        self,
+        content: AsyncIterator[str],
+        *,
+        headers: Mapping[str, str] | None = None,
+        on_close: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
+        super().__init__(content, headers=headers, media_type="text/event-stream")
+        self._on_close = on_close
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await self._stream_until_disconnect(receive, send)
+        finally:
+            # The caller may have acquired a resource before headers were sent.
+            # Release it even when the sender never entered the body iterator.
+            if self._on_close is not None:
+                with CancelScope(shield=True):
+                    await self._on_close()
+
+    async def _stream_until_disconnect(self, receive: Receive, send: Send) -> None:
         async def send_to_peer(message: Message) -> None:
             try:
                 await send(message)
@@ -71,5 +92,3 @@ class ChatSSEResponse(StreamingResponse):
         # the request. Only the cancellation we issued above is expected here.
         if not sender.cancelled():
             sender.result()
-        if self.background is not None:
-            await self.background()
