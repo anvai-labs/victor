@@ -13,6 +13,7 @@ from __future__ import annotations
 import warnings
 from typing import Any, AsyncIterator
 
+from victor.core.async_utils import aclosing_if_supported
 from victor.runtime.context import resolve_runtime_services
 
 
@@ -38,8 +39,9 @@ class _OrchestratorChatRuntimeAdapter:
                 message="Direct orchestrator\\.stream_chat\\(\\) access is deprecated\\..*",
                 category=DeprecationWarning,
             )
-            async for chunk in self._orchestrator.stream_chat(message):
-                yield chunk
+            async with aclosing_if_supported(self._orchestrator.stream_chat(message)) as stream:
+                async for chunk in stream:
+                    yield chunk
 
 
 def resolve_chat_service(runtime_owner: Any, execution_context: Any = None) -> Any:
