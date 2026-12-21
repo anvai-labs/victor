@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Max seconds close() waits for in-flight stream() calls to drain before forcing
+# Max seconds close() waits for in-flight chat and stream calls to drain before forcing
 # shutdown. Module-level so tests can shorten it.
 _CLOSE_DRAIN_TIMEOUT_SECONDS = 10.0
 
@@ -358,6 +358,7 @@ class VictorClient:
         # in-flight stream fails with "Cannot send a request, as the client has been
         # closed." close() drains active streams (bounded) before shutting down.
         self._active_streams = 0
+        self._active_chats = 0
         self._closing = False
         # Install this approval handler into the owned container before Agent.create()
         # builds the policy middleware; never register approvals into a global container.
@@ -652,8 +653,12 @@ class VictorClient:
         Returns:
             TaskResult with response content, tool calls, and metadata
         """
-        with self._mode_scope():
-            return await self._chat_in_mode(message, stream)
+        self._active_chats += 1
+        try:
+            with self._mode_scope():
+                return await self._chat_in_mode(message, stream)
+        finally:
+            self._active_chats -= 1
 
     async def _chat_in_mode(self, message: str, stream: bool) -> TaskResult:
         agent = await self._ensure_initialized()
@@ -1170,9 +1175,8 @@ class VictorClient:
     async def close(self) -> None:
         """Clean up agent and container resources.
 
-        Waits (bounded) for any in-flight ``stream()`` to finish before tearing down
-        the agent/provider, so a close() racing an active stream (e.g. a UI on_chat_end
-        on a mid-run WebSocket disconnect) does not close the provider out from under it.
+        Waits (bounded) for in-flight ``chat()`` and ``stream()`` to finish before
+        tearing down the agent/provider, then forces teardown if the deadline expires.
         """
         self._closing = True
         async with self._close_lock:
@@ -1183,15 +1187,15 @@ class VictorClient:
         if initializing is not None:
             await initializing.cancel_and_drain()
 
-        if self._active_streams > 0:
+        if self._active_chats or self._active_streams:
             deadline = time.monotonic() + _CLOSE_DRAIN_TIMEOUT_SECONDS
-            while self._active_streams > 0 and time.monotonic() < deadline:
+            while (self._active_chats or self._active_streams) and time.monotonic() < deadline:
                 await asyncio.sleep(0.1)
-            if self._active_streams > 0:
+            if self._active_chats or self._active_streams:
                 logger.warning(
-                    "VictorClient.close(): %d stream(s) still active after drain timeout; "
+                    "VictorClient.close(): %d chat/stream call(s) still active after drain timeout; "
                     "proceeding with shutdown",
-                    self._active_streams,
+                    self._active_chats + self._active_streams,
                 )
 
         if self._agent is not None:

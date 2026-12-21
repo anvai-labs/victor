@@ -213,8 +213,8 @@ edit. A mock test is not live provider or C5 evidence.
   confirmed a tree-identical squash. The tested disconnect sequence is complete.
   Separate follow-ups: server-wide conversation-client isolation under VAS-06,
   real provider cancellation, deployment acceptance and durable continuation.
-- **VAS-06-readiness — LOCAL_PASS** (owner: coding agent, `fix/client-single-flight-readiness`,
-  based on `4fe197efa`): the API getter returned a provisional client, concurrent
+- **VAS-06-readiness — MERGED** ([#2105](https://github.com/anvai-labs/victor/pull/2105),
+  `34a863298`, 2026-12-21; not released): the API getter returned a provisional client, concurrent
   callers constructed duplicate agents, and close could finish before cold startup.
   GREEN: one shared framework startup attempt per cold cohort, no waiter cancels
   another admitted waiter; the last waiter or close requests cancellation and
@@ -223,12 +223,30 @@ edit. A mock test is not live provider or C5 evidence.
   verify readiness, no abandoned prompt dispatch, shared failure and fresh retry.
   GLM-5.4 review found close could interrupt cleanup after failed context setup;
   RED/GREEN now pins that cleanup completing before disposal. 356 focused
-  readiness/contract tests passed after the fix; 427 API/dispatch tests passed
-  before it. The wider local framework run timed out in the legacy shim area;
-  separate shim runs on both trees also timed out. This is cooperative cleanup,
-  not shared-session isolation, public contract or authorization changes, restart
-  acceptance, or FEP-0039 acceptance. Next: review the revised exact patch with
-  GLM-5.4 and qualify hosted CI on that head.
+  readiness/contract tests and 427 API/dispatch tests passed after the fix; also
+  240 selected tests, 234 guards and 43,182 collected (not executed). The wider
+  local framework run timed out in the legacy shim area; separate shim runs on both
+  trees also timed out. Exact head `17ba46f51` passed GLM-5.4 review,
+  [CI/extension guards](https://github.com/anvai-labs/victor/actions/runs/50747648090)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50747647868)
+  against `4fe197efa`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2105#issuecomment-7904624403)
+  confirmed a tree-identical squash. This is cooperative cleanup, not shared-session
+  isolation, public contract or authorization changes, restart or FEP-0039 acceptance.
+  Next: qualify runtime replacement during an existing API configuration change at
+  `VictorFastAPIServer.update_session_config`, separately from scoped admission.
+- **VAS-06-replacement — LOCAL_PASS** (owner: coding agent, `fix/api-runtime-replacement`,
+  based on `34a863298`): RED on model/profile/mode replacement disposing the application
+  container, premature buffered teardown, interrupted cutover, failure publication,
+  and duplicate legacy shutdown. GREEN: runtime-private containers keep the application
+  event bus and existing sticky operator; a cutover refuses overlap, retires once,
+  and publishes only after success. Authenticated fixture requests exercise cold and
+  buffered dispatch, failure, requester cancellation and lifespan exit. A review
+  follow-up reproduced real orchestrator shutdown disconnecting the application bus
+  and the legacy GraphQL reset bypassing retirement; both are now guarded, with
+  explicit runtime bus teardown preserved. 59 focused tests passed after the
+  follow-up; earlier broader passes were 436 API/dispatch and 188 framework/compiled
+  contracts. No new session/authorization API, forced-shutdown guarantee, durable
+  resume or release. Next: review the final exact diff with GLM-5.4 and qualify one PR.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):

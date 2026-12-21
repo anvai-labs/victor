@@ -668,6 +668,24 @@ class TestShutdown:
     """Tests for shutdown functionality."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("application_bus", [True, False], ids=["borrowed", "explicit"])
+    async def test_shutdown_disconnects_only_a_runtime_event_bus(
+        self, orchestrator, monkeypatch, application_bus
+    ):
+        from victor.observability import integration
+
+        bus = SimpleNamespace(disconnect=AsyncMock())
+        monkeypatch.setattr(integration, "get_observability_bus", lambda: bus)
+        orchestrator.set_observability(
+            integration.ObservabilityIntegration(event_bus=None if application_bus else bus)
+        )
+        await orchestrator.shutdown()
+        if application_bus:
+            bus.disconnect.assert_not_awaited()
+        else:
+            bus.disconnect.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_shutdown_basic(self, orchestrator):
         """Test shutdown cleans up resources (covers lines 1987-2022)."""
         # Mock the provider

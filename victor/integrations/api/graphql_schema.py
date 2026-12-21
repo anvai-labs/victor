@@ -294,6 +294,7 @@ def _make_mutation(server: VictorFastAPIServer) -> type:
         @strawberry.mutation
         async def reset_conversation(self) -> bool:
             try:
+                server._require_runtime()
                 if server._orchestrator:
                     server._orchestrator.reset_conversation()
                 return True

@@ -262,5 +262,10 @@ async def test_fastapi_server_uses_framework_client_factory_for_conversation_acc
     create_client.assert_called_once()
     config = create_client.call_args.args[0]
     assert isinstance(config, SessionConfig)
-    assert create_client.call_args.kwargs["container"] is server._container
+    from victor.core.events import ObservabilityBus
+
+    runtime_container = create_client.call_args.kwargs["container"]
+    assert runtime_container is not server._container
+    assert runtime_container.get(ObservabilityBus) is server._container.get(ObservabilityBus)
     fake_client.initialize.assert_awaited_once_with()
+    await runtime_container.adispose()
