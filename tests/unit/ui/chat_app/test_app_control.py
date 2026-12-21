@@ -219,7 +219,7 @@ async def test_native_stop_cancels_and_drains_the_turn(app_module, monkeypatch, 
 
     start = asyncio.create_task(module._start_turn("hi"))
     await asyncio.wait_for(entered.wait(), 1)
-    # Chainlit's native stop cancels the on_message task, which owns _start_turn.
+    # Chainlit stops the message task; the handler explicitly cancels/drains its child.
     start.cancel()
     await asyncio.wait_for(start, 1)
 
@@ -259,6 +259,139 @@ async def test_on_chat_end_drains_active_turn_before_close(app_module):
     assert client.closed  # client released after the drain
     assert fake_cl.user_session.get(module._TASK_KEY) is None
     assert fake_cl.user_session.get(module._CLIENT_KEY) is None
+
+
+@pytest.mark.parametrize("phase", ["provider", "render"])
+@pytest.mark.parametrize("order", ["disconnect", "stop-then-disconnect", "disconnect-then-stop"])
+async def test_disconnect_drains_real_turn_once_even_if_stop_overlaps(
+    app_module, monkeypatch, phase, order
+):
+    module, fake_cl = app_module
+    entered = asyncio.Event()
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    cleaned = asyncio.Event()
+    owners = []
+
+    async def generate():
+        owners.append(asyncio.current_task())
+        try:
+            if phase == "provider":
+                entered.set()
+                await asyncio.Event().wait()
+            yield SimpleNamespace(event_type="content", content="text", metadata={})
+        finally:
+            assert asyncio.current_task() is owners[0]
+            cleanup_started.set()
+            await release_cleanup.wait()
+            cleaned.set()
+
+    async def render(_self, _token):
+        entered.set()
+        await asyncio.Event().wait()
+
+    class Client(_BlockingClient):
+        async def close(self):
+            assert cleaned.is_set(), "client closed before stream cleanup completed"
+            await super().close()
+
+    client = Client()
+    stream = generate()  # Retain it so async-gen finalization cannot hide a missing drain.
+    monkeypatch.setattr(client, "stream", lambda _content: stream)
+    monkeypatch.setattr(_FakeMessage, "stream_token", render)
+    fake_cl.user_session.set(module._CLIENT_KEY, client)
+
+    message = asyncio.create_task(module.on_message(_FakeMessage(content="fixture")))
+    disconnect = None
+    try:
+        async with asyncio.timeout(5):
+            await entered.wait()
+            turn = fake_cl.user_session.get(module._TASK_KEY)
+            if order == "stop-then-disconnect":
+                message.cancel()
+                await cleanup_started.wait()
+            disconnect = asyncio.create_task(module.on_chat_end())
+            await cleanup_started.wait()
+            if order == "disconnect-then-stop":
+                message.cancel()
+            # Give the second cancellation source a turn while cleanup is suspended.
+            await asyncio.sleep(0)
+            assert not turn.done()
+            assert not client.closed
+            release_cleanup.set()
+            await asyncio.gather(message, disconnect)
+        assert cleaned.is_set()
+        assert client.closed
+        assert fake_cl.user_session.get(module._CLIENT_KEY) is None
+        assert fake_cl.user_session.get(module._TASK_KEY) is None
+        assert not any("Turn stopped" in m.content for m in _FakeMessage.created)
+    finally:
+        release_cleanup.set()
+        await asyncio.gather(
+            *(task for task in (message, disconnect) if task), return_exceptions=True
+        )
+        await stream.aclose()
+
+
+async def test_repeated_stop_blocks_admission_until_cleanup_then_allows_new_turn(
+    app_module, monkeypatch
+):
+    module, fake_cl = app_module
+    client = _BlockingClient()
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    cleaned = asyncio.Event()
+
+    async def generate():
+        try:
+            client.entered.set()
+            await asyncio.Event().wait()
+            yield
+        finally:
+            cleanup_started.set()
+            await release_cleanup.wait()
+            cleaned.set()
+
+    async def fresh_stream():
+        yield SimpleNamespace(event_type="content", content="fresh answer", metadata={})
+
+    stream = generate()
+    calls = []
+
+    def open_stream(content):
+        calls.append(content)
+        return stream if content == "first" else fresh_stream()
+
+    monkeypatch.setattr(client, "stream", open_stream)
+    fake_cl.user_session.set(module._CLIENT_KEY, client)
+    message = asyncio.create_task(module._start_turn("first"))
+    try:
+        async with asyncio.timeout(5):
+            await client.entered.wait()
+            child = fake_cl.user_session.get(module._TASK_KEY)
+            message.cancel()
+            await cleanup_started.wait()
+            message.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await message
+            assert fake_cl.user_session.get(module._TASK_KEY) is child
+            assert not child.done()
+            await module._start_turn("must not interleave")
+            assert any("already running" in m.content for m in _FakeMessage.created)
+            release_cleanup.set()
+            await asyncio.wait((child,))
+            assert cleaned.is_set()
+            assert not client.closed
+            # No disconnect is needed: admission may replace a *finished* slot.
+            await module._start_turn("fresh turn")
+        assert calls == ["first", "fresh turn"]
+        assert any(m.content == "fresh answer" for m in _FakeMessage.created)
+        assert fake_cl.user_session.get(module._TASK_KEY) is None
+    finally:
+        release_cleanup.set()
+        await asyncio.gather(message, return_exceptions=True)
+        await module.on_chat_end()
+        await stream.aclose()
 
 
 @pytest.mark.parametrize("operation", ["turn", "settings", "resume"])
