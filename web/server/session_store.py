@@ -384,11 +384,16 @@ class InMemorySessionStore:
             session.connection_count += 1
             return session
 
+    @staticmethod
+    def _release_connection_locked(session: Optional[WebSession]) -> None:
+        if session is not None and session.connection_count > 0:
+            session.connection_count -= 1
+            if session.connection_count == 0:
+                session.last_activity = time.time()
+
     async def release_connection(self, session_id: str) -> None:
         async with self._lock:
-            session = self._sessions.get(session_id)
-            if session is not None:
-                session.connection_count = max(0, session.connection_count - 1)
+            self._release_connection_locked(self._sessions.get(session_id))
 
     async def add(self, session: WebSession) -> Tuple[WebSession, bool]:
         """Insert a new session, enforcing the cap atomically.
@@ -539,9 +544,7 @@ class InMemorySessionStore:
 
     async def release_scoped_connection(self, scope: SessionScope) -> None:
         async with self._lock:
-            session = self._scoped_sessions.get(scope)
-            if session is not None:
-                session.connection_count = max(0, session.connection_count - 1)
+            self._release_connection_locked(self._scoped_sessions.get(scope))
 
     async def acquire_turn(self, scope: SessionScope, turn_id: str) -> SessionTurnLease:
         if not turn_id:
@@ -560,7 +563,8 @@ class InMemorySessionStore:
     async def release_turn(self, scope: SessionScope, turn_id: str) -> None:
         async with self._lock:
             if self._turn_leases.get(scope) == turn_id:
-                self._turn_leases.pop(scope, None)
+                del self._turn_leases[scope]
+                self._scoped_sessions[scope].last_activity = time.time()
 
     async def begin_drain(self, scope: SessionScope) -> WebSession:
         async with self._lock:
@@ -579,8 +583,9 @@ class InMemorySessionStore:
             return session
 
     async def pop_idle(self, idle_timeout: float) -> List[WebSession]:
-        """Remove and return sessions idle longer than ``idle_timeout`` seconds.
+        """Remove only unowned sessions idle longer than ``idle_timeout`` seconds.
 
+        An admitted connection or turn owns the session regardless of age.
         Token revocation happens in the same critical section; agent shutdown
         is the caller's job, outside the lock.
         """
@@ -589,8 +594,10 @@ class InMemorySessionStore:
             self._expire_reservations()
             expired = [
                 session
-                for session in self._scoped_sessions.values()
-                if now - session.last_activity > idle_timeout
+                for scope, session in self._scoped_sessions.items()
+                if session.connection_count == 0
+                and scope not in self._turn_leases
+                and now - session.last_activity > idle_timeout
             ]
             for session in expired:
                 self._remove_session_locked(session)

@@ -198,6 +198,19 @@ ID is handled exactly like an absent ID, including the legacy WebSocket fresh
 session fallback. This does not activate hosted multi-principal sessions or
 change token validation, turn semantics, or anonymous-local policy in FEP-0039.
 
+The legacy web adapter keeps the following behavior, verified with a real
+`VictorClient`: overlapping SSE and WebSocket chat share the framework's turn
+lock and serialize on that client. A WebSocket reset while the lock is held
+fails without clearing conversation state; after the turn drains, a reset can
+succeed. This is not the proposed service-level turn-conflict response and does
+not make legacy connections into turn leases. Idle eviction skips admitted
+connections and stored turn leases; their last release starts a fresh idle
+window. Removed clients are closed outside the store lock. Normal lifespan
+shutdown drains any batch already removed by the sweeper before retiring the
+remaining sessions. An uncooperative client close can stall the sweeper or
+shutdown; already-removed clients still closing do not count against admission.
+These behaviors do not establish restart continuity or a hard shutdown deadline.
+
 Implement only in reviewed VAS-06 slices:
 
 1. **VAS-06b — internal store contract:** add typed `SessionScope`, scoped keys,
