@@ -15,7 +15,7 @@ its token index atomically, and allows agent initialization and shutdown to run
 outside its critical section. It also enforces a global session cap atomically
 in `add()`.
 
-Four boundaries remain unresolved:
+Four boundaries motivated this proposal (historical baseline):
 
 1. A `WebSession` contains only `session_id`. It has no authenticated principal
    or workspace owner.
@@ -187,6 +187,16 @@ cross-restart session continuity.
   session admission and ownership only.
 
 ## Implementation
+
+The existing web compatibility entry point has only one internal namespace
+(`legacy:shared` / `legacy:default`), with or without its legacy shared API key.
+This namespace is neither a verified user identity nor a workspace grant. The
+transport verifies its existing credential first; a client can provide only a
+session ID (directly or through the legacy signed token). Existing-session access
+must resolve that ID inside the compatibility namespace. An out-of-namespace
+ID is handled exactly like an absent ID, including the legacy WebSocket fresh
+session fallback. This does not activate hosted multi-principal sessions or
+change token validation, turn semantics, or anonymous-local policy in FEP-0039.
 
 Implement only in reviewed VAS-06 slices:
 
