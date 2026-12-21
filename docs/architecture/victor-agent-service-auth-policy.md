@@ -33,8 +33,8 @@ own sensitive action by presenting the run's key.
 
 ## Session authority
 
-[FEP-0039 S1–S4](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#recommended-session-decisions)
-proposes binding hosted sessions to server-resolved tenant, principal and
+The [accepted FEP-0039 S1–S4 direction](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#session-decision-record)
+requires hosted sessions to bind to a server-resolved tenant, principal and
 workspace. Authentication gets you to the authorization boundary, not into
 someone else's session. Before attach, reconnect, reset or cancel, check the
 current matching grant and stored scope; a foreign object is concealed like an

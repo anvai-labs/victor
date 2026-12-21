@@ -54,7 +54,7 @@ verified hosted access without treating one as a fallback for the other. Web,
 IDE and automation should share an execution and authorization contract, not
 separate coordinators. A reconnected UI observes recorded work; it does not
 manufacture continuity or replay an uncertain effect. See the
-[FEP-0039 session proposal](feps/fep-0039-unified-agent-service-api.md#recommended-session-decisions)
+[FEP-0039 session design decisions](feps/fep-0039-unified-agent-service-api.md#recommended-session-decisions)
 and the [delivery roadmap](docs/roadmap.md#shared-agent-service-delivery-plan).
 This is product direction, not a hosted availability or release claim.
 

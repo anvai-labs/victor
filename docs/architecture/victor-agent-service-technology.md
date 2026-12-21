@@ -70,8 +70,8 @@ justify a process boundary, with its ownership/version/recovery costs recorded.
 
 ## Session ownership and deployment boundary
 
-The proposed [FEP-0039 session contract](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#recommended-session-decisions)
-and [ADR-034](adr/034-canonical-session-ownership-and-bounded-admission.md) retain
+The [accepted FEP-0039 session direction](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#session-decision-record)
+and proposed [ADR-034](adr/034-canonical-session-ownership-and-bounded-admission.md) retain
 one Python service/store owner for admission and reconnect records. Use typed
 async I/O and bounded reservations, not a new coordinator or broker. The initial
 in-memory deployment provides one active owner per scope and explicit restart
