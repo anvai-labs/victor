@@ -22,12 +22,14 @@ authorization, sessions, approvals and recovery. Generate TypeScript contracts
 and a shared SDK from authoritative HTTP/event schemas; keep host-specific UI
 and secret storage separate.
 
-This proposal is **Review**, not Accepted or Implemented. The user authorized
-planning and delivery, but formal acceptance is still a separate recorded gate.
+The umbrella FEP is **Review**, not Accepted or Implemented. The four session
+design decisions (S1–S4) have scoped [maintainer acceptance](#session-decision-record);
+other contract decisions and implementation qualification remain separate.
 The [execution tracker](../docs/architecture/victor-agent-service-plan.md)
 is the only task-status ledger. The [audit](../docs/development/victor-agent-service-audit.md)
 contains the reproduced defects and source inventory. Approval of this design
-must be recorded before new public contracts ship. Ordinary defect repairs may
+must be recorded before new public contracts ship. The scoped S1–S4 decision
+does not satisfy that gate or approve concrete public bindings. Ordinary defect repairs may
 proceed independently through the normal reviewed PR gates.
 
 The primary customer journey is a run that can begin in an editor, pause for an
@@ -36,7 +38,7 @@ ownership or duplicating an external action. Both clients render recorded servic
 state. They do not infer business success from an HTTP connection closing, a
 model assertion, or a cancellation message being sent.
 
-This revision recommends four session-contract decisions for maintainer review:
+The four accepted session design decisions are:
 explicit hosted authority with separate local use and authenticated loopback service, one
 mutating turn per versioned session without an implicit queue, opaque scoped
 reconnect handles that grant no authority, and deliberate invalidation of
@@ -129,8 +131,8 @@ canonical derivation, and transport IDs remain distinct from logical action IDs.
 
 ### Recommended session decisions
 
-These are proposals for the versioned service, not declarations of current wire
-behavior. [ADR-034](../docs/architecture/adr/034-canonical-session-ownership-and-bounded-admission.md)
+This section preserves the S1–S4 text accepted in the [session decision record](#session-decision-record).
+It describes design direction for the versioned service, not current wire behavior. [ADR-034](../docs/architecture/adr/034-canonical-session-ownership-and-bounded-admission.md)
 owns the store and lifecycle rationale; the [tracker](../docs/architecture/victor-agent-service-plan.md)
 records implementation and evidence.
 
@@ -381,8 +383,8 @@ SDK package versions need migration tests, not only source-level type checks.
 
 - Which existing durable store/transaction boundary will implement run admission
   and reliable dispatch? Resolve in VAS-07 with crash and duplicate-request tests.
-- Do maintainers accept S1–S4 as the public session direction? Confirm VAS-05a
-  credential/link/grant and freshness policy; VAS-06 must settle bounded limits,
+- With S1–S4 direction accepted, confirm VAS-05a credential/link/grant and
+  freshness policy; VAS-06 must settle bounded limits,
   handle expiry/revocation and exact schema/transport bindings before exposure.
   VAS-07 must pin the idempotency-key namespace and canonical request binding.
   Do not infer these from the compatibility adapter or approve hosted multi-worker
@@ -405,9 +407,12 @@ second checklist here. First land the isolated dependency/activation milestone
 and agree the public contract. Reproduce current failures in existing test owners
 before changing request or result handling. Then establish authenticated resource
 ownership and bounded sessions using the existing store and framework owners.
-Review S1–S4 in VAS-03 before new public bindings. Under VAS-05/06, qualify
-verified identity and exact scope before hosted exposure; local versioned tests
-may use authenticated loopback after contract acceptance. Qualify turn
+Apply the recorded S1–S4 decision in VAS-05/06/07. Obtain recorded approval
+for concrete credential, session and recovery contracts before exposing public
+bindings under the remaining FEP gates.
+Qualify verified identity and exact scope before hosted exposure; local versioned
+fixtures may exercise authenticated loopback after approval of the applicable
+contract. Qualify turn
 conflicts and ephemeral restart before VAS-07 can advertise durable admission.
 Keep new attachments on the canonical service and migrate legacy clients only
 with VAS-08/09/15 parity and a supported-version window.
@@ -425,16 +430,31 @@ commit/runtime identities at every material checkpoint.
 
 [PR #1266](https://github.com/anvai-labs/victor/pull/1266) moved the proposal
 from Draft to Review at 2026-10-09 02:15:20 UTC, not at the original Draft
-publication in #1251. This material session revision remains **Review**. Open
-S1–S4 to comment as revised text and allow at least 14 days from its publication
-before accepting those recommendations; record the revision, review discussion
-and objections under [the FEP process](../docs/FEP_PROCESS.md#7-review-period).
-Time elapsed, green CI and tool-free adversarial review are not maintainer
-consensus. Record agreement on each decision, accountable follow-up owners, and
-resolved blockers in a separate acceptance decision. Merging this revision does
-not change public APIs, authentication, deployment or release status.
+publication in #1251. This original review exceeded the [FEP process minimum](../docs/FEP_PROCESS.md#7-review-period).
+[PR #2115](https://github.com/anvai-labs/victor/pull/2115) published the material
+session revision at 2026-12-21 21:47:08 UTC and initially called for an additional
+14 days of review. The following recorded decision supersedes that extra window
+only for S1–S4. Green CI and tool-free adversarial review are not maintainer
+approval. The umbrella FEP remains **Review**.
 
-| Decision for review | Proposed boundary | Follow-up owner and qualification before exposure |
+### Session decision record
+
+- **Decision:** Accept S1–S4 as the session design direction, unchanged from
+  [the published revision `4a4e60761`](https://github.com/anvai-labs/victor/blob/4a4e60761dca15e9d70eddcca189e8f9b4824393/feps/fep-0039-unified-agent-service-api.md#recommended-session-decisions).
+- **Authority and date:** [Sole-maintainer decision, 2026-12-21 22:26:23 UTC](https://github.com/anvai-labs/victor/discussions/2116#discussioncomment-20607208).
+  The sole maintainer explicitly waived only the additional December window;
+  the October minimum had elapsed. No blocking objection was recorded in that
+  discussion at decision time. The waiver is not a change to the FEP process.
+- **Scope:** S1 hosted/local authority, S2 atomic turn/reset conflicts, S3 opaque
+  non-authorizing reconnect handles, and S4 ephemeral restart versus separately
+  qualified durable recovery. This does not adopt the complete FEP or ADR-034,
+  approve detailed wire schemas, or change any API, deployment or release status.
+- **Follow-up:** The maintainer remains accountable for assignment. VAS-05 owns
+  identity and grant qualification, VAS-06 owns scoped runtime admission and
+  attachment, and VAS-07 owns durable claims and recovery. VAS-08/09/15 still
+  gate client compatibility and retirement. Evidence lives in the tracker.
+
+| Decision | Design boundary | Follow-up owner and qualification before exposure |
 | --- | --- | --- |
 | One service, multiple client hosts | Core `victor serve` composition; embedded Python remains direct; Chainlit and VS Code retain host adapters | VAS-03b inventory distinguishes embedded Svelte, active EventBridge and public adapters; prove consumer parity before retirement |
 | One principal/resource policy (S1) | Reuse [VAS-05 policy design](../docs/architecture/victor-agent-service-auth-policy.md); verified identity is separate from credential and exact session scope | VAS-05a must settle grants, credential namespaces, verified account linking and revocation bounds; test cross-owner denial before exposure |
@@ -459,8 +479,8 @@ run state durable. [WHATWG SSE](https://html.spec.whatwg.org/multipage/server-se
 Audience checking prevents a token intended for another resource being accepted
 as Victor authority. [OAuth security BCP](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.10.2).
 
-Before acceptance, reviewers must agree these ownership/compatibility boundaries
-and identify an accountable owner for each remaining decision. Store/lease details,
+Before accepting the remainder of the FEP, record agreement on outstanding
+boundaries and accountable owners. Store/lease details,
 exact credential schema, event retention and measured SLOs remain gated design
 work in their respective tracker rows; this umbrella review does not approve an
 unspecified implementation. Isolated existing-contract bug repairs may proceed

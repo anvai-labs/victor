@@ -34,9 +34,9 @@ Four boundaries motivated this proposal (historical baseline):
 VAS-05b has not yet delivered verified Kanidm/scoped-key identity. This ADR
 defines the shape those future routes must adopt; it does not claim that the
 current server is multi-principal or authorize implementation of a new public
-wire contract. The public decisions are proposed in
-[FEP-0039 S1–S4](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#recommended-session-decisions);
-this ADR describes their store invariants, not a second contract or an approval.
+wire contract. The [accepted S1–S4 direction](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#session-decision-record)
+informs the proposed store invariants here; it does not adopt this ADR in full or
+approve public schema bindings.
 
 ## Decision
 
@@ -243,8 +243,8 @@ Implement only in reviewed VAS-06 slices:
    modes to their single internal principal and remove bare-ID authorization at
    every web route. Public multi-principal activation remains gated on VAS-05b.
 3. **VAS-06d — attachment/wire migration:** qualify versioned scoped attach and
-   conflict behavior only after recorded FEP acceptance and schema review. No
-   cross-acceptance or migration by exchanging a legacy token for a new handle.
+   conflict behavior under the recorded S1–S4 decision and a separate schema
+   review. No cross-acceptance or legacy-token-for-handle exchange.
 4. **VAS-07 boundary:** qualified durable recovery revalidates the recorded run's
    scope and cannot infer continuity from an old process-local handle.
 
