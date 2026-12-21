@@ -47,6 +47,15 @@ class SessionScope:
     session_id: str
 
 
+def legacy_web_scope(session_id: str) -> SessionScope:
+    """The one compatibility namespace used by the keyless/shared-key web app.
+
+    This is not a verified user or workspace grant. Only the session ID comes
+    from the transport; callers cannot choose either namespace component.
+    """
+    return SessionScope("legacy:shared", "legacy:default", session_id)
+
+
 class SessionState(Enum):
     """Admission states used by the scoped in-memory store."""
 
@@ -395,14 +404,14 @@ class InMemorySessionStore:
                 return existing, False
             if session.session_id in self._reservations:
                 raise SessionReservationInvalid(f"Session {session.session_id} is reserved")
-            principal = session.scope.principal_id if session.scope is not None else "legacy:shared"
-            self._assert_capacity(principal)
+            scope = session.scope or legacy_web_scope(session.session_id)
+            self._assert_capacity(scope.principal_id)
             self._publish_session_locked(session)
             return session, True
 
     def _publish_session_locked(self, session: WebSession) -> None:
         if session.scope is None:
-            session.scope = SessionScope("legacy:shared", "legacy:default", session.session_id)
+            session.scope = legacy_web_scope(session.session_id)
         self._scoped_sessions[session.scope] = session
         self._sessions[session.session_id] = session
         session.state = SessionState.ACTIVE
@@ -418,15 +427,15 @@ class InMemorySessionStore:
         """
         async with self._lock:
             self._expire_reservations()
-            self._assert_capacity("legacy:shared")
-            session_id = self._new_session_id(legacy=True)
+            scope = legacy_web_scope(self._new_session_id(legacy=True))
+            self._assert_capacity(scope.principal_id)
             reservation = SessionReservation(
-                reservation_id=session_id,
-                scope=SessionScope("legacy:shared", "legacy:default", session_id),
+                reservation_id=scope.session_id,
+                scope=scope,
                 state=SessionState.INITIALIZING,
                 lease_expires_at=float("inf"),
             )
-            self._reservations[session_id] = reservation
+            self._reservations[reservation.reservation_id] = reservation
             return reservation
 
     async def discard_reservation(self, reservation: SessionReservation) -> None:

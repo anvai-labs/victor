@@ -12,7 +12,7 @@ from anyio import create_task_group
 from fastapi import WebSocketDisconnect
 from httpx import ASGITransport, AsyncClient
 
-from web.server.session_store import InMemorySessionStore, WebSession
+from web.server.session_store import InMemorySessionStore, SessionScope, WebSession
 
 
 @pytest.fixture
@@ -169,7 +169,7 @@ async def test_failed_first_send_releases_new_session_connection(web_app, monkey
 _AUTH = {"Authorization": "Bearer web-test-key"}
 
 
-async def _websocket(app, frames, *, token=None, on_send=None, messages=()):
+async def _websocket(app, frames, *, token=None, on_send=None, messages=(), keyed=True):
     query = urlencode({"session_token": token}).encode() if token else b""
     scope = {
         **_scope("2.4"),
@@ -177,6 +177,7 @@ async def _websocket(app, frames, *, token=None, on_send=None, messages=()):
         "scheme": "ws",
         "path": "/ws",
         "query_string": query,
+        "headers": _scope("2.4")["headers"] if keyed else [],
         "subprotocols": [],
     }
     incoming = iter(
@@ -196,6 +197,122 @@ async def _websocket(app, frames, *, token=None, on_send=None, messages=()):
             await on_send(frame)
 
     await app(scope, receive, send)
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+@pytest.mark.parametrize("axis", ["principal", "workspace"])
+async def test_http_session_routes_use_exact_compatibility_scope(web_app, monkeypatch, keyed, axis):
+    from web.server import main
+
+    app, store = web_app
+    if not keyed:
+        monkeypatch.setattr(main, "API_KEY", None)
+    headers = _AUTH if keyed else {}
+    calls = []
+
+    class Agent:
+        async def stream(self, message):
+            calls.append(message)
+            yield SimpleNamespace(event_type="content", content=message)
+
+        stream_chat = stream
+
+        async def get_session_metrics(self):
+            calls.append("metrics")
+            return {"fixture": 1}
+
+    scope = SessionScope(
+        "other" if axis == "principal" else "legacy:shared",
+        "other" if axis == "workspace" else "legacy:default",
+        "out-of-scope",
+    )
+    outside, _ = await store.add(WebSession(scope.session_id, Agent(), scope=scope))
+    inside, _ = await store.add(WebSession("compatible", Agent()))
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test", headers=headers
+    ) as http:
+
+        async def requests(session_id):
+            return [
+                await http.post("/chat/stream", json={"message": "turn", "session_id": session_id}),
+                await http.get(f"/session/{session_id}/metrics"),
+                await http.post("/session/token", json={"session_id": session_id}),
+            ]
+
+        absent = await requests("missing")
+        denied = await requests(outside.session_id)
+        assert (
+            [(r.status_code, r.json() if r.status_code != 200 else None) for r in denied]
+            == [(r.status_code, r.json()) for r in absent]
+            == [(404, {"detail": "Session not found"})] * 3
+        )
+        assert calls == []
+        assert outside.connection_count == 0
+        assert (await store.get_scoped(scope)) is outside
+        streamed, metrics, reissued = await requests(inside.session_id)
+        assert streamed.status_code == metrics.status_code == reissued.status_code == 200
+        assert streamed.headers["X-Session-Id"] == inside.session_id
+        assert metrics.json()["metrics"] == {"fixture": 1}
+        assert reissued.json()["session_id"] == inside.session_id
+        await _websocket(
+            app, [], token=reissued.json()["session_token"], messages=("resumed",), keyed=keyed
+        )
+        assert inside.connection_count == 0
+        assert calls == ["turn", "metrics", "resumed"]
+
+        provisional = await http.post("/session/token", json={})
+        assert provisional.status_code == 200
+        assert await store.active_count() == await store.count() == 2
+        assert not await store.contains(provisional.json()["session_id"])
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+async def test_websocket_resolves_token_session_in_compatibility_scope(web_app, monkeypatch, keyed):
+    from web.server import main
+
+    app, store = web_app
+    if not keyed:
+        monkeypatch.setattr(main, "API_KEY", None)
+    calls = []
+
+    class Agent:
+        def __init__(self, label):
+            self.label = label
+
+        async def initialize(self):
+            pass
+
+        async def start_embedding_preload(self):
+            pass
+
+        async def stream_chat(self, prompt):
+            calls.append((self.label, prompt))
+            yield SimpleNamespace(content="fixture")
+
+    scope = SessionScope("other", "legacy:default", "existing-id")
+    outside, _ = await store.add(WebSession(scope.session_id, Agent("outside"), scope=scope))
+    monkeypatch.setattr(main, "VictorClient", lambda _config: Agent("new"))
+    # This test starts after token verification; it exercises only the store lookup.
+    token = "fixture-verified-token"
+    real_parse = main._parse_session_token
+    monkeypatch.setattr(
+        main,
+        "_parse_session_token",
+        lambda value: (scope.session_id, 0) if value == token else real_parse(value),
+    )
+    frames = []
+    await _websocket(app, frames, token=token, messages=("turn",), keyed=keyed)
+    assert calls == [("new", "turn")]
+    assert outside.connection_count == 0
+    new_token = json.loads(frames[2]["text"])["token"]
+    new_id, _ = real_parse(new_token)
+    assert new_id != scope.session_id
+    resumed = []
+    await _websocket(app, resumed, token=new_token, messages=("resumed",), keyed=keyed)
+    assert calls == [("new", "turn"), ("new", "resumed")]
+    assert resumed[1]["text"] == frames[1]["text"]
+    active = await store.get(new_id)
+    assert active is not None and active.connection_count == 0
 
 
 @pytest.mark.parametrize("first_ws", [False, True])

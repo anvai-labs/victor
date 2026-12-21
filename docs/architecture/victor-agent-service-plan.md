@@ -252,16 +252,32 @@ edit. A mock test is not live provider or C5 evidence.
   passed against `34a863298`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2106#issuecomment-7915564005)
   confirmed a tree-identical squash. No new session/authorization API, forced-shutdown
   guarantee, durable resume or release.
-- **VAS-06-web-admission — LOCAL_PASS** (owner: coding agent, `fix/web-preinit-admission`,
-  baseline `b93303028`): both orderings of an authenticated SSE/WS cold-start race
+- **VAS-06-web-admission — MERGED** ([#2107](https://github.com/anvai-labs/victor/pull/2107),
+  `88d8e6977`, 2026-12-21; not released): both orderings of an authenticated SSE/WS cold-start race
   admitted work beyond the last free slot; WS preload failure also leaked the client.
   GREEN: one shared cap is reserved before construction and held through cooperative
   abort cleanup; conversion publishes the ready client and its first connection
   together. Existing sessions remain usable at capacity. The health active-session
   count and legacy wire/resume behavior are preserved. 63 web/boundary tests passed,
   including repeated host cancellation, handshake send failure and fresh retry.
-  This is process-local resource admission, not a startup deadline, scoped ownership,
-  concurrent-turn policy or restart behavior. Next: exact GLM-5.4 review and hosted CI.
+  53 selected, 20 compiled HTTP/boundary and 234 guards passed; 43,204 collected
+  (not executed). GLM-5.4 reviewed exact head `97c54c4d1` against `b93303028`;
+  [CI](https://github.com/anvai-labs/victor/actions/runs/50835480381) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50835480173)
+  passed; [verification](https://github.com/anvai-labs/victor/pull/2107#issuecomment-7917654583)
+  confirmed a tree-identical squash. This is process-local resource admission, not
+  a startup deadline, scoped ownership, concurrent-turn policy or restart behavior.
+  Next: identify the trusted principal/workspace and turn-admission boundaries for
+  canonical service sessions; specify anonymous-local compatibility before changing routes.
+- **VAS-06c-web-scope — LOCAL_PASS** (owner: coding agent, `fix/web-session-scope`,
+  baseline `88d8e6977`): six RED cases in keyless and shared-key mode for bare-ID
+  lookups outside the compatibility namespace. GREEN: web SSE, WebSocket,
+  metrics and token reissue resolve only the exact server-owned namespace. The
+  out-of-scope response matches absence; a WS reconnect can open a fresh session,
+  never reuse one outside the namespace. Reissue and legacy resumption still work;
+  heartbeat and connection cleanup use the admitted scope. 69 web/boundary tests
+  passed. This is not hosted identity, workspace authorization, token migration,
+  concurrent-turn policy, or FEP acceptance. Next: exact GLM-5.4 review, then hosted CI.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
