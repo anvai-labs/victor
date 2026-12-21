@@ -673,6 +673,75 @@ async def rl_stats(_: None = Depends(_require_api_key)) -> Dict[str, Any]:
     return {"success": True, "stats": {}}
 
 
+async def _stream_websocket_turn(websocket: WebSocket, agent: VictorClient, message: str) -> None:
+    """Own explicit iterator close after failed or cancelled sends.
+
+    Endpoint cancellation during a pull still cancels that pull once: the
+    iterator, not the transport, owns any internal unwinding in __anext__().
+    """
+
+    closing_iterator = False
+
+    async def send_text(text: str) -> None:
+        try:
+            await websocket.send_text(text)
+        except OSError as exc:
+            # Some ASGI stacks report the dead peer directly as a send error.
+            raise WebSocketDisconnect(code=1006) from exc
+
+    async def send_turn() -> None:
+        nonlocal closing_iterator
+        disconnected = None
+        try:
+            async with aclosing_if_supported(agent.stream_chat(message)) as chunks:
+                try:
+                    async for chunk in chunks:
+                        if chunk.content:
+                            try:
+                                await send_text(chunk.content)
+                            except WebSocketDisconnect as exc:
+                                disconnected = exc
+                                break
+                finally:
+                    # Announce the explicit close before the first await in aclose().
+                    closing_iterator = True
+        except Exception:
+            if disconnected is None:
+                raise
+            logger.exception("WebSocket iterator cleanup failed after peer disconnect")
+        finally:
+            closing_iterator = False
+        if disconnected is not None:
+            raise disconnected
+
+    # As with SSE, give the sender a single cancellation outside AnyIO level
+    # cancellation so pending model work and iterator finalizers can unwind.
+    sender = asyncio.create_task(send_turn())
+    try:
+        await asyncio.wait((sender,))
+    except asyncio.CancelledError:
+        if not sender.done() and not closing_iterator:
+            sender.cancel()
+        with CancelScope(shield=True):
+            while not sender.done():
+                try:
+                    await asyncio.wait((sender,))
+                except asyncio.CancelledError:
+                    # Repeated host cancellation cannot interrupt the owned drain.
+                    continue
+        if not sender.cancelled():
+            try:
+                sender.result()
+            except WebSocketDisconnect:
+                pass
+            except Exception:
+                logger.exception("WebSocket turn failed during cancellation cleanup")
+        raise
+    sender.result()
+    # The endpoint must observe completion without cancellation before sending EOF.
+    await send_text("")
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
     """Enhanced WebSocket endpoint with heartbeat, timeout, and error handling."""
@@ -754,15 +823,11 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     logger.info(f"Session {session_id}: Conversation reset")
                     continue
 
-                # Stream the agent's response back to the client
+                # Stream the agent's response back to the client.
                 try:
-                    async for chunk in agent.stream_chat(user_message):
-                        if chunk.content:
-                            await websocket.send_text(chunk.content)
-
-                    # Send final empty chunk to signal completion
-                    await websocket.send_text("")
-
+                    await _stream_websocket_turn(websocket, agent, user_message)
+                except WebSocketDisconnect:
+                    raise
                 except Exception as e:
                     logger.error(
                         f"Session {session_id}: Error during agent response: {e}",

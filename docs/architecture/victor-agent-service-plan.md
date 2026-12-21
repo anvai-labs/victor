@@ -269,15 +269,45 @@ edit. A mock test is not live provider or C5 evidence.
   a startup deadline, scoped ownership, concurrent-turn policy or restart behavior.
   Next: identify the trusted principal/workspace and turn-admission boundaries for
   canonical service sessions; specify anonymous-local compatibility before changing routes.
-- **VAS-06c-web-scope — LOCAL_PASS** (owner: coding agent, `fix/web-session-scope`,
-  baseline `88d8e6977`): six RED cases in keyless and shared-key mode for bare-ID
+- **VAS-06c-web-scope — MERGED** ([#2108](https://github.com/anvai-labs/victor/pull/2108),
+  `8c4ae2385`, 2026-12-21; not released): six RED cases in keyless and shared-key mode for bare-ID
   lookups outside the compatibility namespace. GREEN: web SSE, WebSocket,
   metrics and token reissue resolve only the exact server-owned namespace. The
   out-of-scope response matches absence; a WS reconnect can open a fresh session,
   never reuse one outside the namespace. Reissue and legacy resumption still work;
-  heartbeat and connection cleanup use the admitted scope. 69 web/boundary tests
-  passed. This is not hosted identity, workspace authorization, token migration,
-  concurrent-turn policy, or FEP acceptance. Next: exact GLM-5.4 review, then hosted CI.
+  heartbeat and connection cleanup use the admitted scope. 69 web/boundary,
+  23 selected, 20 compiled HTTP/boundary, and 234 guards passed; 43,210 collected
+  (not executed). GLM-5.4 reviewed exact head `aa7399f01` against `88d8e6977`;
+  [CI](https://github.com/anvai-labs/victor/actions/runs/50839597332) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50839597399)
+  passed; [verification](https://github.com/anvai-labs/victor/pull/2108#issuecomment-7918370197)
+  confirmed a tree-identical squash. This is not hosted identity, workspace
+  authorization, token migration, concurrent-turn policy or FEP acceptance.
+  Next: compare the existing framework turn lock and web turn lease against
+  SSE/WS cancellation and reset. Decide legacy conflict behavior before changing it.
+- **VAS-06-web-turn-drain — LOCAL_PASS** (owner: coding agent, `fix/websocket-turn-drain`,
+  baseline `e9c323f27`): five REDs cover failed WS send, cancellation in pull/send
+  (including repeated raw cancellation), and a real append followed by a failed
+  send. A fresh-context review also caught host cancellation interrupting a
+  route-owned `aclose()` already started by a failed send; RED/GREEN now covers
+  that overlap and cancellation during the separate terminal send. A second review
+  found a close exception could mask a known disconnect and trigger a dead-peer send.
+  RED/GREEN covers simultaneous send/close failure and a raw ASGI broken pipe.
+  For failed sends or cancellation while sending, the sender explicitly closes
+  its iterator in the owning task before scoped connection release; cancellation
+  cannot interrupt an explicit close already in progress. No error frame is
+  attempted after a known peer closure. Only the endpoint emits the completion
+  frame after observing the sender drain without cancellation. RED/GREEN covers
+  both orders of endpoint cancellation versus an otherwise successful close.
+  Authenticated ASGI proves the framework lock still refuses reset mid-turn, the
+  append is not replayed, and fresh SSE succeeds on the same client. 102 web, boundary and
+  real-dispatch tests passed. No new admission policy, reset response contract,
+  or transport monitor during a quiet pull. Endpoint cancellation while awaiting
+  `__anext__()` still cancels the pull once and waits for the sender to exit;
+  this can interrupt renderer/provider cleanup that was already running inside
+  that pull. Direct cancellation of the private sender (e.g. an all-task teardown
+  sweep) is also outside the explicit-close guarantee. Next: exact-patch re-review (fresh current-model
+  context authorized while GLM is unavailable), then hosted CI.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):

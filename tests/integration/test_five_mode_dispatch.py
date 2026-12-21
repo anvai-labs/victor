@@ -412,3 +412,95 @@ async def test_http_disconnect_after_real_append_drains_review_turn(
                 server.should_exit = True
                 await serving
     assert note.read_text(encoding="utf-8") == "once"
+
+
+async def test_websocket_send_failure_after_real_append_keeps_session_reusable(
+    tmp_path, monkeypatch, local_runners
+):
+    from urllib.parse import urlencode
+
+    from fastapi import WebSocketDisconnect
+    from httpx import ASGITransport, AsyncClient
+
+    from web.server import main as web_server
+    from web.server.session_store import InMemorySessionStore, WebSession
+
+    note = tmp_path / ".victor" / "sandbox" / "ws-note.txt"
+    provider = ModeProbeProvider(
+        [
+            _turn("ws-append", "write", path=str(note), content="once", mode="append"),
+            TurnScript(content="Append fixture complete."),
+            TurnScript(content="Fresh fixture reply."),
+        ]
+    )
+    runner, client = local_runners("review", provider, stream=True)
+    store = InMemorySessionStore(max_sessions=2)
+    session, _ = await store.add(WebSession("ws-fixture", client))
+    monkeypatch.setattr(web_server, "SESSION_STORE", store)
+    monkeypatch.setattr(web_server, "API_KEY", "sk-fixture")
+    token = web_server._issue_session_token(session.session_id)
+    scope = {
+        "type": "websocket",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "scheme": "ws",
+        "path": "/ws",
+        "query_string": urlencode({"session_token": token}).encode(),
+        "subprotocols": [],
+        "headers": [(b"authorization", b"Bearer sk-fixture")],
+        "client": ("127.0.0.1", 12345),
+        "server": ("test", 80),
+    }
+    incoming = iter(
+        [
+            {"type": "websocket.connect"},
+            {"type": "websocket.receive", "text": "Append the fixture note."},
+            {"type": "websocket.disconnect", "code": 1006},
+        ]
+    )
+    frames = []
+    turns = []
+    real_stream = client.stream_chat
+
+    def track_turn(message):
+        turn = real_stream(message)
+        turns.append(turn)
+        return turn
+
+    monkeypatch.setattr(client, "stream_chat", track_turn)
+
+    async def receive():
+        return next(incoming)
+
+    async def send(frame):
+        text = frame.get("text")
+        frames.append(text)
+        if text == "Append fixture complete.":
+            assert note.read_text(encoding="utf-8") == "once"
+            assert session.connection_count == 1
+            with pytest.raises(RuntimeError, match="active turn"):
+                await client.reset_conversation()
+            raise WebSocketDisconnect(1006)
+
+    async with client:
+        agent = await runner.initialize_client(client)
+        try:
+            async with asyncio.timeout(15):
+                await web_server.app(scope, receive, send)
+                assert frames[3:] == ["Append fixture complete."]
+                assert provider.turn_index == 2
+                assert session.connection_count == 0
+                assert not agent.execution_context.services.chat._turn_lock.locked()
+                async with AsyncClient(
+                    transport=ASGITransport(app=web_server.app), base_url="http://test"
+                ) as http:
+                    fresh = await http.post(
+                        "/chat/stream",
+                        headers={"Authorization": "Bearer sk-fixture"},
+                        json={"session_id": session.session_id, "message": "New fixture turn."},
+                    )
+                assert fresh.status_code == 200 and "Fresh fixture reply." in fresh.text
+                assert session.connection_count == 0
+        finally:
+            for turn in turns:
+                await turn.aclose()
+    assert note.read_text(encoding="utf-8") == "once"

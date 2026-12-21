@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
-from anyio import create_task_group
+from anyio import CancelScope, create_task_group
 from fastapi import WebSocketDisconnect
 from httpx import ASGITransport, AsyncClient
 
@@ -453,6 +453,226 @@ async def test_websocket_first_token_send_failure_releases_claim(web_app, monkey
     assert await store.count() == int(existing)
     if existing:
         assert session.connection_count == 0
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "send_failure",
+        "oserror_send",
+        "send_and_close_fail",
+        "cancel_send",
+        "cancel_pull",
+        "repeat_cancel",
+        "cancel_during_close",
+    ],
+)
+async def test_websocket_drains_turn_before_releasing_connection(web_app, caplog, stage):
+    from web.server import main
+
+    app, store = web_app
+    entered = asyncio.Event()
+    cleaning = asyncio.Event()
+    finish_cleanup = asyncio.Event()
+    cleaned = asyncio.Event()
+    turn_lock = asyncio.Lock()
+    request_scope = asyncio.get_running_loop().create_future()
+    frames = []
+    prompts = []
+    iterators = []
+    send_failures = {"send_failure", "oserror_send", "send_and_close_fail", "cancel_during_close"}
+
+    class Agent:
+        async def stream(self, prompt):
+            async with turn_lock:
+                prompts.append(prompt)
+                if prompt == "fresh":
+                    yield SimpleNamespace(event_type="content", content="fresh reply")
+                    return
+                try:
+                    if stage == "cancel_pull":
+                        entered.set()
+                        await asyncio.Event().wait()
+                    yield SimpleNamespace(event_type="content", content="partial fixture")
+                finally:
+                    cleaning.set()
+                    await finish_cleanup.wait()
+                    cleaned.set()
+                    if stage == "send_and_close_fail":
+                        raise RuntimeError("fixture close failure")
+
+        def stream_chat(self, prompt):
+            # Hold a reference so GC cannot hide errors in iterator ownership.
+            iterator = self.stream(prompt)
+            iterators.append(iterator)
+            return iterator
+
+    session, _ = await store.add(WebSession("session", Agent(), connection_count=1))
+
+    async def send(frame):
+        if frame.get("text") != "partial fixture":
+            return
+        entered.set()
+        if stage == "oserror_send":
+            raise BrokenPipeError("fixture transport closed")
+        if stage in send_failures:
+            raise WebSocketDisconnect(1006)
+        await asyncio.Event().wait()
+
+    async def request():
+        with CancelScope() as scope:
+            request_scope.set_result(scope)
+            await _websocket(
+                app,
+                frames,
+                token=main._issue_session_token(session.session_id),
+                on_send=send,
+                messages=("interrupted",),
+            )
+
+    serving = asyncio.create_task(request())
+    cleanup_started = asyncio.create_task(cleaning.wait())
+    try:
+        async with asyncio.timeout(5):
+            await entered.wait()
+            if stage == "repeat_cancel":
+                serving.cancel()
+            elif stage not in send_failures:
+                (await request_scope).cancel()
+            await asyncio.wait((serving, cleanup_started), return_when=asyncio.FIRST_COMPLETED)
+            if stage in {"repeat_cancel", "cancel_during_close"}:
+                serving.cancel()
+                await asyncio.sleep(0)
+            assert not serving.done(), "connection finished before its turn cleanup"
+            assert cleaning.is_set() and turn_lock.locked()
+            assert session.connection_count == 2, "the serving connection still owns cleanup"
+            finish_cleanup.set()
+            if stage in {"repeat_cancel", "cancel_during_close"}:
+                with pytest.raises(asyncio.CancelledError):
+                    await serving
+            else:
+                await serving
+            assert cleaned.is_set() and not turn_lock.locked()
+            assert session.connection_count == 1
+            body_frames = [frame.get("text", "") for frame in frames[3:]]
+            assert body_frames == ([] if stage == "cancel_pull" else ["partial fixture"])
+            if stage == "send_and_close_fail":
+                assert "fixture close failure" in caplog.text
+
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as http:
+                fresh = await http.post(
+                    "/chat/stream",
+                    headers=_AUTH,
+                    json={"message": "fresh", "session_id": session.session_id},
+                )
+            assert fresh.status_code == 200 and "fresh reply" in fresh.text
+            assert session.connection_count == 1
+            assert prompts == ["interrupted", "fresh"]
+    finally:
+        finish_cleanup.set()
+        for task in (serving, cleanup_started):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(serving, cleanup_started, return_exceptions=True)
+        for iterator in iterators:
+            await iterator.aclose()
+
+
+@pytest.mark.parametrize("wake_close_first", [False, True])
+async def test_websocket_cancel_during_close_skips_completion_frame(web_app, wake_close_first):
+    from web.server import main
+
+    app, store = web_app
+    closing = asyncio.Event()
+    finish_close = asyncio.Event()
+    closed = asyncio.Event()
+    frames = []
+
+    class Chunks:
+        sent = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self.sent:
+                raise StopAsyncIteration
+            self.sent = True
+            return SimpleNamespace(content="answer")
+
+        async def aclose(self):
+            closing.set()
+            await finish_close.wait()
+            closed.set()
+
+    class Agent:
+        def stream_chat(self, _message):
+            return Chunks()
+
+    session, _ = await store.add(WebSession("session", Agent()))
+    request = asyncio.create_task(
+        _websocket(app, frames, token=main._issue_session_token("session"), messages=("turn",))
+    )
+    try:
+        async with asyncio.timeout(5):
+            await closing.wait()
+            if wake_close_first:
+                finish_close.set()
+                request.cancel()
+            else:
+                request.cancel()
+                await asyncio.sleep(0)
+                assert not request.done() and session.connection_count == 1
+                finish_close.set()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        assert closed.is_set()
+        assert [f.get("text") for f in frames[3:]] == ["answer"]
+        assert session.connection_count == 0
+    finally:
+        finish_close.set()
+        if not request.done():
+            request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
+
+
+async def test_websocket_host_can_cancel_blocked_completion_frame(web_app):
+    from web.server import main
+
+    app, store = web_app
+    sending_terminal = asyncio.Event()
+    release_terminal = asyncio.Event()
+
+    class Agent:
+        async def stream_chat(self, _message):
+            yield SimpleNamespace(content="answer")
+
+    session, _ = await store.add(WebSession("session", Agent()))
+
+    async def send(frame):
+        if frame.get("text") == "":
+            sending_terminal.set()
+            await release_terminal.wait()
+
+    request = asyncio.create_task(
+        _websocket(
+            app, [], token=main._issue_session_token("session"), on_send=send, messages=("turn",)
+        )
+    )
+    try:
+        async with asyncio.timeout(5):
+            await sending_terminal.wait()
+            request.cancel()
+            await asyncio.wait((request,))
+            assert request.cancelled()
+    finally:
+        release_terminal.set()
+        if not request.done():
+            request.cancel()
+        await asyncio.gather(request, return_exceptions=True)
+    assert session.connection_count == 0
 
 
 @pytest.mark.parametrize("websocket", [False, True])
