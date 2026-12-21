@@ -213,6 +213,22 @@ edit. A mock test is not live provider or C5 evidence.
   confirmed a tree-identical squash. The tested disconnect sequence is complete.
   Separate follow-ups: server-wide conversation-client isolation under VAS-06,
   real provider cancellation, deployment acceptance and durable continuation.
+- **VAS-06-readiness — LOCAL_PASS** (owner: coding agent, `fix/client-single-flight-readiness`,
+  based on `4fe197efa`): the API getter returned a provisional client, concurrent
+  callers constructed duplicate agents, and close could finish before cold startup.
+  GREEN: one shared framework startup attempt per cold cohort, no waiter cancels
+  another admitted waiter; the last waiter or close requests cancellation and
+  drains. A late or unready agent is closed without being published, even if the
+  factory clears its cancellation. Real authenticated ASGI and client fixtures
+  verify readiness, no abandoned prompt dispatch, shared failure and fresh retry.
+  GLM-5.4 review found close could interrupt cleanup after failed context setup;
+  RED/GREEN now pins that cleanup completing before disposal. 356 focused
+  readiness/contract tests passed after the fix; 427 API/dispatch tests passed
+  before it. The wider local framework run timed out in the legacy shim area;
+  separate shim runs on both trees also timed out. This is cooperative cleanup,
+  not shared-session isolation, public contract or authorization changes, restart
+  acceptance, or FEP-0039 acceptance. Next: review the revised exact patch with
+  GLM-5.4 and qualify hosted CI on that head.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
@@ -378,8 +394,8 @@ edit. A mock test is not live provider or C5 evidence.
   Hosted CI `50669766038` and Python 3.12 verticals `50669765899` passed; squash
   tree identical to reviewed head. Open: held-out cases and counterbalanced lenses
   before any calibration claim.
-- **BOARD-06 — LOCAL_PASS** (owner: coding agent, `test/board-held-out-calibration`,
-  based on `1c592490c`): separate six-packet held-out corpus, both lens assignments
+- **BOARD-06 — MERGED** ([#2104](https://github.com/anvai-labs/victor/pull/2104),
+  `4fe197efa`, 2026-12-21; not released): separate six-packet held-out corpus, both lens assignments
   on each packet, and per-seat/per-verdict diagnostics plus paired-label counts.
   RED: no selectable held-out corpus or bounded pair/rotation scoring. GREEN:
   190 affected tests including established loopback provider fixtures; 56 selected,
@@ -387,8 +403,12 @@ edit. A mock test is not live provider or C5 evidence.
   and unavailable seats stop calibration; no answer keys in reviewer prompts.
   At most 24 reviewer invocations with exactly two routes and explicit live opt-in.
   Default smoke, production board prompt and pinned policy unchanged. No live
-  calibration or causal claim about lens effects. Next: independently review the
-  exact patch with GLM-5.4, qualify the PR once on hosted CI and verify the squash tree.
+  calibration or causal claim about lens effects. Exact head `be3d50562` passed
+  GLM-5.4 review, [CI](https://github.com/anvai-labs/victor/actions/runs/50740066276)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50740066202)
+  against `1c592490c`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2104#issuecomment-7903506005)
+  confirmed a tree-identical squash. A bounded live run with two operator-approved
+  distinct routes remains separate from the shipped tooling and release gates.
 - **RUNTIME-01 — MERGED** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
   one PR with BOARD-04. Baseline startup KPI, characterize selected profile vs
   default validation, embedding outages and optional capability behavior. Design
@@ -3902,7 +3922,7 @@ VAS-17 released-foundation and C5 gates remain unchanged.
 | VAS-05h | Stop outbound protected-event delivery before /ws authentication | VAS-05g | ✅ MERGED | [#1773](https://github.com/anvai-labs/victor/pull/1773) squash `adcc6e1ff`, branch `fix/ws-broadcast-auth`, baseline `17a8b197f`. Real-route RED: unauthenticated /ws socket received tool-approval broadcasts on a keyed server. `_broadcast_ws` recipient admission (auth-handshake required on keyed servers; keyless unchanged) + bounded total handshake window closing pending sockets (1008). Owner 13/13 GREEN incl. authorized delivery, keyless compat, drip-bypass negative; affected API suites 272 passed; lint/type/collect clean. Scoped subscription ownership remains VAS-05c/VAS-06 |
 | VAS-05i | Enforce required sandbox policy at canonical tool dispatch | VAS-05h | ✅ MERGED | [#1774](https://github.com/anvai-labs/victor/pull/1774), `927b568ff`; Branch `feat/sandbox-required-policy`, baseline `adcc6e1ff`. RED: enabled-but-unavailable sandbox still spawned the child (fail-open). `SandboxPolicy` disabled/preferred/required in `SandboxSettings` (legacy bool → preferred); `resolve_sandbox_backend` raises typed `SandboxRequiredUnavailableError` under required; `run_command`/`run_command_async`/`bash.shell` refuse with structured `SANDBOX_REQUIRED` result, zero spawns. Owner 31 passed; tools 3,702 + workflows 1,380 + core mirror 39 passed; lint/type/collect clean. Direct-spawn convergence and `workflows/isolation.py` policy awareness recorded as follow-ups |
 | VAS-05j | Owner-scoped broadcast delivery (cross-owner denial) | VAS-05i | ✅ MERGED | [#1775](https://github.com/anvai-labs/victor/pull/1775), `5017f3511`. Branch `feat/owner-scoped-broadcast`, baseline `927b568ff`. RED: bob's tool-approval event delivered to alice's authenticated socket. Auth dep records `request.state.client_id`; `_broadcast_ws`/`_broadcast_agent_event` take explicit `owner_client_id`; tool/workflow/team routes bind it; execution state records owner at start; unbound internal broadcasts keep all-authenticated (guard test). API surface 275 passed; lint/type/collect clean. BackgroundAgentManager principal threading, cross-owner READ and scoped subscriptions remain open |
-| VAS-06 | Canonical session ownership and bounded admission | VAS-05b | IN REVIEW | Bounded-delivery half in review: [#1980](https://github.com/anvai-labs/victor/pull/1980) branch `fix/vas0610-subscriber-queues`, baseline `b1d584955`. `_broadcast_ws` no longer awaits recipient sockets: per-client bounded outbound queues (default 256, `server_ws_delivery_queue_size`) drained by per-client sender tasks with a send deadline (default 10s, `server_ws_send_deadline_seconds`); overflow sheds only DECLARED nonessential progress (inverted allowlist — agent_event essential unless in `_NONESSENTIAL_AGENT_EVENTS`, so BackgroundAgentManager terminal variants and future types are never shed); essential overflow disconnects the slow client (1013) and records `_ws_delivery_gaps`; single-writer invariant routes all /ws response frames through the same queue; keyed servers defer delivery registration until auth success. Owner 26 tests RED-first; API+security 1165 passed; adversarial review fixes (terminal allowlist inversion, single-writer, flat env knobs) in-commit. Owner-binding half LANDED (#1986, 2026-11-20): the /ws/events EventBridge transport now binds the transport-verified principal to each subscription record at registration (immutable; the WS auth dependency stamps `websocket.state.client_id`) and rechecks every protected event against the stored resource owner + live registration at delivery (fail closed for unbound clients; ended leases never consulted; replay owner-scoped) — two-principals-simultaneous on both /ws and /ws/events. Remaining (VAS-06 proper): scoped subscription/session ownership — principal/workspace scoping, concurrent-turn policy, pre-initialization admission, restart contract |
+| VAS-06 | Canonical session ownership and bounded admission | VAS-05b | IN REVIEW | Bounded delivery LANDED ([#1980](https://github.com/anvai-labs/victor/pull/1980), `baa36592e`): branch `fix/vas0610-subscriber-queues`, baseline `b1d584955`. `_broadcast_ws` no longer awaits recipient sockets: per-client bounded outbound queues (default 256, `server_ws_delivery_queue_size`) drained by per-client sender tasks with a send deadline (default 10s, `server_ws_send_deadline_seconds`); overflow sheds only DECLARED nonessential progress (inverted allowlist — agent_event essential unless in `_NONESSENTIAL_AGENT_EVENTS`, so BackgroundAgentManager terminal variants and future types are never shed); essential overflow disconnects the slow client (1013) and records `_ws_delivery_gaps`; single-writer invariant routes all /ws response frames through the same queue; keyed servers defer delivery registration until auth success. Owner 26 tests RED-first; API+security 1165 passed; adversarial review fixes (terminal allowlist inversion, single-writer, flat env knobs) in-commit. Owner-binding half LANDED (#1986, 2026-11-20): the /ws/events EventBridge transport now binds the transport-verified principal to each subscription record at registration (immutable; the WS auth dependency stamps `websocket.state.client_id`) and rechecks every protected event against the stored resource owner + live registration at delivery (fail closed for unbound clients; ended leases never consulted; replay owner-scoped) — two-principals-simultaneous on both /ws and /ws/events. Remaining (VAS-06 proper): scoped subscription/session ownership — principal/workspace scoping, concurrent-turn policy, pre-initialization admission, restart contract |
 | VAS-07 | Durable run admission, identity and status | VAS-06 | TODO | Reuse existing durable owners; same-key dedup/content conflict, reliable dispatch and honest recorded outcomes |
 | VAS-08 | Canonical FastAPI composition and web compatibility entry point | VAS-03, VAS-06, VAS-07 | TODO | One route/service owner; port web wire/session behavior, preserve supported old requests and startup entry points |
 | VAS-09 | Authoritative schemas and generated shared TS SDK | VAS-08 | TODO | OpenAPI/event schema generation, runtime boundary validation, deterministic generation and compatibility tests |

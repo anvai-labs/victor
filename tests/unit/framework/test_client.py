@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -69,6 +70,101 @@ async def test_victor_client_does_not_clobber_profile_with_settings_defaults() -
         session_config=config,
         _container=container,
     )
+
+
+async def test_cold_initialization_is_shared_even_if_the_initiating_waiter_cancels(monkeypatch):
+    client = VictorClient(SessionConfig(), container=ServiceContainer())
+    constructing = asyncio.Event()
+    release = asyncio.Event()
+    agent = SimpleNamespace(close=AsyncMock())
+
+    async def construct(**_):
+        constructing.set()
+        await release.wait()
+        return agent
+
+    create = AsyncMock(side_effect=construct)
+    monkeypatch.setattr(Agent, "create", create)
+    first = asyncio.create_task(client.initialize())
+    survivors = []
+    try:
+        async with asyncio.timeout(5):
+            await constructing.wait()
+            survivors = [asyncio.create_task(client.initialize()) for _ in range(2)]
+            await asyncio.sleep(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            assert not any(task.done() for task in survivors)
+            release.set()
+            assert all(result is agent for result in await asyncio.gather(*survivors))
+            assert await client.initialize() is agent
+        create.assert_awaited_once()
+    finally:
+        release.set()
+        await asyncio.gather(first, *survivors, return_exceptions=True)
+        await client.close()
+    agent.close.assert_awaited_once()
+
+
+async def test_cold_waiters_share_failure_before_a_later_explicit_retry(monkeypatch):
+    client = VictorClient(SessionConfig(), container=ServiceContainer())
+    constructing = asyncio.Event()
+    release = asyncio.Event()
+    agent = SimpleNamespace(close=AsyncMock())
+    failing = True
+
+    async def construct(**_):
+        constructing.set()
+        await release.wait()
+        if failing:
+            raise RuntimeError("fixture startup failure")
+        return agent
+
+    create = AsyncMock(side_effect=construct)
+    monkeypatch.setattr(Agent, "create", create)
+    waiters = [asyncio.create_task(client.initialize()) for _ in range(2)]
+    try:
+        async with asyncio.timeout(5):
+            await constructing.wait()
+            release.set()
+            results = await asyncio.gather(*waiters, return_exceptions=True)
+            assert all(isinstance(result, RuntimeError) for result in results)
+            assert all(str(result) == "fixture startup failure" for result in results)
+            create.assert_awaited_once()
+            assert client._agent is None
+            failing = False
+            assert await client.initialize() is agent
+            assert create.await_count == 2
+    finally:
+        release.set()
+        await asyncio.gather(*waiters, return_exceptions=True)
+        await client.close()
+
+
+async def test_context_setup_failure_closes_unready_agent_without_publishing_it(monkeypatch):
+    client = VictorClient(SessionConfig(), container=ServiceContainer())
+
+    class UnreadyAgent:
+        close = AsyncMock()
+
+        @property
+        def execution_context(self):
+            raise RuntimeError("fixture context failed")
+
+    unready = UnreadyAgent()
+    ready = SimpleNamespace(close=AsyncMock())
+    monkeypatch.setattr(Agent, "create", AsyncMock(side_effect=[unready, ready]))
+    try:
+        with pytest.raises(RuntimeError, match="fixture context failed"):
+            await client.initialize()
+        unready.close.assert_awaited_once()
+        assert client._agent is None
+        assert await client.initialize() is ready
+    finally:
+        await client.close()
+    unready.close.assert_awaited_once()
+    ready.close.assert_awaited_once()
 
 
 def test_session_config_normalizes_provider_override_and_applies_endpoint() -> None:

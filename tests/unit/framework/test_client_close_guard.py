@@ -18,10 +18,14 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from victor.core.container import ServiceContainer
 from victor.framework import client as client_mod
+from victor.framework.agent import Agent
 from victor.framework.client import VictorClient
 from victor.framework.session_config import SessionConfig
 
@@ -79,6 +83,96 @@ async def test_close_force_proceeds_after_drain_timeout(monkeypatch, caplog):
 
     assert 0.3 <= elapsed < 2.0, "close() should force-proceed after the drain timeout"
     assert any("still active after drain timeout" in r.message for r in caplog.records)
+
+
+async def test_close_drains_cold_construction_before_teardown_and_rejects_restart(monkeypatch):
+    container = ServiceContainer()
+    client = VictorClient(SessionConfig(), container=container)
+    started = asyncio.Event()
+    unwinding = asyncio.Event()
+    release = asyncio.Event()
+    agent = SimpleNamespace(close=AsyncMock())
+
+    async def construct(**_):
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            unwinding.set()
+            await release.wait()
+        # A factory can return its acquired agent while unwinding cancellation.
+        return agent
+
+    create = AsyncMock(side_effect=construct)
+    monkeypatch.setattr(Agent, "create", create)
+    initializer = asyncio.create_task(client.initialize())
+    closing = None
+    cleanup = None
+    try:
+        async with asyncio.timeout(5):
+            await started.wait()
+            closing = asyncio.create_task(client.close())
+            cleanup = asyncio.create_task(unwinding.wait())
+            done, _ = await asyncio.wait((closing, cleanup), return_when=asyncio.FIRST_COMPLETED)
+            assert cleanup in done and not closing.done()
+            assert not container._disposed
+            release.set()
+            with pytest.raises(RuntimeError, match="closing"):
+                await initializer
+            await closing
+            assert container._disposed
+            with pytest.raises(RuntimeError, match="closing"):
+                await client.initialize()
+        create.assert_awaited_once()
+        agent.close.assert_awaited_once()
+    finally:
+        release.set()
+        if cleanup is not None and not cleanup.done():
+            cleanup.cancel()
+        await asyncio.gather(
+            *(task for task in (initializer, closing, cleanup) if task), return_exceptions=True
+        )
+        await client.close()
+
+
+async def test_close_waits_for_failed_context_cleanup_without_interrupting_it(monkeypatch):
+    container = ServiceContainer()
+    client = VictorClient(SessionConfig(), container=container)
+    cleanup_started = asyncio.Event()
+    release = asyncio.Event()
+    cleaned = asyncio.Event()
+
+    class UnreadyAgent:
+        @property
+        def execution_context(self):
+            raise RuntimeError("fixture context failed")
+
+        async def close(self):
+            cleanup_started.set()
+            await release.wait()
+            assert not container._disposed
+            cleaned.set()
+
+    monkeypatch.setattr(Agent, "create", AsyncMock(return_value=UnreadyAgent()))
+    initializer = asyncio.create_task(client.initialize())
+    closing = None
+    try:
+        async with asyncio.timeout(5):
+            await cleanup_started.wait()
+            closing = asyncio.create_task(client.close())
+            await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(RuntimeError, match="fixture context failed"):
+                await initializer
+            await closing
+        assert cleaned.is_set()
+        assert container._disposed
+    finally:
+        release.set()
+        await asyncio.gather(
+            *(task for task in (initializer, closing) if task), return_exceptions=True
+        )
+        await client.close()
 
 
 async def test_close_is_fast_when_no_active_streams():
