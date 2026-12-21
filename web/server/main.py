@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import inspect
 import logging
 import asyncio
 import uuid
@@ -9,7 +10,7 @@ import tempfile
 import time
 import os
 from datetime import datetime, timezone
-from typing import AsyncIterator, Callable, Dict, Any, Optional, Tuple
+from typing import AsyncIterator, Callable, Coroutine, Dict, Any, Optional, Tuple
 from anyio import CancelScope
 from pydantic import BaseModel
 from fastapi import (
@@ -376,16 +377,40 @@ async def render_d2(
     return Response(content=svg, media_type="image/svg+xml")
 
 
+async def _finish_session_cleanup(cleanup: Coroutine[Any, Any, None]) -> None:
+    """Drain accepted session cleanup without forwarding requester cancellation."""
+    with CancelScope(shield=True):
+        task = asyncio.create_task(cleanup)
+        cancelled = None
+        while not task.done():
+            try:
+                await asyncio.wait((task,))
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        task.result()
+        if cancelled is not None:
+            raise cancelled
+
+
 async def _shutdown_session_agent(session: WebSession) -> None:
-    """Best-effort agent/provider teardown for a removed session."""
+    """Close the runtime through its public owner; keep the legacy adapter fallback."""
     try:
         agent = session.agent
+        close = getattr(agent, "close", None)
+        if inspect.iscoroutinefunction(close):
+            await close()
+            return
         if hasattr(agent, "shutdown"):
             await agent.shutdown()
         if hasattr(agent, "provider"):
             await agent.provider.close()
-    except Exception as e:
-        logger.warning(f"Error shutting down agent for session {session.session_id}: {e}")
+    except Exception:
+        logger.warning("Failed to close removed web session %s", session.session_id, exc_info=True)
+
+
+async def _close_removed_sessions(sessions: list[WebSession]) -> None:
+    for session in sessions:
+        await _shutdown_session_agent(session)
 
 
 async def heartbeat_loop(websocket: WebSocket, store: SessionStore, scope: SessionScope) -> None:
@@ -408,6 +433,7 @@ async def heartbeat_loop(websocket: WebSocket, store: SessionStore, scope: Sessi
 async def cleanup_idle_sessions() -> None:
     """Background task to clean up idle sessions to prevent memory leaks."""
     logger.info("Starting idle session cleanup task")
+    store = SESSION_STORE
     try:
         while True:
             try:
@@ -416,13 +442,11 @@ async def cleanup_idle_sessions() -> None:
                 # Removal (with token revocation) is atomic in the store; agent
                 # shutdown happens out here so a slow shutdown can't block
                 # connects/heartbeats the way the old inline lock did.
-                expired = await SESSION_STORE.pop_idle(SESSION_IDLE_TIMEOUT)
-                for session in expired:
-                    logger.info(f"Cleaning up idle session: {session.session_id}")
-                    await _shutdown_session_agent(session)
-
+                expired = await store.pop_idle(SESSION_IDLE_TIMEOUT)
                 if expired:
-                    logger.info(f"Cleaned up {len(expired)} idle sessions")
+                    # Once removed, only this batch owns the clients. Shutdown
+                    # must let the batch finish even if it cancels the sweeper.
+                    await _finish_session_cleanup(_close_removed_sessions(expired))
 
             except Exception as e:
                 logger.error(f"Error in cleanup task: {e}", exc_info=True)
@@ -441,26 +465,20 @@ async def startup_event() -> None:
     logger.info("Server started successfully with background tasks tracked")
 
 
+async def _stop_web_sessions(store: SessionStore) -> None:
+    tasks = tuple(_background_tasks)
+    _background_tasks.clear()
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    await _close_removed_sessions(await store.pop_all())
+
+
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
-    """Clean up background tasks and sessions on server shutdown."""
-    logger.info("Shutting down background tasks...")
-
-    # Cancel all background tasks gracefully
-    for task in _background_tasks:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-    # Clean up all active sessions (state cleared atomically; agents shut down
-    # outside the store's critical section).
-    for session in await SESSION_STORE.pop_all():
-        await _shutdown_session_agent(session)
-        logger.info(f"Closed session {session.session_id} during shutdown")
-
-    logger.info("Shutdown complete - all tasks and sessions cleaned up")
+    """Stop sweeping, drain removed sessions, then retire the remaining clients."""
+    await _finish_session_cleanup(_stop_web_sessions(SESSION_STORE))
 
 
 @app.get("/health")
@@ -534,18 +552,7 @@ async def _open_web_session(
     finally:
         if not adopted:
             # Keep the capacity slot through close, including on request cancellation.
-            with CancelScope(shield=True):
-                cleanup = asyncio.create_task(_discard_unadmitted_client(store, reservation, agent))
-                cancelled = None
-                while not cleanup.done():
-                    try:
-                        await asyncio.wait((cleanup,))
-                    except asyncio.CancelledError as exc:
-                        # A concurrent raw Task.cancel() must neither interrupt nor detach cleanup.
-                        cancelled = exc
-                cleanup.result()
-                if cancelled is not None:
-                    raise cancelled
+            await _finish_session_cleanup(_discard_unadmitted_client(store, reservation, agent))
 
 
 class ChatStreamRequest(BaseModel):
