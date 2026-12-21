@@ -65,6 +65,51 @@ class TestInMemorySessionStore:
             await store.add(_session("s3"))
         assert await store.count() == 2
 
+    async def test_request_owned_reservation_shares_cap_and_survives_scoped_lease_time(self):
+        now = [0.0]
+        store = InMemorySessionStore(
+            max_sessions=1, reservation_lease_seconds=1, clock=lambda: now[0]
+        )
+        reservation = await store.reserve_legacy_session()
+        session_id = reservation.scope.session_id
+        now[0] += 2
+        assert await store.active_count() == 0
+        assert await store.count() == 1
+        assert not await store.has_capacity()
+        assert await store.acquire_connection(session_id) is None
+        with pytest.raises(SessionLimitReached):
+            await store.reserve_scope("another", "workspace")
+        with pytest.raises(SessionLimitReached):
+            await store.add(_session("another"))
+        with pytest.raises(SessionReservationInvalid):
+            await store.add(_session(session_id))
+
+        agent = object()
+        session = await store.complete_initialization(
+            reservation, agent, connect=True, session_token="token"
+        )
+        await store.discard_reservation(reservation)
+        assert await store.get(session_id) is session
+        assert session.connection_count == 1 and session.agent is agent
+        assert await store.count() == await store.active_count() == 1
+        assert store._tokens == {"token": session_id}
+
+    @pytest.mark.parametrize("pop_all", [False, True])
+    async def test_discarded_request_cannot_publish_late(self, pop_all):
+        store = InMemorySessionStore(max_sessions=1)
+        reservation = await store.reserve_legacy_session()
+        if pop_all:
+            assert await store.pop_all() == []
+        else:
+            await store.discard_reservation(reservation)
+        successor = await store.reserve_legacy_session()
+        await store.discard_reservation(reservation)
+        with pytest.raises(SessionReservationInvalid):
+            await store.complete_initialization(reservation, object())
+        assert not await store.has_capacity()
+        await store.discard_reservation(successor)
+        assert await store.count() == 0
+
     async def test_duplicate_add_returns_existing_not_created(self):
         store = InMemorySessionStore(max_sessions=5)
         original, _ = await store.add(_session("s1"))

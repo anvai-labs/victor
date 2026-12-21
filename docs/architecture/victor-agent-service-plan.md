@@ -234,8 +234,8 @@ edit. A mock test is not live provider or C5 evidence.
   isolation, public contract or authorization changes, restart or FEP-0039 acceptance.
   Next: qualify runtime replacement during an existing API configuration change at
   `VictorFastAPIServer.update_session_config`, separately from scoped admission.
-- **VAS-06-replacement — LOCAL_PASS** (owner: coding agent, `fix/api-runtime-replacement`,
-  based on `34a863298`): RED on model/profile/mode replacement disposing the application
+- **VAS-06-replacement — MERGED** ([#2106](https://github.com/anvai-labs/victor/pull/2106),
+  `b93303028`, 2026-12-21; not released): RED on model/profile/mode replacement disposing the application
   container, premature buffered teardown, interrupted cutover, failure publication,
   and duplicate legacy shutdown. GREEN: runtime-private containers keep the application
   event bus and existing sticky operator; a cutover refuses overlap, retires once,
@@ -243,10 +243,25 @@ edit. A mock test is not live provider or C5 evidence.
   buffered dispatch, failure, requester cancellation and lifespan exit. A review
   follow-up reproduced real orchestrator shutdown disconnecting the application bus
   and the legacy GraphQL reset bypassing retirement; both are now guarded, with
-  explicit runtime bus teardown preserved. 59 focused tests passed after the
-  follow-up; earlier broader passes were 436 API/dispatch and 188 framework/compiled
-  contracts. No new session/authorization API, forced-shutdown guarantee, durable
-  resume or release. Next: review the final exact diff with GLM-5.4 and qualify one PR.
+  explicit runtime bus teardown preserved. Final: 59 focused, 437 API/dispatch,
+  188 framework/compiled contracts, 234 guards and 43,194 collected (not executed).
+  The full local selection stalled, with an orchestrator owner timeout on both trees;
+  575 remaining selected tests passed separately. The full hosted selection was
+  unchanged and passed. GLM-5.4 reviewed exact head `c4147d843`; [CI](https://github.com/anvai-labs/victor/actions/runs/50820833863)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50820833766)
+  passed against `34a863298`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2106#issuecomment-7915564005)
+  confirmed a tree-identical squash. No new session/authorization API, forced-shutdown
+  guarantee, durable resume or release.
+- **VAS-06-web-admission — LOCAL_PASS** (owner: coding agent, `fix/web-preinit-admission`,
+  baseline `b93303028`): both orderings of an authenticated SSE/WS cold-start race
+  admitted work beyond the last free slot; WS preload failure also leaked the client.
+  GREEN: one shared cap is reserved before construction and held through cooperative
+  abort cleanup; conversion publishes the ready client and its first connection
+  together. Existing sessions remain usable at capacity. The health active-session
+  count and legacy wire/resume behavior are preserved. 63 web/boundary tests passed,
+  including repeated host cancellation, handshake send failure and fresh retry.
+  This is process-local resource admission, not a startup deadline, scoped ownership,
+  concurrent-turn policy or restart behavior. Next: exact GLM-5.4 review and hosted CI.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):

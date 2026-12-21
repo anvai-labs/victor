@@ -32,7 +32,10 @@ from victor.framework.session_config import SessionConfig
 from victor.integrations.api.chat_sse_response import ChatSSEResponse
 from web.server.session_store import (
     InMemorySessionStore,
+    PrincipalSessionLimitReached,
     SessionLimitReached,
+    SessionReservation,
+    SessionReservationInvalid,
     SessionStore,
     WebSession,
     set_session_store,
@@ -114,7 +117,7 @@ CLEANUP_INTERVAL = 300  # 5 minutes
 MESSAGE_TIMEOUT = 300  # 5 minutes for receive timeout
 
 # Track background tasks for graceful shutdown
-_background_tasks = []
+_background_tasks: list[asyncio.Task[None]] = []
 
 
 def _get_bearer_token(raw_header: Optional[str]) -> Optional[str]:
@@ -462,7 +465,7 @@ async def health_check(_: None = Depends(_require_api_key)) -> dict[str, Any]:
     """Health check endpoint."""
     return {
         "status": "healthy",
-        "active_sessions": await SESSION_STORE.count(),
+        "active_sessions": await SESSION_STORE.active_count(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -472,7 +475,7 @@ async def issue_session_token(
     payload: SessionTokenRequest, _: None = Depends(_require_api_key)
 ) -> Dict[str, str]:
     """Issue a signed session token for WebSocket reuse."""
-    # Enforce session cap early (advisory; add() is the authoritative gate)
+    # Advisory only: issuing a token does not reserve a slot or start a client.
     if not payload.session_id and not await SESSION_STORE.has_capacity():
         raise HTTPException(status_code=429, detail="Session limit reached")
 
@@ -489,6 +492,61 @@ async def issue_session_token(
     token = _issue_session_token(session_id)
     await SESSION_STORE.bind_token(token, session_id)
     return {"session_token": token, "session_id": session_id}
+
+
+async def _send_session_token(websocket: WebSocket, token: str) -> None:
+    # Both forms are part of the legacy WebSocket handshake.
+    await websocket.send_text(f"[session] {token}")
+    await websocket.send_json({"type": "session", "token": token})
+
+
+async def _discard_unadmitted_client(
+    store: SessionStore, reservation: SessionReservation, agent: Optional[VictorClient]
+) -> None:
+    try:
+        if agent is not None:
+            await agent.close()
+    except Exception:
+        logger.warning("Failed to close an unadmitted chat client", exc_info=True)
+    finally:
+        await store.discard_reservation(reservation)
+
+
+async def _open_web_session(
+    store: SessionStore, websocket: Optional[WebSocket] = None
+) -> WebSession:
+    reservation = await store.reserve_legacy_session()
+    agent = None
+    adopted = False
+    try:
+        token = None
+        if websocket is not None:
+            token = _issue_session_token(reservation.scope.session_id)
+            await _send_session_token(websocket, token)
+        agent = VictorClient(SessionConfig())
+        await agent.initialize()
+        if websocket is not None:
+            await agent.start_embedding_preload()
+        session = await store.complete_initialization(
+            reservation, agent, connect=True, session_token=token
+        )
+        adopted = True
+        return session
+    finally:
+        if not adopted:
+            # Keep the capacity slot through close, including on request cancellation.
+            with CancelScope(shield=True):
+                cleanup = asyncio.create_task(_discard_unadmitted_client(store, reservation, agent))
+                cancelled = None
+                while not cleanup.done():
+                    try:
+                        await asyncio.wait((cleanup,))
+                    except asyncio.CancelledError as exc:
+                        # A concurrent raw Task.cancel() must neither interrupt nor detach cleanup.
+                        cancelled = exc
+                cleanup.result()
+                if cancelled is not None:
+                    raise cancelled
 
 
 class ChatStreamRequest(BaseModel):
@@ -516,34 +574,15 @@ async def chat_stream(
         session = await store.acquire_connection(payload.session_id)
         if session is None:
             raise HTTPException(status_code=404, detail="Session not found")
-        agent = session.agent
-        session_id = payload.session_id
     else:
-        if not await store.has_capacity():
-            raise HTTPException(status_code=429, detail="Session limit reached")
-        agent = VictorClient(SessionConfig())
-        session_id = str(uuid.uuid4())
-        created = False
         try:
-            await agent.initialize()
-            session, created = await store.add(
-                WebSession(session_id=session_id, agent=agent, connection_count=1)
-            )
-        except SessionLimitReached as exc:
+            session = await _open_web_session(store)
+        except (SessionLimitReached, PrincipalSessionLimitReached) as exc:
             raise HTTPException(status_code=429, detail="Session limit reached") from exc
-        finally:
-            if not created:
-                # The client belongs to this request until the store adopts it.
-                with CancelScope(shield=True):
-                    try:
-                        await agent.close()
-                    except Exception:
-                        logger.warning("Failed to close an unadmitted chat client", exc_info=True)
-        if not created:
-            session = await store.acquire_connection(session_id)
-            if session is None:
-                raise HTTPException(status_code=404, detail="Session not found")
-            agent = session.agent
+        except SessionReservationInvalid as exc:
+            raise HTTPException(status_code=503, detail="Session no longer available") from exc
+    agent = session.agent
+    session_id = session.session_id
 
     async def event_source() -> AsyncIterator[str]:
         async with aclosing_if_supported(stream_sse(agent, payload.message)) as frames:
@@ -639,9 +678,8 @@ async def rl_stats(_: None = Depends(_require_api_key)) -> Dict[str, Any]:
 async def websocket_endpoint(websocket: WebSocket) -> None:
     """Enhanced WebSocket endpoint with heartbeat, timeout, and error handling."""
     session_id = None
-    session_token: Optional[str] = None
     heartbeat_task = None
-    session_initialized = False  # Track if we successfully initialized session
+    store = SESSION_STORE
 
     try:
         # API key validation (FastAPI deps not available for websockets)
@@ -660,80 +698,27 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         incoming_token = websocket.query_params.get("session_token")
         parsed = _parse_session_token(incoming_token) if incoming_token else None
 
-        if parsed:
-            candidate_session_id, _issued = parsed
-            if await SESSION_STORE.contains(candidate_session_id):
-                session_id = candidate_session_id
-                session_token = incoming_token
-
-        if not session_id:
-            # Enforce max sessions before creating a new one (advisory pre-check;
-            # SESSION_STORE.add() enforces the cap atomically below)
-            if not await SESSION_STORE.has_capacity():
+        session = await store.acquire_connection(parsed[0]) if parsed else None
+        if session is not None:
+            session_id = session.session_id
+            if incoming_token:
+                await _send_session_token(websocket, incoming_token)
+        else:
+            try:
+                session = await _open_web_session(store, websocket)
+                session_id = session.session_id
+            except (SessionLimitReached, PrincipalSessionLimitReached):
                 await websocket.send_text("[error] Session limit reached, try later.")
                 await websocket.close(code=1013, reason="Session limit reached")
                 return
-            session_id = str(uuid.uuid4())
-            session_token = _issue_session_token(session_id)
-
-        try:
-            # Send session token as both legacy text and JSON for client compatibility
-            if session_token:
-                await websocket.send_text(f"[session] {session_token}")
-                await websocket.send_json({"type": "session", "token": session_token})
-        except WebSocketDisconnect:
-            logger.info("WebSocket disconnected before session handshake.")
-            return
-
-        # Create or retrieve the session. Agent construction happens OUTSIDE
-        # the store's critical section — a cold VictorClient.initialize() must
-        # never block other connects or heartbeats (the old inline lock did).
-        session = await SESSION_STORE.acquire_connection(session_id)
-        if session is not None:
-            agent = session.agent
-            session_token = session.session_token or session_token
-            logger.info(
-                f"Reusing existing agent for session {session_id} "
-                f"(connection #{session.connection_count})"
-            )
-            session_initialized = True
-        else:
-            try:
-                agent = VictorClient(SessionConfig())
-                await agent.initialize()
-
-                # Trigger background embedding preload so first user turn
-                # does not pay the warm-up cost.
-                await agent.start_embedding_preload()
-
-                session, created = await SESSION_STORE.add(
-                    WebSession(
-                        session_id=session_id,
-                        agent=agent,
-                        session_token=session_token,
-                        connection_count=1,
-                    )
-                )
-                if not created:
-                    # A concurrent connect for the same session won the race —
-                    # use its agent and discard our duplicate.
-                    await _shutdown_session_agent(WebSession(session_id=session_id, agent=agent))
-                    agent = session.agent
-                    await SESSION_STORE.acquire_connection(session_id)
-                logger.info(
-                    f"Created new VictorClient for session {session_id} with preload started."
-                )
-                session_initialized = True
-            except SessionLimitReached:
-                await _shutdown_session_agent(WebSession(session_id=session_id, agent=agent))
-                await websocket.send_text("[error] Session limit reached, try later.")
-                await websocket.close(code=1013, reason="Session limit reached")
+            except WebSocketDisconnect:
                 return
             except Exception as e:
                 logger.error(f"Failed to create VictorClient: {e}", exc_info=True)
                 await websocket.send_text(f"[error] Could not initialize agent: {str(e)}")
                 await websocket.close(code=1011, reason="Agent initialization failed")
                 return
+        agent = session.agent
 
         # Start heartbeat loop
         heartbeat_task = asyncio.create_task(heartbeat_loop(websocket, session_id))
@@ -756,7 +741,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     continue
 
                 # Update last activity
-                await SESSION_STORE.touch(session_id)
+                await store.touch(session_id)
 
                 # Handle special commands
                 if user_message.strip() == "__reset_session__":
@@ -809,9 +794,9 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             except asyncio.CancelledError:
                 pass
 
-        # Update connection count (only if we successfully initialized)
-        if session_id and session_initialized:
-            await SESSION_STORE.release_connection(session_id)
+        if session_id is not None:
+            with CancelScope(shield=True):
+                await store.release_connection(session_id)
             logger.debug(f"Session {session_id}: Connection released")
 
         logger.info(f"Session {session_id}: WebSocket connection closed and cleaned up.")
