@@ -530,3 +530,133 @@ async def test_websocket_send_failure_after_real_append_keeps_session_reusable(
             for turn in turns:
                 await turn.aclose()
     assert note.read_text(encoding="utf-8") == "once"
+
+
+async def test_web_session_serializes_sse_and_websocket_and_retires_client(
+    monkeypatch, local_runners
+):
+    from urllib.parse import urlencode
+
+    from httpx import ASGITransport, AsyncClient
+
+    from web.server import main as web_server
+    from web.server.session_store import InMemorySessionStore, WebSession
+
+    first_pulled = asyncio.Event()
+    release_first = asyncio.Event()
+    ws_entered = asyncio.Event()
+
+    class Provider(ModeProbeProvider):
+        closes = 0
+
+        async def _observe(self, messages):
+            if self.turn_index == 0:
+                first_pulled.set()
+                await release_first.wait()
+            await super()._observe(messages)
+
+        async def close(self):
+            self.closes += 1
+
+    provider = Provider([TurnScript(content="Four."), TurnScript(content="Six.")])
+    runner, client = local_runners("review", provider, stream=True)
+    store = InMemorySessionStore(max_sessions=2)
+    session, _ = await store.add(WebSession("shared-turns", client))
+    monkeypatch.setattr(web_server, "SESSION_STORE", store)
+    monkeypatch.setattr(web_server, "_background_tasks", [])
+    monkeypatch.setattr(web_server, "API_KEY", "sk-fixture")
+    token = web_server._issue_session_token(session.session_id)
+    headers = {"Authorization": "Bearer sk-fixture"}
+    original_stream = client.stream_chat
+
+    async def stream_chat(message):
+        async with aclosing(original_stream(message)) as chunks:
+            ws_entered.set()
+            async for chunk in chunks:
+                yield chunk
+
+    monkeypatch.setattr(client, "stream_chat", stream_chat)
+
+    async def socket_turn(message):
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0", "spec_version": "2.4"},
+            "scheme": "ws",
+            "path": "/ws",
+            "subprotocols": [],
+            "query_string": urlencode({"session_token": token}).encode(),
+            "headers": [(b"authorization", b"Bearer sk-fixture")],
+        }
+        incoming = iter(
+            [{"type": "websocket.connect"}, {"type": "websocket.receive", "text": message}]
+        )
+        closed = asyncio.Event()
+        frames = []
+
+        async def receive():
+            frame = next(incoming, None)
+            if frame is not None:
+                return frame
+            await closed.wait()
+            return {"type": "websocket.disconnect", "code": 1000}
+
+        async def send(frame):
+            text = frame.get("text")
+            frames.append(text)
+            if text in {"", "[session] reset"}:
+                closed.set()
+
+        await web_server.app(scope, receive, send)
+        return frames[3:]
+
+    await runner.initialize_client(client)
+    tasks = []
+    try:
+        async with (
+            asyncio.timeout(20),
+            AsyncClient(
+                transport=ASGITransport(app=web_server.app), base_url="http://test", headers=headers
+            ) as http,
+        ):
+            first = asyncio.create_task(
+                http.post(
+                    "/chat/stream",
+                    json={"message": "What is 2 plus 2?", "session_id": session.session_id},
+                )
+            )
+            tasks.append(first)
+            await first_pulled.wait()
+            before_reset = await client.get_messages()
+            denied = await socket_turn("__reset_session__")
+            assert len(denied) == 1 and "active turn" in denied[0]
+            assert await client.get_messages() == before_reset
+            assert session.connection_count == 1
+
+            second = asyncio.create_task(socket_turn("What is 3 plus 3?"))
+            tasks.append(second)
+            await ws_entered.wait()
+            assert provider.turn_index == 0 and not second.done()
+            assert session.connection_count == 2
+            session.last_activity = 0.0
+            assert await store.pop_idle(1) == []
+
+            release_first.set()
+            response = await first
+            assert response.status_code == 200 and "Four." in response.text
+            assert await second == ["Six.", ""]
+            assert session.connection_count == 0
+            assert await socket_turn("__reset_session__") == ["[session] reset"]
+            assert await client.get_messages(role="user") == []
+
+        await web_server.shutdown_event()
+        assert await store.count() == 0
+        assert client._container is None
+        assert provider.closes == 1
+    finally:
+        release_first.set()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if client._container is not None:
+            await client.close()

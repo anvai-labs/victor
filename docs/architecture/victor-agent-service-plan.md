@@ -316,8 +316,8 @@ edit. A mock test is not live provider or C5 evidence.
   confirmed a tree-identical squash. Next: qualify normal receive ownership when
   a WebSocket peer disconnects during a quiet pull; keep queued-message compatibility
   and reset/turn conflict decisions separate from FEP acceptance.
-- **VAS-06-web-quiet-disconnect — LOCAL_PASS** (owner: coding agent,
-  `fix/websocket-quiet-disconnect`, baseline `a9fc57cb2`): RED for a quiet turn
+- **VAS-06-web-quiet-disconnect — MERGED** ([#2113](https://github.com/anvai-labs/victor/pull/2113),
+  `dad8011aa`, 2026-12-21; not released): RED for a quiet turn
   retaining its connection after peer disconnect, and for the missing read-ahead.
   GREEN: while streaming, the route owns one pending ASGI receive. Disconnect
   cancels and drains the same turn owner; a received message is retained for
@@ -329,8 +329,30 @@ edit. A mock test is not live provider or C5 evidence.
   RED/GREEN guards data and terminal sends. The TCP WebSocket fixture reproduced
   the stall on base and verified a quiet pull after a real append, cooperative
   drain, and same-session SSE reuse without replay on the candidate. 108
-  web/boundary and dispatch tests passed. No new public turn policy, hard
-  cancellation, or release. Next: tool-free exact re-review and hosted CI.
+  web/boundary and dispatch tests passed, plus 62 selected, 20 compiled
+  HTTP/boundary and 234 guards; 43,227 collected (not executed). GLM-5.4 was quota
+  blocked; the operator-authorized fresh `openai-codex/gpt-6.2-sol` context
+  reviewed exact head `6eb9deb62` (same model, not independent corroboration).
+  [CI](https://github.com/anvai-labs/victor/actions/runs/50868866305) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50868865952)
+  passed against `a9fc57cb2`; [verification](https://github.com/anvai-labs/victor/pull/2113#issuecomment-7922662477)
+  confirmed a tree-identical squash. No new public turn policy, hard cancellation,
+  or release. Next: document and verify existing cross-transport turn/reset behavior
+  before deciding whether the proposed scoped lease contract can be exposed.
+- **VAS-06-web-retirement — LOCAL_PASS** (owner: coding agent,
+  `fix/web-session-retirement`, baseline `dad8011aa`): six REDs for idle removal
+  of an admitted legacy/scoped connection or turn lease, ignoring the client's
+  public close, and losing part of an already-removed batch at shutdown. GREEN:
+  idle begins after ownership ends, the close owner runs outside the store lock,
+  and accepted batches drain even after shutdown-waiter cancellation. The
+  authenticated cross-transport fixture checks the real framework lock and
+  client teardown: overlapping SSE/WS calls serialize, a busy reset does not
+  mutate history, an idle reset works, and shutdown closes the provider once.
+  149 web, framework, boundary and dispatch tests passed, including late turn
+  release after explicit removal or shutdown. Review also exposed an unrelated
+  synchronous legacy `close`; RED/GREEN preserves the old adapter fallback while
+  using the client's async close. No new turn, auth, token, or restart contract.
+  Next: exact cumulative review and one hosted cycle.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
