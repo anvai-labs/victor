@@ -21,7 +21,9 @@ across arbitrary chunk boundaries (the streaming case that naive line parsers mi
 
 from __future__ import annotations
 
+import asyncio
 import json
+from contextlib import aclosing
 
 import httpx
 import pytest
@@ -67,10 +69,12 @@ class TestSseParsing:
         events = await _collect(_parse_sse(_as_stream([raw])))
         assert events == [{"event": "stream_end"}]
 
-    def test_non_json_record_is_skipped_not_fatal(self):
+    def test_non_object_record_is_skipped_not_fatal(self):
         assert _decode_record(b"data: [DONE]") is None
         assert _decode_record(b"") is None
         assert _decode_record(b"data: not-json") is None
+        assert _decode_record(b"data: []") is None
+        assert _decode_record(b"data: 123") is None
 
     async def test_crlf_framing_is_parsed_not_silently_dropped(self):
         raw = (
@@ -135,6 +139,118 @@ class TestRemoteChatClient:
         assert events[0]["event"] == "error"
         assert "remote transport failure" in events[0]["message"]
         await client.close()
+
+    @pytest.mark.parametrize("partial", [[], [{"event": "content", "content": "draft"}]])
+    async def test_eof_without_terminal_surfaces_unknown_outcome_without_replay(self, partial):
+        posts = []
+
+        def handler(request):
+            posts.append(request.method)
+            return httpx.Response(200, content=_sse(partial))
+
+        client = self._client(handler)
+        try:
+            events = await _collect(client.stream("hello"))
+            assert events[:-1] == partial
+            assert events[-1]["event"] == "error"
+            assert "outcome is unknown" in events[-1]["message"]
+            assert posts == ["POST"]
+        finally:
+            await client.close()
+
+    async def test_explicit_terminal_hides_late_frames_but_drains_the_response(self):
+        drained = False
+
+        class Body(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                nonlocal drained
+                yield _sse(
+                    [
+                        {"event": "content", "content": "answer"},
+                        {"event": "stream_end", "success": False, "error": "scripted failure"},
+                    ]
+                )
+                yield _sse([{"event": "content", "content": "late"}])
+                drained = True
+
+        client = self._client(lambda _request: httpx.Response(200, stream=Body()))
+        try:
+            events = await _collect(client.stream("hello"))
+            assert events == [
+                {"event": "content", "content": "answer"},
+                {"event": "stream_end", "success": False, "error": "scripted failure"},
+            ]
+            assert drained, "receiving stream_end must not disconnect a healthy response"
+        finally:
+            await client.close()
+
+    async def test_cancelling_a_blocked_pull_closes_its_http_body_without_a_terminal(self):
+        blocked = asyncio.Event()
+        closed = asyncio.Event()
+        events = []
+        posts = []
+
+        class WaitingBody(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield _sse([{"event": "content", "content": "draft"}])
+                blocked.set()
+                await asyncio.Event().wait()
+
+            async def aclose(self):
+                await asyncio.sleep(0)
+                closed.set()
+
+        def handler(request):
+            posts.append(request.method)
+            return httpx.Response(200, stream=WaitingBody())
+
+        client = self._client(handler)
+
+        async def consume():
+            async with aclosing(client.stream("hello")) as wire:
+                async for event in wire:
+                    events.append(event)
+
+        task = asyncio.create_task(consume())
+        try:
+            async with asyncio.timeout(5):
+                await blocked.wait()
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert closed.is_set()
+            assert events == [{"event": "content", "content": "draft"}]
+            assert posts == ["POST"]
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await client.close()
+
+    @pytest.mark.parametrize(
+        "outcome",
+        [{"event": "stream_end"}, {"event": "error", "message": "scripted upstream failure"}],
+        ids=["terminal", "error"],
+    )
+    async def test_transport_failure_does_not_duplicate_the_reported_outcome(self, outcome):
+        class ClosingBody(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield _sse([outcome])
+                raise httpx.ReadError("peer closed after reporting an outcome")
+
+        client = self._client(lambda _request: httpx.Response(200, stream=ClosingBody()))
+        try:
+            assert await _collect(client.stream("hello")) == [outcome]
+        finally:
+            await client.close()
+
+    async def test_eof_does_not_duplicate_an_already_reported_error(self):
+        failure = {"event": "error", "message": "scripted upstream failure"}
+        client = self._client(lambda _request: httpx.Response(200, content=_sse([failure])))
+        try:
+            assert await _collect(client.stream("hello")) == [failure]
+        finally:
+            await client.close()
 
     async def test_get_available_providers_maps_dict_shape(self):
         def handler(request: httpx.Request) -> httpx.Response:

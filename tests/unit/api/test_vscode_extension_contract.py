@@ -224,7 +224,7 @@ def chat_http_server(request, monkeypatch, tmp_path):
         app = main.app
 
     async def capture(scope, receive, send):
-        if scope["type"] == "http" and scope["path"] == "/chat/stream":
+        if scope["type"] == "http" and scope["path"] in {"/chat/stream", "/chat/wire-stream"}:
             requests.append(scope)
 
             async def fault_injection(message):
@@ -364,6 +364,24 @@ def test_actual_extension_preserves_paused_chat_over_http(compiled_client_node, 
     assert json.loads(result.stdout)["outcome"] == "awaiting_approval"
     assert [call[0] for call in server.calls] == ["pause this turn"]
     assert server.calls[0][1]  # Existing request correlation still crosses the real route.
+
+
+@pytest.mark.parametrize("chat_http_server", ["core"], indirect=True)
+async def test_chainlit_remote_client_reports_missing_wire_terminal_over_http(chat_http_server):
+    from victor.ui.chat_app.remote_client import RemoteChatClient
+
+    server = chat_http_server
+    server.faults.append("drop_terminator")
+    client = RemoteChatClient(server.url, "contract-test-key", timeout=5)
+    try:
+        events = [event async for event in client.stream("fixture draft")]
+    finally:
+        await client.close()
+    assert [event["event"] for event in events] == ["request", "content", "error"]
+    assert events[1]["content"] == "echo:fixture draft"
+    assert "outcome is unknown" in events[-1]["message"]
+    assert [call[0] for call in server.calls] == ["fixture draft"]
+    assert [request["path"] for request in server.requests] == ["/chat/wire-stream"]
 
 
 @pytest.mark.parametrize("chat_http_server", ["core"], indirect=True)
