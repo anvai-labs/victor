@@ -253,13 +253,19 @@ async def test_response_completion_does_not_retry_denied_request():
 
 @pytest.mark.asyncio
 async def test_subagent_does_not_replay_turn_after_policy_denial(monkeypatch):
-    from victor.agent.subagents import SubAgent
+    from victor.agent.subagents import SubAgent, SubAgentConfig, SubAgentRole
     from victor.core.errors import ProviderPolicyError
 
     error = ProviderPolicyError("policy_blocked", receipt="c" * 32)
     member = SimpleNamespace(
         orchestrator=SimpleNamespace(chat=AsyncMock(side_effect=error)),
-        config=SimpleNamespace(task="test", role=SimpleNamespace(value="researcher")),
+        config=SubAgentConfig(
+            role=SubAgentRole.RESEARCHER,
+            task="test",
+            allowed_tools=[],
+            tool_budget=0,
+            context_limit=0,
+        ),
         _presentation=SimpleNamespace(icon=lambda *args, **kwargs: ""),
     )
     monkeypatch.setattr("asyncio.sleep", AsyncMock())
@@ -385,7 +391,7 @@ def test_gateway_boundary_detects_nested_wrappers_without_enabling_direct_mode()
 
 @pytest.mark.asyncio
 async def test_managed_subagent_does_not_replay_gateway_transport_failure(monkeypatch):
-    from victor.agent.subagents import SubAgent
+    from victor.agent.subagents import SubAgent, SubAgentConfig, SubAgentRole
     from victor.providers.factory import ManagedProvider
     from victor.core.errors import ProviderConnectionError
 
@@ -395,7 +401,13 @@ async def test_managed_subagent_does_not_replay_gateway_transport_failure(monkey
         orchestrator=SimpleNamespace(
             provider=ManagedProvider(raw), chat=AsyncMock(side_effect=error)
         ),
-        config=SimpleNamespace(task="test", role=SimpleNamespace(value="researcher")),
+        config=SubAgentConfig(
+            role=SubAgentRole.RESEARCHER,
+            task="test",
+            allowed_tools=[],
+            tool_budget=0,
+            context_limit=0,
+        ),
         _presentation=SimpleNamespace(icon=lambda *args, **kwargs: ""),
     )
     monkeypatch.setattr("asyncio.sleep", AsyncMock())
