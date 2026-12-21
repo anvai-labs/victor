@@ -285,8 +285,8 @@ edit. A mock test is not live provider or C5 evidence.
   authorization, token migration, concurrent-turn policy or FEP acceptance.
   Next: compare the existing framework turn lock and web turn lease against
   SSE/WS cancellation and reset. Decide legacy conflict behavior before changing it.
-- **VAS-06-web-turn-drain — LOCAL_PASS** (owner: coding agent, `fix/websocket-turn-drain`,
-  baseline `e9c323f27`): five REDs cover failed WS send, cancellation in pull/send
+- **VAS-06-web-turn-drain — MERGED** ([#2112](https://github.com/anvai-labs/victor/pull/2112),
+  `a9fc57cb2`, 2026-12-21; not released): five REDs cover failed WS send, cancellation in pull/send
   (including repeated raw cancellation), and a real append followed by a failed
   send. A fresh-context review also caught host cancellation interrupting a
   route-owned `aclose()` already started by a failed send; RED/GREEN now covers
@@ -306,8 +306,31 @@ edit. A mock test is not live provider or C5 evidence.
   `__anext__()` still cancels the pull once and waits for the sender to exit;
   this can interrupt renderer/provider cleanup that was already running inside
   that pull. Direct cancellation of the private sender (e.g. an all-task teardown
-  sweep) is also outside the explicit-close guarantee. Next: exact-patch re-review (fresh current-model
-  context authorized while GLM is unavailable), then hosted CI.
+  sweep) is also outside the explicit-close guarantee. 56 selected, 20 compiled
+  HTTP/boundary and 234 guards passed; 43,221 collected (not executed). With GLM
+  unavailable, the operator authorized tool-free fresh-context `openai-codex/gpt-6.2-sol`
+  review of exact head `f98e9007a` (same model, not independent corroboration).
+  [CI](https://github.com/anvai-labs/victor/actions/runs/50863539668) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50863539504)
+  passed against `e9c323f27`; [verification](https://github.com/anvai-labs/victor/pull/2112#issuecomment-7921785605)
+  confirmed a tree-identical squash. Next: qualify normal receive ownership when
+  a WebSocket peer disconnects during a quiet pull; keep queued-message compatibility
+  and reset/turn conflict decisions separate from FEP acceptance.
+- **VAS-06-web-quiet-disconnect — LOCAL_PASS** (owner: coding agent,
+  `fix/websocket-quiet-disconnect`, baseline `a9fc57cb2`): RED for a quiet turn
+  retaining its connection after peer disconnect, and for the missing read-ahead.
+  GREEN: while streaming, the route owns one pending ASGI receive. Disconnect
+  cancels and drains the same turn owner; a received message is retained for
+  the next iteration, not dispatched concurrently. This preserves ordered
+  messages, reset behavior, and idle receive timeout. When the one-message slot
+  is full, the route stops reading until the turn completes; it does not promise
+  early detection behind queued input. Fresh-context review found a same-tick
+  wakeup could let the sender emit a chunk after the reader saw a disconnect;
+  RED/GREEN guards data and terminal sends. The TCP WebSocket fixture reproduced
+  the stall on base and verified a quiet pull after a real append, cooperative
+  drain, and same-session SSE reuse without replay on the candidate. 108
+  web/boundary and dispatch tests passed. No new public turn policy, hard
+  cancellation, or release. Next: tool-free exact re-review and hosted CI.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
