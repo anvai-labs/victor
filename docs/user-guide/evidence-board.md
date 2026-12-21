@@ -222,30 +222,49 @@ and still fail structured review by emitting Markdown rather than raw JSON.
 
 ## Calibrate reviewers against labelled packets
 
-The mode probe checks simple decisions. To check structured review itself, run a real
-board of two to six independent routes over three fixed synthetic packets: failing
-tests (expect `oppose` / `REQUEST_CHANGES`), passing tests (`support` / `APPROVE`) and
-a job with no recorded results (`unknown` / `INCOMPLETE`). Missing proof is not
-contrary proof, so opposing the third packet counts as a false objection.
+The mode probe checks simple decisions. The default `review-decisions-v1` review
+smoke uses two to six distinct routes and three fixed synthetic packets: failing tests
+(`oppose` / `REQUEST_CHANGES`), passing tests (`support` / `APPROVE`) and a job with no
+recorded results (`unknown` / `INCOMPLETE`). Missing proof is not contrary proof, so
+opposing the third packet counts as a false objection.
 
 ```bash
 python -m scripts.qualify_board_reviews --live @zai-glm53-direct @haiku
 ```
 
-This makes at most one request per route for each of the three packets and sends only
-the synthetic packets, with a 45-second voting deadline per packet. The JSON report
-scores every seat (`correct`, `wrong_seats`) and every board verdict
+For a separate held-out check, substitute two verified, distinct reviewer profiles:
+
+```bash
+python -m scripts.qualify_board_reviews --live --corpus review-held-out-v1 @review-primary @review-secondary
+```
+
+The held-out corpus covers release inventories and restore receipts, with two cases
+of each expected label. Each packet runs twice: both reviewers take both lenses,
+with the starting order alternated across packets. Case IDs and expected labels
+are not sent to the reviewers. The held-out run accepts **exactly two** routes and
+invokes each reviewer at most 12 times (24 total); the default smoke invokes each
+three times. Both send only synthetic evidence with a 45-second voting deadline per
+run. These bounds count reviewer invocations, not lower-level transport attempts.
+
+The JSON report scores every seat (`correct`, `wrong_seats`) and every board verdict
 (`wrong_verdicts` counts all mismatches, including `false_approvals`,
 `false_objections`, or `INCOMPLETE` on failing tests), and reports `disagreements`, `unscored` seats
-with their failure kind, and cases `not_run`. `passed` is the authoritative result;
-read the counters for diagnosis, not as a substitute for it. A missing seat stops the run and
-fails calibration even when another seat's objection still decides the board verdict.
+with their failure kind, and `not_run` for unevaluated board runs (each rotation
+counts separately). Held-out entries carry `rotation` (`0` is the supplied order;
+`1` is the reverse) and the same packet digest for both runs. `paired_labels` counts
+case/route pairs with valid answers under both lenses; `lens_label_changes` counts
+pairs whose labels differ. An incomplete pair is not a stable label. A label change
+can also reflect response variability; this is not an estimate of a causal lens effect.
+
+`passed` is authoritative; read the counters for diagnosis, not as a substitute for
+it. A missing seat stops the run and fails calibration even when another seat's
+objection still decides the board verdict.
 Raw model reasoning is not included. Exit status is 0 when every label and verdict
 matches, 1 when calibration fails and 2 for usage errors; `--live` is required.
 
-Three packets are a smoke test of reviewer behavior, not statistical evidence of
-reviewer quality or bias. A passing run does not qualify a route for unlabelled work,
-and agreement between seats is not correctness.
+Neither corpus establishes reviewer quality, bias reduction, or independence of the
+actual upstreams. A passing run does not qualify a route for unlabelled work or gate a
+release. Agreement between seats is not correctness.
 
 ## Reproduce the offline smoke
 
