@@ -168,8 +168,9 @@ edit. A mock test is not live provider or C5 evidence.
   rollback or remote inference. Next: qualify Chainlit `on_chat_end` and its
   actual stream ownership in `victor/ui/chat_app/app.py` using
   `tests/unit/ui/chat_app/test_app_control.py` before planning a browser smoke.
-- **MODE-10 — LOCAL_PASS** (owner: coding agent, `fix/chainlit-chat-stream-disconnect`,
-  based on `faf2d6b79`): qualify the Chainlit message handler and `on_chat_end`
+- **MODE-10 — MERGED** ([#2102](https://github.com/anvai-labs/victor/pull/2102),
+  `407c8bd42`, 2026-12-21; not released): qualify the Chainlit message handler and
+  `on_chat_end`
   when native Stop and disconnect overlap during a model pull or render. RED:
   the second cancellation interrupted stream cleanup; plain disconnect also sent
   an obsolete Stop notice. GREEN: Stop and disconnect signal the owned turn once,
@@ -182,7 +183,32 @@ edit. A mock test is not live provider or C5 evidence.
   durable continuation or remote provider cancellation. Local: 20 control tests,
   1,278 affected, 105 selected, 234 guards, 43,159 collected (not executed),
   and independent Flash review PASS after the repeated-Stop admission check.
-  Next: open the PR, qualify the exact head on hosted CI, and verify the squash tree.
+  Exact head `81ca550e5` passed [CI](https://github.com/anvai-labs/victor/actions/runs/50715216909)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50715216636)
+  against `faf2d6b79`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2102#issuecomment-7899904837)
+  confirmed a tree-identical squash. Next: qualify the real `RemoteChatClient`
+  through the production wire SSE path with scripted loopback inference and test
+  how disconnect affects a concurrent, independent browser session.
+- **MODE-11 — LOCAL_PASS** (owner: coding agent, `test/chainlit-remote-disconnect`, based
+  on `407c8bd42`): qualify the real Chainlit `RemoteChatClient` through authenticated
+  wire SSE while a second browser is streaming against an independently composed
+  API client. Two headed Chromium contexts and two Chainlit hosts reached distinct
+  principals and distinct scripted API clients concurrently. Closing A drained its
+  response while B remained active, completed, and answered a fresh turn in the
+  same browser session. RED: losing the terminal frame left partial text with no
+  failure; late frames could appear after `stream_end`. GREEN: report unknown
+  outcome on clean EOF if no terminal/error was seen; stop publishing after an
+  explicit terminal but drain the response to EOF. Flash review also found a
+  duplicate warning after an error frame followed by transport failure; RED/GREEN
+  now pins preservation of the original error. No POST retry, authorization or
+  shared-session change. Final local: 1,266 UI/contract tests, 69 selected tests,
+  234 guards and 43,167 collected (not executed). The earlier larger rerun passed
+  1,662 tests after an unexplained aggregate segfault. Headed lost-terminal RED
+  reproduced on the base; both headed candidate paths passed again after the fix.
+  Next: obtain a PASS on the revised exact diff before commit or push, then qualify
+  hosted CI. This does not establish isolation within one
+  server-wide conversation client, real provider cancellation, deployment
+  acceptance or durable continuation.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
