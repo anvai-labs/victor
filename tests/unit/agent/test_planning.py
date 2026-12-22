@@ -637,13 +637,14 @@ class TestAutonomousPlanner:
         mock_orchestrator.set_system_prompt.assert_not_called()
         _, kwargs = mock_orchestrator.chat.await_args
         assert kwargs["runtime_context_overrides"] == {
+            "deterministic_fast_path": True,
             "prompt_overlays": [
                 {
                     "name": "planner.research_step",
                     "content": RESEARCH_STEP_SYSTEM_PROMPT,
                     "placement": "turn_prefix",
                 }
-            ]
+            ],
         }
 
     @pytest.mark.asyncio
@@ -662,7 +663,7 @@ class TestAutonomousPlanner:
         assert result.success is True
         mock_orchestrator.set_system_prompt.assert_not_called()
         _, kwargs = mock_orchestrator.chat.await_args
-        assert "runtime_context_overrides" not in kwargs
+        assert "prompt_overlays" not in kwargs["runtime_context_overrides"]
 
     def test_parse_plan_json_valid(self, mock_orchestrator):
         """Test parsing valid plan JSON."""

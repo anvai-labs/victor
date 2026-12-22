@@ -21,6 +21,8 @@ the optional ``aiosqlite`` dependency is missing, and concurrent writers
 on one database file.
 """
 
+import gc
+import threading
 import asyncio
 import sys
 import time
@@ -480,3 +482,23 @@ async def test_project_checkpointer_async_protocol_round_trip(tmp_path):
 
     assert loaded is not None and loaded.node_id == "act"
     assert [cp.node_id for cp in listed] == ["act"]
+
+
+async def test_collecting_a_checkpointer_never_waits_for_its_worker(tmp_path):
+    """Collection can run inside a starting thread, where waiting deadlocks the process."""
+    release = threading.Event()
+    checkpointer = ProjectDatabaseGraphCheckpointer(tmp_path / "project.db")
+    worker_busy = checkpointer._executor.submit(release.wait, 10)
+    workers = list(checkpointer._executor._threads)
+
+    started = time.monotonic()
+    del checkpointer
+    gc.collect()
+    waited = time.monotonic() - started
+    release.set()
+
+    assert waited < 2
+    assert worker_busy.result(timeout=5)
+    for worker in workers:
+        worker.join(timeout=5)
+        assert not worker.is_alive(), "the pool must still end its worker"

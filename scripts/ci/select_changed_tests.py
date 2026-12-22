@@ -1117,6 +1117,7 @@ RELATED_TESTS = {
     ),
     "victor/framework/agentic_graph/executor.py": (
         "tests/unit/framework/agentic_graph/test_builder.py",
+        "tests/unit/framework/agentic_graph/test_streaming_act.py",
         "tests/unit/agent/services/test_turn_execution_runtime.py",
         "tests/unit/providers/test_gateway_policy_resilience.py",
     ),

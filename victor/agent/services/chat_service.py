@@ -579,6 +579,8 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
                 *(overrides.get("prompt_overlays") or []),
                 *step_prompts,
             ]
+        if (runtime_context_overrides or {}).get("deterministic_fast_path"):
+            overrides = {**(overrides or {}), "deterministic_fast_path": True}
         return await self._execute_agentic_loop(
             self._turn_executor,
             user_message,

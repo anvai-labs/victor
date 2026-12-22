@@ -717,15 +717,17 @@ class AutonomousPlanner:
             prompt = self._build_step_prompt(step)
 
             # Execute via orchestrator
-            chat_kwargs: dict[str, Any] = {}
+            overrides: dict[str, Any] = {"deterministic_fast_path": True}
             if step.step_type == StepType.RESEARCH:
-                chat_kwargs["runtime_context_overrides"] = prompt_overlay_runtime_overrides(
-                    "planner.research_step",
-                    RESEARCH_STEP_SYSTEM_PROMPT,
+                overrides.update(
+                    prompt_overlay_runtime_overrides(
+                        "planner.research_step",
+                        RESEARCH_STEP_SYSTEM_PROMPT,
+                    )
                 )
             # Re-entering public chat from a plan would wait on our own turn lock.
             chat = self._step_chat if self._step_chat is not None else self.orchestrator.chat
-            response = await chat(prompt, **chat_kwargs)
+            response = await chat(prompt, runtime_context_overrides=overrides)
             output = response.content if hasattr(response, "content") else str(response)
             response_metadata = getattr(response, "metadata", None) or {}
             # Legacy responses omit the verdict. An explicit malformed verdict

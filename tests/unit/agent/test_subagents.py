@@ -403,7 +403,7 @@ class TestSubAgent:
         subagent = SubAgent(sample_config, mock_parent_orchestrator)
         marker = tmp_path / "writes"
 
-        async def chat(task):
+        async def chat(task, **_kwargs):
             with marker.open("a") as stream:
                 stream.write("effect\n")
             raise ConnectionError("lost response")
@@ -458,7 +458,9 @@ class TestSubAgent:
         with patch("asyncio.sleep", new_callable=AsyncMock) as sleep_mock:
             result = await subagent.execute()
 
-        subagent.orchestrator.chat.assert_awaited_once_with(sample_config.task)
+        subagent.orchestrator.chat.assert_awaited_once_with(
+            sample_config.task, runtime_context_overrides={"deterministic_fast_path": True}
+        )
         sleep_mock.assert_not_awaited()
         assert result.success is False
         assert result.details["error_type"] == "ProviderAuthError"

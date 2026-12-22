@@ -20,6 +20,7 @@ loop graph with proper service injection and result handling.
 
 from __future__ import annotations
 
+from victor.core.async_utils import aclosing_if_supported
 from victor.core.errors import ProviderPolicyError, is_terminal_agent_error
 
 import logging
@@ -35,7 +36,9 @@ from victor.framework.agentic_graph.builder import (
     AgenticLoopDependencies,
     create_agentic_loop_graph,
 )
+from victor.framework.agentic_graph.streaming_act import StreamingActBridge
 from victor.framework.agentic_graph.turn_record import TurnRecord, TurnRecordChannel
+from victor.framework.config import ExecutionConfig
 from victor.framework.execution_checkpoint import execution_checkpoint_trace_metadata
 
 if TYPE_CHECKING:
@@ -43,6 +46,8 @@ if TYPE_CHECKING:
     from victor.framework.graph import CompiledGraph
 
 logger = logging.getLogger(__name__)
+
+_NODES_PER_TURN = 4  # perceive, plan, act, evaluate
 
 
 @dataclass
@@ -108,8 +113,16 @@ class LoopResult:
                 termination_reason = "complete"
             elif decision == "fail":
                 termination_reason = "failed"
+            elif decision == "escalate":
+                termination_reason = "escalated"
             elif final_state.iteration >= final_state.max_iterations:
                 termination_reason = "max_iterations"
+
+        # A node that raised leaves the last good state behind, so the state alone
+        # looks like an unfinished success.
+        error = getattr(graph_result, "error", None)
+        if getattr(graph_result, "success", True) is False and error:
+            termination_reason = "error"
 
         metadata = {"final_state": final_state.to_dict()}
         plan_execution_state = _extract_plan_execution_state(final_state)
@@ -137,11 +150,12 @@ class LoopResult:
             }
 
         return cls(
-            success=termination_reason != "failed",
+            success=termination_reason not in ("failed", "escalated", "error"),
             response=response,
             iterations=final_state.iteration,
             termination_reason=termination_reason,
             metadata=metadata,
+            error=str(error) if termination_reason == "error" else None,
         )
 
 
@@ -245,6 +259,8 @@ class AgenticLoopGraphExecutor:
         self.planning_coordinator: Optional[Any] = None
         self.turn_executor: Optional[TurnExecutor] = None
         self.turn_record_channel: Optional[TurnRecordChannel] = None
+        # Set for streamed runs: ACT delivers its chunks through this bridge.
+        self.streaming_act: Optional[StreamingActBridge] = None
         self.evaluator: Optional[Any] = None
         self.fulfillment_detector: Optional[Any] = None
         self.dependencies = AgenticLoopDependencies(
@@ -255,6 +271,7 @@ class AgenticLoopGraphExecutor:
                 "use_llm_planning": lambda: self.planning_coordinator is not None,
                 "turn_executor": lambda: self.turn_executor,
                 "turn_record_channel": lambda: self.turn_record_channel,
+                "streaming_act": lambda: self.streaming_act,
                 "evaluator": lambda: self.evaluator,
                 "fulfillment_detector": lambda: self.fulfillment_detector,
             }
@@ -273,6 +290,11 @@ class AgenticLoopGraphExecutor:
         # (see LoopResult.from_graph_result below) — the one production
         # consumer of state_history, which is opt-in elsewhere (item 11).
         self.compiled: CompiledGraph = self.graph.compile(
+            # Every turn, a retry included, visits all nodes. The loop's own
+            # iteration cap must end the run, not the graph's visit limit.
+            max_iterations=max(
+                ExecutionConfig().max_iterations, (max_iterations + 1) * _NODES_PER_TURN
+            ),
             record_state_history=True,
             checkpointer=_resolve_default_checkpointer(),
             checkpoint_after_nodes={"act"},
@@ -385,22 +407,24 @@ class AgenticLoopGraphExecutor:
 
         try:
             # Stream graph execution
-            async for node_name, state in self.compiled.stream(
+            nodes = self.compiled.stream(
                 initial_state,
                 node_observer=observer,
-            ):
-                event = {
-                    "node_name": node_name,
-                    "state": state.to_dict() if hasattr(state, "to_dict") else state,
-                    "event_type": "node_complete",
-                }
-                plan_execution_state = _extract_plan_execution_state(state)
-                if plan_execution_state:
-                    event["plan_execution_state"] = plan_execution_state
-                checkpoint_metadata = _extract_execution_checkpoint_trace_metadata(state)
-                if checkpoint_metadata:
-                    event["execution_checkpoint"] = checkpoint_metadata
-                yield event
+            )
+            async with aclosing_if_supported(nodes) as stream:
+                async for node_name, state in stream:
+                    event = {
+                        "node_name": node_name,
+                        "state": state.to_dict() if hasattr(state, "to_dict") else state,
+                        "event_type": "node_complete",
+                    }
+                    plan_execution_state = _extract_plan_execution_state(state)
+                    if plan_execution_state:
+                        event["plan_execution_state"] = plan_execution_state
+                    checkpoint_metadata = _extract_execution_checkpoint_trace_metadata(state)
+                    if checkpoint_metadata:
+                        event["execution_checkpoint"] = checkpoint_metadata
+                    yield event
 
         except ProviderPolicyError:
             raise

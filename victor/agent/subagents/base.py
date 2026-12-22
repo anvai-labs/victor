@@ -673,7 +673,11 @@ class SubAgent(IAgent):  # type: ignore[misc]
                     logger.debug(f"   {refresh_icon} Retry attempt {attempt}/{max_attempts}...")
 
                 # Try to execute the chat
-                response = await self.orchestrator.chat(self.config.task)
+                response = await self.orchestrator.chat(
+                    self.config.task,
+                    # Plan steps such as "read Cargo.toml" need only the tool result.
+                    runtime_context_overrides={"deterministic_fast_path": True},
+                )
 
                 if attempt > 1:
                     logger.debug(
