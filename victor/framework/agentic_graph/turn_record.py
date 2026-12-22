@@ -26,10 +26,9 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Literal, Optional, Set
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -57,15 +56,10 @@ _NON_DURABLE_FIELD_NAMES = frozenset(
 )
 
 
-# Shorter values would also match ordinary words and numbers.
-_MIN_CREDENTIAL_LENGTH = 4
-# Above this many, a text that holds any of them is dropped whole, to bound the work.
-_MAX_CREDENTIAL_TEXTS = 50
 _NOT_STORED = "[not stored]"
-# Fields of a tool result that say which call it was, not what the tool returned.
-_CALL_FIELDS = frozenset(
-    {"id", "call_id", "tool_call_id", "name", "tool", "tool_name", "type", "status", "success"}
-)
+# What a tool result keeps when the turn handled a credential: which call it was and
+# whether it worked. Everything a tool returned is left out.
+_RESULT_FACTS = ("id", "call_id", "tool_call_id", "name", "tool", "tool_name", "success")
 
 
 def _durable_value(value: Any, *, omit: bool = False) -> Any:
@@ -107,66 +101,71 @@ def _durable_value(value: Any, *, omit: bool = False) -> Any:
     raise TypeError(f"Value of type {type(value).__name__} is not JSON-compatible")
 
 
-def _credential_texts(value: Any, *, inside: bool = False) -> Set[str]:
-    """Collect the text held by credential fields, in every form it may be printed."""
+def _holds_credential(value: Any) -> bool:
+    """Whether a credential field with a value appears anywhere in ``value``."""
     if isinstance(value, BaseModel):
-        value = value.model_dump(mode="json")
+        value = value.model_dump()
     if isinstance(value, dict):
-        found: Set[str] = set()
         for key, item in value.items():
             name = str(key).lower()
-            named = name in _NON_DURABLE_FIELD_NAMES and not name.endswith("response")
-            found |= _credential_texts(item, inside=inside or named)
-        return found
+            if name in _NON_DURABLE_FIELD_NAMES and not name.endswith("response"):
+                empty = item is None or isinstance(item, bool)
+                if not empty and not (hasattr(item, "__len__") and len(item) == 0):
+                    return True
+            if _holds_credential(item):
+                return True
+        return False
     if isinstance(value, (list, tuple, set, frozenset)):
-        return set().union(*(_credential_texts(item, inside=inside) for item in value))
-    if inside and isinstance(value, (str, bytes, int)) and not isinstance(value, bool):
-        text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
-        if len(text) >= _MIN_CREDENTIAL_LENGTH:
-            return {text, repr(text)[1:-1], json.dumps(text)[1:-1]}
-    return set()
+        return any(_holds_credential(item) for item in value)
+    return False
 
 
-def _without_texts(value: Any, texts: List[str]) -> Any:
-    """Replace ``texts`` where they stand alone in the strings of a JSON-compatible value.
-
-    Keys are never changed, and part of a longer word is left alone.
-    """
-    if isinstance(value, str):
-        if len(texts) > _MAX_CREDENTIAL_TEXTS:
-            return _NOT_STORED if any(text in value for text in texts) else value
-        for text in texts:
-            if text in value:
-                value = re.sub(rf"(?<!\w){re.escape(text)}(?!\w)", _NOT_STORED, value)
-        return value
-    if isinstance(value, dict):
-        return {key: _without_texts(item, texts) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_without_texts(item, texts) for item in value]
-    return value
+def _call_arguments(call: Any) -> Any:
+    """Arguments of a tool call. Some providers send them as JSON text."""
+    if not isinstance(call, dict):
+        return None
+    function = call.get("function")
+    arguments = (function if isinstance(function, dict) else call).get("arguments")
+    if isinstance(arguments, (str, bytes)):
+        try:
+            return json.loads(arguments)
+        except ValueError:
+            return None
+    return arguments
 
 
-def _durable_tool_results(results: Any, *, omit: bool) -> List[Dict[str, Any]]:
-    """Project tool results. A tool often returns the same data as fields and as text,
-    so with ``omit`` a dropped credential is also taken out of the text.
-    """
-    durable = _durable_value(results, omit=omit)
-    texts = _credential_texts(results) if omit else set()
-    if not texts:
-        return durable
-    # Longest first, so one credential inside another leaves nothing behind.
-    ordered = sorted(texts, key=len, reverse=True)
-    return [
-        (
-            {
-                key: item if key in _CALL_FIELDS else _without_texts(item, ordered)
-                for key, item in result.items()
-            }
-            if isinstance(result, dict)
-            else _without_texts(result, ordered)
+def _turn_holds_credential(result: Any) -> bool:
+    response = getattr(result, "response", None)
+    calls = getattr(response, "tool_calls", None)
+    calls = calls if isinstance(calls, (list, tuple)) else ()
+    try:
+        return _holds_credential(
+            [
+                getattr(result, "tool_results", None),
+                getattr(result, "follow_up_suggestions", None),
+                getattr(response, "metadata", None),
+                calls,
+                [_call_arguments(call) for call in calls],
+            ]
         )
-        for result in durable
-    ]
+    except (RecursionError, TypeError, ValueError):
+        return True  # it cannot be read, so it cannot be cleared either
+
+
+def _call_facts(call: Any) -> Dict[str, Any]:
+    call = call if isinstance(call, dict) else {}
+    function = call.get("function")
+    name = call.get("name") or (function.get("name") if isinstance(function, dict) else None)
+    facts = {"id": call.get("id"), "name": name}
+    return {key: item for key, item in facts.items() if isinstance(item, str)}
+
+
+def _result_facts(result: Any) -> Dict[str, Any]:
+    result = result if isinstance(result, dict) else {}
+    facts = {
+        key: result[key] for key in _RESULT_FACTS if isinstance(result.get(key), (str, bool, int))
+    }
+    return {**facts, "result": _NOT_STORED}
 
 
 class TurnResponseRecord(BaseModel):
@@ -210,6 +209,18 @@ class TurnResponseRecord(BaseModel):
             metadata=_durable_value(metadata, omit=omit) if isinstance(metadata, dict) else {},
         )
 
+    @classmethod
+    def facts_only(cls, response: Any) -> "TurnResponseRecord":
+        """Keep the answer and the names of the called tools, but nothing the tools handled."""
+        content = getattr(response, "content", "")
+        calls = getattr(response, "tool_calls", None)
+        return cls(
+            content=content if isinstance(content, str) else "",
+            tool_calls=(
+                [_call_facts(call) for call in calls] if isinstance(calls, (list, tuple)) else None
+            ),
+        )
+
     def to_completion_response(self) -> Any:
         from victor.core.provider_messages import CompletionResponse
 
@@ -240,12 +251,15 @@ class TurnRecord(BaseModel):
 
     @classmethod
     def from_turn_result(cls, result: Any, *, omit: bool = False) -> "TurnRecord":
-        """Project one turn. With ``omit``, unstorable values are left out.
+        """Project one turn into JSON-safe values.
 
-        A running loop uses ``omit``: its tools have already run, and a result that
-        cannot be stored must not end the run. EVALUATE reads the live turn. This
-        keeps known credential fields out of the record; it cannot recognise a
-        credential that a tool returns only as text.
+        A credential field or an unsupported value raises. A running loop uses ``omit``
+        instead, because its tools have already run and storing them must not end the
+        run. Unsupported values then become markers. If the turn handled a credential,
+        or cannot be read, only its facts and the answer are stored: a credential can be
+        echoed in tool text in too many forms to search for. EVALUATE reads the live turn.
+
+        A credential that appears only as text, with no field naming it, is not noticed.
         """
         disposition = getattr(result, "disposition", None)
         from victor.agent.services.turn_execution_runtime import TurnDisposition
@@ -263,28 +277,46 @@ class TurnRecord(BaseModel):
         tool_results = getattr(result, "tool_results", None)
         follow_ups = getattr(result, "follow_up_suggestions", None)
         signatures = getattr(result, "tool_signatures", None)
+        facts: Dict[str, Any] = {
+            "has_tool_calls": bool(getattr(result, "has_tool_calls", False)),
+            "tool_calls_count": int(getattr(result, "tool_calls_count", 0) or 0),
+            "all_tools_blocked": bool(getattr(result, "all_tools_blocked", False)),
+            "is_qa_response": bool(getattr(result, "is_qa_response", False)),
+            "disposition": disposition_value,
+        }
+        response = getattr(result, "response", None)
+        if not (omit and _turn_holds_credential(result)):
+            try:
+                return cls(
+                    response=TurnResponseRecord.from_response(response, omit=omit),
+                    tool_results=(
+                        _durable_value(tool_results, omit=omit)
+                        if isinstance(tool_results, (list, tuple))
+                        else []
+                    ),
+                    follow_up_suggestions=(
+                        _durable_value(follow_ups, omit=omit)
+                        if isinstance(follow_ups, (list, tuple))
+                        else []
+                    ),
+                    tool_signatures=(
+                        sorted(_durable_value(signatures))
+                        if isinstance(signatures, (set, frozenset, list, tuple))
+                        else []
+                    ),
+                    **facts,
+                )
+            except (RecursionError, TypeError, ValueError):
+                if not omit:
+                    raise
         return cls(
-            response=TurnResponseRecord.from_response(getattr(result, "response", None), omit=omit),
+            response=TurnResponseRecord.facts_only(response),
             tool_results=(
-                _durable_tool_results(tool_results, omit=omit)
+                [_result_facts(item) for item in tool_results]
                 if isinstance(tool_results, (list, tuple))
                 else []
             ),
-            follow_up_suggestions=(
-                _durable_value(follow_ups, omit=omit)
-                if isinstance(follow_ups, (list, tuple))
-                else []
-            ),
-            has_tool_calls=bool(getattr(result, "has_tool_calls", False)),
-            tool_calls_count=int(getattr(result, "tool_calls_count", 0) or 0),
-            all_tools_blocked=bool(getattr(result, "all_tools_blocked", False)),
-            is_qa_response=bool(getattr(result, "is_qa_response", False)),
-            disposition=disposition_value,
-            tool_signatures=(
-                sorted(_durable_value(signatures))
-                if isinstance(signatures, (set, frozenset, list, tuple))
-                else []
-            ),
+            **facts,
         )
 
     def to_turn_result(self) -> Any:

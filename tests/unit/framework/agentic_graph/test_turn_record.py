@@ -183,106 +183,96 @@ async def test_completed_act_record_survives_durable_checkpoint_failure():
     assert channel.latest_live is completed_turn
 
 
-def test_a_running_turn_omits_values_that_cannot_be_stored():
-    """Storing the turn must neither keep a secret nor end a run whose tools already ran."""
-    from pathlib import Path
-
+def _running_turn(*results, tool_calls=None, content="ok", **fields):
     from victor.agent.services.turn_execution_runtime import TurnResult
     from victor.core.provider_messages import CompletionResponse
 
-    turn = TurnResult(
-        response=CompletionResponse(content="ok"),
-        tool_results=[{"success": True, "result": {"password": "hunter2", "at": Path("/x")}}],
+    return TurnResult(
+        response=CompletionResponse(content=content, tool_calls=tool_calls),
+        tool_results=list(results),
+        **fields,
     )
+
+
+def test_a_running_turn_marks_values_that_cannot_be_stored():
+    """Storing the turn must not end a run whose tools already ran."""
+    from pathlib import Path
+
+    turn = _running_turn({"success": True, "result": {"at": Path("/x"), "text": "kept"}})
 
     record = TurnRecord.from_turn_result(turn, omit=True)
 
-    assert "hunter2" not in record.model_dump_json()
-    # The checkpoint writer refuses the field name, not only its value.
-    assert "password" not in record.tool_results[0]["result"]
-    assert record.tool_results[0]["success"] is True
-    assert record.tool_results[0]["result"]["at"] == "[not stored: PosixPath]"
-    with pytest.raises(ValueError, match="password"):
+    assert record.tool_results[0]["result"] == {"at": "[not stored: PosixPath]", "text": "kept"}
+    with pytest.raises(TypeError, match="PosixPath"):
         TurnRecord.from_turn_result(turn)
 
 
-def test_a_dropped_credential_is_also_removed_from_the_same_data_as_text():
-    """Tools return their data as fields and as text; dropping the field kept the text."""
+# Each echo is a form that searching for the value in the text used to miss.
+@pytest.mark.parametrize(
+    "echo",
+    [
+        "hunter2pw",
+        "{'stdout': 'rotated:\\nhunter2pw\\ndone'}",
+        "\x1b[31mhunter2pw",
+        "mysql -phunter2pw",
+        "bob_hunter2pw",
+        "url?p=%3Dhunter2pw",
+    ],
+)
+@pytest.mark.parametrize("where", ["result", "arguments", "json_arguments", "follow_up"])
+def test_a_turn_that_handled_a_credential_stores_no_tool_data(echo, where):
+    """The checkpoint keeps what happened, but nothing that a tool read or returned."""
+    import copy
     import json
 
-    from victor.agent.services.turn_execution_runtime import TurnResult
-    from victor.core.provider_messages import CompletionResponse
-
-    raw = {
-        "user": "bob",
-        "password": "hunter2",
-        "api_key": 'a"b\\c-long',
-        "nested": {"credentials": ["hunter2-extended"]},
-        "secret": "no",
-    }
-    turn = TurnResult(
-        response=CompletionResponse(content="ok"),
-        tool_results=[
-            {"raw_output": raw, "result": str(raw)},
-            {"result": json.dumps(raw), "note": "no change for bob"},
-        ],
+    held = {"password": "hunter2pw"}
+    arguments = {"arguments": held, "json_arguments": json.dumps(held)}.get(where, {"user": "bo"})
+    result = {"name": "login", "success": False, "error": echo, "status": echo}
+    if where == "result":
+        result["args"] = held
+    turn = _running_turn(
+        result,
+        {"name": "read", "success": True, "result": echo},
+        tool_calls=[{"id": "c1", "name": "login", "arguments": arguments}],
+        follow_up_suggestions=[held] if where == "follow_up" else [],
     )
+    before = copy.deepcopy(turn)
 
     record = TurnRecord.from_turn_result(turn, omit=True)
 
-    stored = json.dumps(record.tool_results)
-    for hidden in ("hunter2", "extended", "c-long"):
-        assert hidden not in stored
-    assert "bob" in record.tool_results[0]["result"]
-    # Very short values would match ordinary words, so they are left alone.
-    assert record.tool_results[1]["note"] == "no change for bob"
-    # The live turn is untouched.
-    assert turn.tool_results[0]["raw_output"]["password"] == "hunter2"
+    assert "hunter2pw" not in record.model_dump_json()
+    assert "password" not in record.model_dump_json()  # the checkpoint refuses the name too
+    assert record.tool_results == [
+        {"name": "login", "success": False, "result": "[not stored]"},
+        {"name": "read", "success": True, "result": "[not stored]"},
+    ]
+    assert record.response.tool_calls == [{"id": "c1", "name": "login"}]
+    assert record.content == "ok"  # callers show the answer from this record
+    assert turn == before
 
 
-def test_a_raw_provider_response_field_does_not_blank_the_result_text():
-    from victor.agent.services.turn_execution_runtime import TurnResult
-    from victor.core.provider_messages import CompletionResponse
+def test_a_strict_projection_still_refuses_a_credential():
+    with pytest.raises(ValueError, match="password"):
+        TurnRecord.from_turn_result(_running_turn({"args": {"password": "hunter2pw"}}))
 
-    turn = TurnResult(
-        response=CompletionResponse(content="ok"),
-        tool_results=[{"raw_response": "the file text", "result": "the file text"}],
+
+@pytest.mark.parametrize(
+    "field", [{"password": ""}, {"password": None}, {"credentials": False}, {"raw_response": "x"}]
+)
+def test_an_empty_credential_or_raw_response_does_not_withhold_the_result(field):
+    record = TurnRecord.from_turn_result(
+        _running_turn({"result": "the file text", **field}), omit=True
     )
-
-    record = TurnRecord.from_turn_result(turn, omit=True)
 
     assert record.tool_results == [{"result": "the file text"}]
 
 
-def _stored_results(*results):
-    from victor.agent.services.turn_execution_runtime import TurnResult
-    from victor.core.provider_messages import CompletionResponse
+def test_a_result_that_cannot_be_read_is_stored_as_facts():
+    loop: dict = {}
+    loop["self"] = loop
 
-    turn = TurnResult(response=CompletionResponse(content="ok"), tool_results=list(results))
-    return TurnRecord.from_turn_result(turn, omit=True).tool_results
-
-
-def test_removing_a_credential_does_not_damage_the_rest_of_the_result():
-    """It used to rename keys and the tool itself when a value matched a common word."""
-    (stored,) = _stored_results(
-        {
-            "name": "read",
-            "success": True,
-            "raw_output": {"credentials": {"scope": "read", "field": "success"}},
-            "result": "already read",
-        }
+    record = TurnRecord.from_turn_result(
+        _running_turn({"name": "read", "success": True, "result": loop}), omit=True
     )
-    assert stored["name"] == "read" and stored["success"] is True
-    assert stored["result"] == "already [not stored]"
 
-
-def test_a_credential_held_as_bytes_is_removed_from_text():
-    raw = {"password": b"hunter2"}
-    (stored,) = _stored_results({"raw_output": raw, "result": str(raw)})
-    assert "hunter2" not in str(stored)
-
-
-def test_many_credentials_drop_the_text_instead_of_searching_it_repeatedly():
-    raw = {"credentials": [f"token-{index:05d}" for index in range(3000)]}
-    (stored,) = _stored_results({"raw_output": raw, "result": str(raw), "note": "kept"})
-    assert stored["result"] == "[not stored]" and stored["note"] == "kept"
+    assert record.tool_results == [{"name": "read", "success": True, "result": "[not stored]"}]
