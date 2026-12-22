@@ -54,6 +54,7 @@ from victor.core.completion_markers import (
 from victor.core.runtime_evaluation_policy import RuntimeEvaluationPolicy
 from victor.core.errors import ProviderPolicyError
 from victor.agent.services.post_loop_recovery import RECOVERY_USAGE_KEY
+from victor.agent.streaming.live_reply import LiveReply, may_show_live, reply_was_cut_off
 from victor.agent.services.tool_progress import batch_all_rejected
 from victor.providers.usage_accounting import accumulate_usage
 from victor.core.provider_messages import CompletionResponse, StreamChunk
@@ -1419,6 +1420,45 @@ class StreamingChatExecutor:
         forced_task_completion: bool = False,
         result: StreamingActResult,
     ) -> AsyncIterator[StreamChunk]:
+        """Run ONE turn's ACT; a reply shown live is always closed, also when the turn fails."""
+        stream_ctx.live_reply = None
+        try:
+            async with aclosing_if_supported(
+                self._execute_turn_streaming(
+                    orch,
+                    runtime_owner,
+                    stream_ctx,
+                    user_message=user_message,
+                    goals=goals,
+                    recovery=recovery,
+                    create_recovery_context=create_recovery_context,
+                    forced_task_completion=forced_task_completion,
+                    result=result,
+                )
+            ) as chunks:
+                async for chunk in chunks:
+                    yield chunk
+        except Exception:
+            live_reply = stream_ctx.live_reply
+            if live_reply is not None and live_reply.is_open:
+                yield live_reply.close("failed")
+            raise
+        finally:
+            stream_ctx.live_reply = None
+
+    async def _execute_turn_streaming(
+        self,
+        orch: Any,
+        runtime_owner: Any,
+        stream_ctx: Any,
+        *,
+        user_message: str,
+        goals: Any,
+        recovery: Any,
+        create_recovery_context: Any,
+        forced_task_completion: bool = False,
+        result: StreamingActResult,
+    ) -> AsyncIterator[StreamChunk]:
         """Run ONE turn's ACT as a contiguous streaming primitive (FEP-0007 Addendum A).
 
         The streaming counterpart of the buffered ACT (``turn_executor.execute_turn``): it runs
@@ -1450,9 +1490,20 @@ class StreamingChatExecutor:
         _usage_prompt_before = int(
             (getattr(stream_ctx, "cumulative_usage", None) or {}).get("prompt_tokens", 0) or 0
         )
-        tools, full_content, tool_calls, garbage_detected = await self._stream_provider_turn(
-            orch, runtime_owner, stream_ctx, goals
-        )
+        provider_turn = self._stream_provider_turn(orch, runtime_owner, stream_ctx, goals)
+        if getattr(stream_ctx, "wants_live_replies", False) is True and may_show_live(
+            orch.settings, self.services.delivery, self.services.governance, user_message
+        ):
+            live_reply = stream_ctx.live_reply = LiveReply()
+            produced: List[Any] = []
+            async with aclosing_if_supported(live_reply.run(provider_turn, produced)) as shown:
+                async for chunk in shown:
+                    _raise_if_stream_cancelled(self.services)
+                    yield chunk
+            tools, full_content, tool_calls, garbage_detected = produced[0]
+        else:
+            live_reply = None
+            tools, full_content, tool_calls, garbage_detected = await provider_turn
         # Anchor the controller on THIS call's prompt_tokens (delta of the
         # session running sum) instead of waiting for the end-of-stream fold.
         self._record_turn_usage_anchor(stream_ctx, _usage_prompt_before)
@@ -1491,7 +1542,13 @@ class StreamingChatExecutor:
                 except StopAsyncIteration:
                     break
                 _raise_if_stream_cancelled(self.services)
+                if live_reply is not None and live_reply.is_open and chunk.content:
+                    # The finished text takes the place of what was shown so far.
+                    outcome = "incomplete" if reply_was_cut_off(stream_ctx) else "completed"
+                    chunk = live_reply.close(outcome, chunk.content, chunk)
                 yield chunk
+        if live_reply is not None and live_reply.is_open:
+            yield live_reply.close("completed", "")  # nothing of it is to be shown
         _raise_if_stream_cancelled(self.services)
         result.assistant_content_yielded = _emit.assistant_content_yielded
         if _emit.recovery_content is not None:

@@ -676,6 +676,7 @@ class Agent:
         *,
         context: Optional[Dict[str, Any]] = None,
         runtime_context_overrides: Optional[Dict[str, Any]] = None,
+        live_replies: bool = False,
     ) -> AsyncIterator[AgentExecutionEvent]:
         """Stream events as the agent processes a task.
 
@@ -690,6 +691,10 @@ class Agent:
             runtime_context_overrides: Optional scoped runtime hints for this
                 turn (funding, prompt overlays); forwarded to the streaming
                 runtime when it accepts them (FEP-0043 streaming parity)
+            live_replies: Show each reply while it is written. Its text then
+                arrives between REPLY_START and REPLY_END events, and the
+                content of REPLY_END replaces what was shown. By default each
+                reply arrives whole
 
         Yields:
             AgentExecutionEvent objects representing agent actions
@@ -724,6 +729,7 @@ class Agent:
             execution_context=self.execution_context,
             user_message=prompt,
             context=context,
+            live_replies=live_replies,
             **stream_kwargs,
         )
         async with aclosing(mode_scoped_events(source, self.mode_controller)) as events:

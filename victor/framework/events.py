@@ -44,6 +44,12 @@ class EventType(str, Enum):
     CONTENT = "content"
     """Text content from the model's response."""
 
+    REPLY_START = "reply_start"
+    """A reply starts to arrive (only for apps that asked for live replies)."""
+
+    REPLY_END = "reply_end"
+    """A reply is over. ``content`` replaces what was shown of it."""
+
     THINKING = "thinking"
     """Extended thinking content (Claude's reasoning mode)."""
 

@@ -476,6 +476,7 @@ class ChatStreamHelperMixin:
         if isinstance(caller_run_context, dict) and caller_run_context:
             ctx.caller_run_context = dict(caller_run_context)
 
+        ctx.wants_live_replies = kwargs.get("live_replies") is True
         ctx.stream_metrics = stream_metrics
         ctx.start_time = start_time
         ctx.estimated_content_tokens = estimated_content_tokens
@@ -968,6 +969,9 @@ class ChatStreamHelperMixin:
     ) -> tuple[str, Any, float, bool]:
         """Inner implementation of stream_provider_response without retry logic."""
         orch = self._orchestrator
+        live_reply = getattr(stream_ctx, "live_reply", None)
+        if live_reply is not None:
+            await live_reply.begin_attempt()
 
         full_content = ""
         # Intra-turn repetition guard (Tool Reliability P5): stops a degenerate
@@ -1231,6 +1235,11 @@ class ChatStreamHelperMixin:
                         # measurement over client wall-clock in stream metrics.
                         stream_ctx.stream_metrics.record_wire_latency(sandhi_diag)
 
+                if live_reply is not None:
+                    await live_reply.push(chunk)
+                    # Time the reader took is not time the provider was silent.
+                    waiting_since = time.monotonic()
+
                 chunk, consecutive_garbage_chunks, garbage_detected = self._handle_stream_chunk(
                     chunk,
                     consecutive_garbage_chunks,
@@ -1318,6 +1327,7 @@ class ChatStreamHelperMixin:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await producer_task
 
+        stream_ctx.last_stop_reason = last_stop_reason
         if garbage_detected and not tool_calls:
             logger.info("Setting force_completion due to garbage detection")
 

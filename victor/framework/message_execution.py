@@ -527,6 +527,7 @@ async def stream_message_events(
     use_planning: Optional[bool] = None,
     runtime_context_overrides: Optional[Mapping[str, Any]] = None,
     caller_run_context: Optional[Any] = None,
+    live_replies: bool = False,
 ) -> AsyncIterator[Any]:
     """Yield framework stream events for a single message turn.
 
@@ -573,6 +574,7 @@ async def stream_message_events(
         runtime_context_overrides=runtime_context_overrides,
         run_context=context,
         caller_run_context=caller_run_context,
+        live_replies=live_replies,
     )
     try:
         async with aclosing(scoped_async_iterator(source, turn_scope)) as events:
