@@ -189,7 +189,7 @@ typing-inspection==0.4.5
     # via
     #   pydantic
     #   pydantic-settings
-urllib3==2.8.0
+urllib3==2.8.1
     # via requests
 victor-contracts==0.18.0
     # via victor-ai (pyproject.toml)
