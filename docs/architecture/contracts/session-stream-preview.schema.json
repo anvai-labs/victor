@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:victor:preview:session-stream:2",
   "title": "Victor ephemeral SSE frame preview",
-  "description": "Review-only application JSON for one complete SSE data record. Not the legacy wire grammar or a deployed schema. Framing, byte limits and authorization are separate invariants.",
+  "description": "Review-only application JSON for one complete SSE data record. Not the legacy wire grammar or a deployed schema. Complete framing, strict UTF-8, unique decoded JSON member names, byte limits and authorization must be enforced before interpreting this parsed shape.",
   "x-victor-status": "review-only",
   "oneOf": [
     {

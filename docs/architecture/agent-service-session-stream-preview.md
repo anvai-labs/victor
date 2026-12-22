@@ -44,7 +44,11 @@ replay store or provider cancellation contract.
 Use `text/event-stream` on the admitted `/turns` response. Each valid dispatch
 has one JSON object after standard SSE data-line assembly and a **complete
 blank-line-delimited record**. Decode UTF-8 strictly across chunks and bound
-raw input, frame size and cumulative buffering before JSON decode. Comments
+raw input, frame size and cumulative buffering before JSON decode. Check that
+decoded JSON member names are unique before validating the parsed shape, not
+after a last-value-wins parse. Validate record boundaries independently of TCP
+chunk boundaries: a malformed later record cannot erase an earlier valid
+terminal delivered in the same chunk. Comments
 may keep an idle link alive but are not observations or terminals. There is no
 SSE `id`, `retry`, event cursor, automatic reconnect/POST replay, or legacy
 `Last-Event-ID` resume. An unsupported replay request is a pre-header error.
@@ -113,7 +117,9 @@ Run `python -m pytest tests/unit/scripts/test_session_stream_preview.py -q`.
 | Any later record can repair or reverse the outcome | Schema examples and a small decision oracle distinguish a complete first terminal, an unframed or unsupported record, and a later contradictory terminal. | Latch the first valid terminal, not EOF or the latest message. |
 
 Characterization uses local, synthetic ASGI boundaries; the oracle is not a
-production decoder. Qualification before exposure must exercise pre-adoption
+production decoder. The [pre-adoption and Node HTTP probes](agent-service-session-conformance.md)
+show why request-owned cleanup and record-local validation are required; they
+do not qualify a real scoped lease or compiled client. Qualification before exposure must exercise pre-adoption
 cancellation, loss on first send, byte fragmentation (including partial UTF-8
 and CR/LF framing), no release before drain, grant expiry during delivery and
 blocked cleanup; spy on real dispatch and committed effects. Keep known and
