@@ -72,6 +72,21 @@ def recovery_kind(
     return None
 
 
+def failure_reason(loop_result: Any) -> str:
+    """Why a failed loop stopped."""
+    last = loop_result.iterations[-1] if loop_result.iterations else None
+    guard_error = (
+        loop_result.metadata.get("error")
+        if loop_result.metadata.get("terminated_by") == "loop_spin_guard"
+        else None
+    )
+    return (
+        guard_error
+        or (last.evaluation.reason if last and last.evaluation else None)
+        or "Agentic loop ended before satisfying the task"
+    )
+
+
 def refusal_report(action_result: Any) -> str:
     """Tell the user which tools were refused and why, without asking a model.
 
@@ -85,6 +100,22 @@ def refusal_report(action_result: Any) -> str:
             reason = str(result.get("error") or "no reason was given").split(" Nothing was run.")[0]
             lines.append(f"- {name}: {reason}")
     return "\n".join(lines)
+
+
+async def publish_refusals(turn_executor: Any, action_result: Any) -> Any:
+    """Record :func:`refusal_report` like any other answer and return it as the response."""
+    from victor.agent.conversation.types import MESSAGE_SOURCE_METADATA_KEY, MessageSource
+    from victor.core.provider_messages import CompletionResponse
+
+    response = await turn_executor.govern_response(
+        CompletionResponse(content=refusal_report(action_result), role="assistant")
+    )
+    turn_executor._chat_context.add_message(
+        "assistant",
+        response.content,
+        metadata={MESSAGE_SOURCE_METADATA_KEY: MessageSource.AGENT_RESPONSE.value},
+    )
+    return response
 
 
 def turn_has_tool_evidence(action_result: Any) -> bool:

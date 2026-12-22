@@ -1274,17 +1274,7 @@ class TurnExecutor:
         # Iterations exclude unfinished evaluation and recovery sub-calls.
         loop_iterations = len(loop_result.iterations)
         last = loop_result.iterations[-1] if loop_result.iterations else None
-        loop_error = None
-        if not loop_success:
-            loop_error = (
-                (
-                    loop_result.metadata.get("error")
-                    if loop_result.metadata.get("terminated_by") == "loop_spin_guard"
-                    else None
-                )
-                or (last.evaluation.reason if last and last.evaluation else None)
-                or "Agentic loop ended before satisfying the task"
-            )
+        loop_error = None if loop_success else post_loop_recovery.failure_reason(loop_result)
 
         # ACT commits to state before EVALUATE finishes; preserve it if a guard
         # interrupts evaluation.
@@ -1310,8 +1300,7 @@ class TurnExecutor:
             synthesized = await self.synthesize_from_tool_evidence(recovery_reason=loop_error)
             response = synthesized.response
         elif recovery == "report":
-            report = post_loop_recovery.refusal_report(response_source)
-            response = await self.publish_report(report)
+            response = await self.publish_refusals(response_source)
         elif recovery == "complete":
             response = await self._ensure_complete_response(None, ToolFailureContext())
         elif response is None:
@@ -1342,16 +1331,7 @@ class TurnExecutor:
     # The shared post-loop recovery rule (buffered epilogue + run_streaming).
     post_loop_recovery_allowed = staticmethod(post_loop_recovery.recovery_allowed)
     post_loop_recovery_kind = staticmethod(post_loop_recovery.recovery_kind)
-
-    async def publish_report(self, text: str) -> CompletionResponse:
-        """Record a fixed final message like any other answer."""
-        response = await self.govern_response(CompletionResponse(content=text, role="assistant"))
-        self._chat_context.add_message(
-            "assistant",
-            response.content,
-            metadata={MESSAGE_SOURCE_METADATA_KEY: MessageSource.AGENT_RESPONSE.value},
-        )
-        return response
+    publish_refusals = post_loop_recovery.publish_refusals
 
     async def synthesize_from_tool_evidence(
         self,

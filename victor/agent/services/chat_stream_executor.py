@@ -1854,7 +1854,7 @@ async def _deliver_post_loop_recovery(
     if services.stream_lifecycle.is_cancelled():
         return None
     if request.get("kind") == "report":
-        report = await turn_executor.publish_report(str(request.get("report") or ""))
+        report = await turn_executor.publish_refusals(request.get("refused"))
         return services.delivery.content_chunk(report.content) if report.content else None
     reason = request.get("reason")
     try:
