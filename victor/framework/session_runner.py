@@ -42,6 +42,13 @@ def create_victor_client(
     return VictorClient(config, container=container)
 
 
+def is_victor_client(candidate: object) -> bool:
+    """Return whether candidate is a framework client rather than an injected adapter."""
+    from victor.framework.client import VictorClient
+
+    return isinstance(candidate, VictorClient)
+
+
 @dataclass(frozen=True)
 class PreparedSessionState:
     """Normalized session state returned to clients before execution."""

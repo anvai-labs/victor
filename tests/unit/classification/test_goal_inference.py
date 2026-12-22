@@ -85,13 +85,16 @@ def test_security_keyword_tool_selection_with_mocked_registry():
     ):
         orch = _orch()
         try:
-            # Clear any vertical-set enabled_tools so we hit the fallback path
-            orch.tool_selector._enabled_tools = set()
+            # None means no filter; an explicit empty set denies every tool.
+            orch.tool_selector.set_enabled_tools(None)
             # Inject our mock tool into the tool registry
             orch.tool_selector.tools.list_tools = MagicMock(return_value=[mock_scan_tool])
             tools = orch.tool_selector.select_keywords("run a security scan of the repo")
             names = [t.name for t in tools]
             assert "scan" in names
+
+            orch.tool_selector.set_enabled_tools(set())
+            assert orch.tool_selector.select_keywords("run a security scan of the repo") == []
         finally:
             import asyncio
 
@@ -125,7 +128,7 @@ def test_metrics_keyword_tool_selection_with_mocked_registry():
     ):
         orch = _orch()
         try:
-            orch.tool_selector._enabled_tools = set()
+            orch.tool_selector.set_enabled_tools(None)
             orch.tool_selector.tools.list_tools = MagicMock(return_value=[mock_metrics_tool])
             tools = orch.tool_selector.select_keywords("analyze code complexity and metrics")
             names = [t.name for t in tools]

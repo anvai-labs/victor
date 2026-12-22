@@ -1273,6 +1273,7 @@ RELATED_TESTS = {
         "tests/unit/integrations/api/test_server_effective_posture.py",
         "tests/unit/integrations/api/test_principal_attribution.py",
         "tests/unit/integrations/api/test_fastapi_chat_attribution.py",
+        "tests/unit/architecture/test_api_chat_runtime_resolution.py",
     ),
     # Server settings group: WebSocket delivery knobs are validated positive
     # by the WS delivery bounds suite; the effective-posture suite pins the
@@ -1470,7 +1471,11 @@ RELATED_TESTS = {
     "victor/agent/strategies/provider_strategies.py": (
         "tests/unit/providers/test_provider_components.py",
     ),
-    "victor/agent/tool_selection/selector.py": ("tests/unit/tools/test_tool_selection.py",),
+    "victor/agent/services/tool_service.py": ("tests/unit/core/test_budget_observability.py",),
+    "victor/agent/tool_selection/selector.py": (
+        "tests/unit/tools/test_tool_selection.py",
+        "tests/unit/classification/test_goal_inference.py",
+    ),
     "victor/agent/unified_task_tracker.py": (
         "tests/unit/classification/test_tracker_classifier_integration.py",
     ),
