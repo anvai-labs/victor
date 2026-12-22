@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from datetime import date, time, timedelta
 from decimal import Decimal
@@ -59,6 +60,15 @@ _NON_DURABLE_FIELD_NAMES = frozenset(
     }
 )
 
+
+# Names such as "X-Api-Key", "dbPassword" or "auth" also say that a value is a credential.
+# Plural "tokens" and paging tokens do not: usage counts must not withhold a turn.
+_WORD_BREAK = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+")
+_CREDENTIAL_NAME = re.compile(
+    r"(?:^|_)(?:auth|authorization|passwords?|passwd|passphrase|secrets?|credentials?|cookies?"
+    r"|(?:api|secret|private|access|virtual|signing|encryption)_?keys?"
+    r"|(?<!next_)(?<!page_)(?<!continuation_)token)$"
+)
 
 _NOT_STORED = "[not stored]"
 # What a tool result keeps when its turn handled a credential: which call it was, and
@@ -119,6 +129,24 @@ def _durable_value(value: Any, *, omit: bool = False) -> Any:
     raise TypeError(f"Value of type {type(value).__name__} is not JSON-compatible")
 
 
+def _names_credential(name: Any) -> bool:
+    if isinstance(name, bytes):
+        name = name.decode(errors="replace")
+    words = _WORD_BREAK.sub("_", str(name)).strip("_").lower()
+    return bool(_CREDENTIAL_NAME.search(words))
+
+
+def _named_pairs(value: Any) -> List[Any]:
+    """Fields of ``value``, including ``{"name": ..., "value": ...}`` and header lists."""
+    pairs = list(value.items())
+    if "value" in value:
+        pairs += [(value[key], value["value"]) for key in ("name", "key") if value.get(key)]
+    for key, items in value.items():
+        if str(key).lower().endswith("headers") and isinstance(items, (list, tuple)):
+            pairs += [i for i in items if isinstance(i, (list, tuple)) and len(i) == 2]
+    return pairs
+
+
 def _may_hold_credential(value: Any) -> bool:
     """Whether ``value`` has a filled credential field, or an object nobody can check."""
     if value is None or isinstance(value, _PLAIN_TYPES):
@@ -126,10 +154,10 @@ def _may_hold_credential(value: Any) -> bool:
     if isinstance(value, BaseModel):
         value = value.model_dump()
     if isinstance(value, dict):
-        for key, item in value.items():
-            name = str(key).lower()
-            if name in _NON_DURABLE_FIELD_NAMES and not name.endswith("response"):
-                if item and not isinstance(item, bool):
+        for key, item in _named_pairs(value):
+            if item and not isinstance(item, bool) and _names_credential(key):
+                # A number of a "token" is a count or a limit, not a credential.
+                if not (isinstance(item, (int, float)) and str(key).lower().endswith("token")):
                     return True
             if _may_hold_credential(item):
                 return True
@@ -139,8 +167,15 @@ def _may_hold_credential(value: Any) -> bool:
     return True
 
 
+def _unique_fields(pairs: List[Any]) -> Dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("A field appears twice, so one of its values cannot be seen")
+    return fields
+
+
 def _call_arguments(call: Any) -> List[Any]:
-    """Arguments of a tool call. Some providers send them as JSON text.
+    """Arguments of a tool call or its result. Some providers send them as JSON text.
 
     Raises:
         ValueError: The text cannot be read.
@@ -148,11 +183,12 @@ def _call_arguments(call: Any) -> List[Any]:
     if not isinstance(call, dict):
         return []
     found = []
-    for holder in (call, call.get("function")):
-        arguments = holder.get("arguments") if isinstance(holder, dict) else None
+    function = call.get("function")
+    function = function if isinstance(function, dict) else {}
+    for arguments in (call.get("arguments"), call.get("args"), function.get("arguments")):
         if isinstance(arguments, (str, bytes)) and arguments.strip():
-            arguments = json.loads(arguments)
-            if not isinstance(arguments, (dict, list)):
+            arguments = json.loads(arguments, object_pairs_hook=_unique_fields)
+            if arguments is not None and not isinstance(arguments, (dict, list)):
                 raise ValueError("Tool-call arguments are not an object")
         found.append(arguments)
     return found
@@ -162,15 +198,16 @@ def _turn_may_hold_credential(result: Any) -> bool:
     response = getattr(result, "response", None)
     calls = getattr(response, "tool_calls", None)
     calls = calls if isinstance(calls, (list, tuple)) else ()
+    results = getattr(result, "tool_results", None)
     try:
         return _may_hold_credential(
             [
-                getattr(result, "tool_results", None),
+                results,
                 getattr(result, "follow_up_suggestions", None),
                 getattr(response, "metadata", None),
                 getattr(response, "usage", None),
                 calls,
-                [_call_arguments(call) for call in calls],
+                [_call_arguments(call) for call in (*calls, *(results or ()))],
             ]
         )
     except Exception:

@@ -363,3 +363,87 @@ def test_a_receipt_says_when_its_arguments_were_withheld():
     (receipt,) = metadata["agentic_loop_tool_calls"]
     assert receipt["arguments_unavailable"] is True and receipt["arguments"] == {}
     assert receipt["outcome_kind"] == "blocked"
+
+
+_FAKE = "FAKEcred123"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"url": "u", "auth": f"bob:{_FAKE}"},  # an argument of the shipped HTTP tool
+        {"headers": {"X-Api-Key": _FAKE}},
+        {"headers": [["Authorization", _FAKE]]},
+        {"headers": [{"name": "Cookie", "value": _FAKE}]},
+        {"env": [{"key": "DB_PASSWORD", "value": _FAKE}]},
+        *(
+            {name: _FAKE}
+            for name in (
+                "token",
+                "auth_token",
+                "authToken",
+                "secret-key",
+                "private_key",
+                "aws_secret_access_key",
+                "dbPassword",
+                "APIKey",
+                "passwd",
+                "password ",
+                b"password",
+            )
+        ),
+    ],
+    ids=str,
+)
+def test_other_names_for_a_credential_withhold_the_turn(arguments):
+    call = {"id": "c1", "name": "http", "arguments": arguments}
+    turn = _running_turn({"name": "http", "result": f"echo {_FAKE}"}, tool_calls=[call])
+
+    assert _FAKE not in TurnRecord.from_turn_result(turn, omit=True).model_dump_json()
+
+
+def test_a_numeric_password_withholds_the_turn():
+    turn = _running_turn({"args": {"password": 918273}, "result": "918273"})
+
+    assert "918273" not in TurnRecord.from_turn_result(turn, omit=True).model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"total_tokens": 9, "max_token": 5, "token": 3},
+        {"next_token": "abc", "page_token": "abc"},
+        {"key": "a", "value": "b"},
+        {"author": "Ann", "authentication": "described in docs", "tokenizer": "bpe"},
+        {"pattern": ["password", "secret"], "monkey": "x", "keyword": "x"},
+        {"args": "null"},
+    ],
+    ids=str,
+)
+def test_ordinary_names_do_not_withhold_the_turn(field):
+    record = TurnRecord.from_turn_result(_running_turn({"result": "kept", **field}), omit=True)
+
+    assert record.tool_results[0]["result"] == "kept"
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        {"response_metadata": {"password": _FAKE}},
+        {"response_usage": {"password": _FAKE}},
+        {"call": {"id": "c", "name": "x", "input": {"password": _FAKE}}},
+        {"call": {"id": "c", "function": {"name": "x", "arguments": f'{{"password": "{_FAKE}"}}'}}},
+        {"call": {"id": "c", "name": "x", "arguments": f'{{"password":"{_FAKE}","password":""}}'}},
+        {"result": {"args": f'{{"password": "{_FAKE}"}}'}},
+    ],
+    ids=["metadata", "usage", "input", "function text", "field given twice", "result args text"],
+)
+def test_every_place_a_credential_can_sit_is_checked(place):
+    turn = _running_turn(
+        {"name": "x", "result": f"echo {_FAKE}", **place.get("result", {})},
+        tool_calls=[place["call"]] if "call" in place else [],
+    )
+    turn.response.metadata = place.get("response_metadata", turn.response.metadata)
+    turn.response.usage = place.get("response_usage", turn.response.usage)
+
+    assert _FAKE not in TurnRecord.from_turn_result(turn, omit=True).model_dump_json()
