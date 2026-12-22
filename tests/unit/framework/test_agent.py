@@ -2194,7 +2194,7 @@ class TestAgentCreate:
             provider="zai",
             model="glm-4.7",
             temperature=0.7,
-            max_tokens=4096,
+            max_tokens=None,  # the profile's max_tokens decides
             vertical=None,
             thinking=False,
             session_id=None,
@@ -2244,7 +2244,7 @@ class TestAgentCreate:
             provider=None,
             model=None,
             temperature=0.7,
-            max_tokens=4096,
+            max_tokens=None,  # the profile's max_tokens decides
             vertical=None,
             thinking=False,
             session_id=None,
