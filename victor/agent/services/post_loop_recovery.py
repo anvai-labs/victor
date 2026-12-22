@@ -49,14 +49,15 @@ def recovery_kind(
     success: bool,
     response: Optional[Any],
     has_tool_evidence: bool,
+    tools_refused: bool = False,
 ) -> Optional[str]:
     """Which presentation recovery a finished loop needs, if any.
 
-    ``"complete"`` when the last recorded turn produced no response at all, or a failed
-    run ended on refused tool calls with no text and no evidence, so that the user is told
-    something instead of getting a blank reply;
+    ``"complete"`` when the last recorded turn produced no response at all;
     ``"synthesize"`` when a failed run's last turn has no text but earlier tools
-    succeeded (answer from that evidence); otherwise ``None``. Recovery never
+    succeeded (answer from that evidence); ``"report"`` when every tool of that turn was
+    refused and nothing ran before, so the user is told so (see :func:`refusal_report`)
+    instead of getting a blank reply; otherwise ``None``. Recovery never
     changes the run verdict.
     """
     if not recovery_allowed:
@@ -66,9 +67,24 @@ def recovery_kind(
     if not success and not getattr(response, "content", None):
         if has_tool_evidence:
             return "synthesize"
-        if getattr(response, "tool_calls", None):
-            return "complete"
+        if tools_refused:
+            return "report"
     return None
+
+
+def refusal_report(action_result: Any) -> str:
+    """Tell the user which tools were refused and why, without asking a model.
+
+    A model could claim that the work was done.
+    """
+    lines = ["I could not finish this. My last tool requests were refused, so they did not run:"]
+    for result in getattr(action_result, "tool_results", None) or []:
+        if isinstance(result, dict):
+            name = result.get("name") or result.get("tool_name") or "tool"
+            # What follows is advice for the model.
+            reason = str(result.get("error") or "no reason was given").split(" Nothing was run.")[0]
+            lines.append(f"- {name}: {reason}")
+    return "\n".join(lines)
 
 
 def turn_has_tool_evidence(action_result: Any) -> bool:

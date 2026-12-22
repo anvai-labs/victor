@@ -1303,11 +1303,15 @@ class TurnExecutor:
             success=loop_success,
             response=response,
             has_tool_evidence=self._loop_has_successful_tool_evidence(loop_result),
+            tools_refused=bool(getattr(response_source, "all_tools_blocked", False)),
         )
         if recovery == "synthesize":
             # Recover presentation without changing the verifier's verdict.
             synthesized = await self.synthesize_from_tool_evidence(recovery_reason=loop_error)
             response = synthesized.response
+        elif recovery == "report":
+            report = post_loop_recovery.refusal_report(response_source)
+            response = await self.publish_report(report)
         elif recovery == "complete":
             response = await self._ensure_complete_response(None, ToolFailureContext())
         elif response is None:
@@ -1338,6 +1342,16 @@ class TurnExecutor:
     # The shared post-loop recovery rule (buffered epilogue + run_streaming).
     post_loop_recovery_allowed = staticmethod(post_loop_recovery.recovery_allowed)
     post_loop_recovery_kind = staticmethod(post_loop_recovery.recovery_kind)
+
+    async def publish_report(self, text: str) -> CompletionResponse:
+        """Record a fixed final message like any other answer."""
+        response = await self.govern_response(CompletionResponse(content=text, role="assistant"))
+        self._chat_context.add_message(
+            "assistant",
+            response.content,
+            metadata={MESSAGE_SOURCE_METADATA_KEY: MessageSource.AGENT_RESPONSE.value},
+        )
+        return response
 
     async def synthesize_from_tool_evidence(
         self,

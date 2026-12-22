@@ -310,7 +310,7 @@ def parse_provider_stream_chunk(
         arguments = func.get("arguments")
         if isinstance(arguments, str) and isinstance(call["arguments"], str):
             call["arguments"] += arguments
-        elif arguments is not None:
+        elif arguments and arguments != call["arguments"]:
             # Some servers send the whole object at once instead of text fragments.
             call["arguments"] = arguments if not call["arguments"] else "{"
 
@@ -452,7 +452,14 @@ async def iter_provider_sse_chunks(
     accumulated_tool_calls: List[Dict[str, Any]] = []
     finish_reason = "stop"
     line_lost = False
-    lost = "Part of the reply was lost, so its tool calls cannot be trusted."
+
+    def refuse_damaged(tool_calls: Optional[List[Dict[str, Any]]]) -> None:
+        # Calls that arrive whole, as objects, cannot be damaged by a lost line.
+        if line_lost and any(isinstance(c["arguments"], str) for c in accumulated_tool_calls):
+            refuse_tool_calls(
+                tool_calls, "Part of the reply was lost, so its tool calls cannot be trusted."
+            )
+
     async for line in response.aiter_lines():
         if not line.strip() or not line.startswith("data: "):
             continue
@@ -460,8 +467,7 @@ async def iter_provider_sse_chunks(
         data_str = line[6:]
         if data_str.strip() == "[DONE]":
             tool_calls = finish_tool_calls(accumulated_tool_calls, finish_reason)
-            if line_lost:
-                refuse_tool_calls(tool_calls, lost)
+            refuse_damaged(tool_calls)
             yield chunk_factory(
                 content="",
                 tool_calls=tool_calls,
@@ -475,15 +481,11 @@ async def iter_provider_sse_chunks(
         except JSONDecodeError:
             if on_decode_error is not None:
                 on_decode_error(line)
-            # Calls that arrive whole, as an object, cannot be damaged by a lost line.
-            line_lost = line_lost or any(
-                isinstance(call["arguments"], str) for call in accumulated_tool_calls
-            )
+            line_lost = True
             continue
         chunk = parse_chunk(chunk_data, accumulated_tool_calls)
         finish_reason = getattr(chunk, "stop_reason", None) or finish_reason
-        if line_lost:
-            refuse_tool_calls(getattr(chunk, "tool_calls", None), lost)
+        refuse_damaged(getattr(chunk, "tool_calls", None))
         yield chunk
 
 

@@ -14,7 +14,7 @@ from victor.core.json_utils import json_loads
 from victor.providers.base import CompletionResponse, Message, StreamChunk, ToolDefinition
 from victor.providers.openai_compat_model_policy import get_openai_compat_provider_spec
 from victor.providers.sandhi_openai_compat_policy import SandhiOpenAICompatPolicy
-from victor.providers.tool_call_reader import finish_tool_calls, refuse_tool_calls
+from victor.providers.tool_call_reader import finish_tool_calls
 
 logger = logging.getLogger(__name__)
 _SPEC = get_openai_compat_provider_spec("deepseek")
@@ -73,31 +73,37 @@ class DeepSeekProvider(SandhiOpenAICompatPolicy):
             return None
         calls: List[Dict[str, Any]] = []
         for invoke in cls._DSML_INVOKE.finditer(content):
-            arguments: Dict[str, Any] = {}
-            readable = True
-            for parameter in cls._DSML_PARAM.finditer(invoke.group(2)):
-                raw = parameter.group(3).strip()
-                if parameter.group(2).lower() == "true":
-                    value: Any = raw
-                else:
-                    try:
-                        value = json_loads(raw)
-                    except Exception:
-                        readable = False
-                        break
-                arguments[parameter.group(1).strip()] = value
             calls.append(
                 {
                     "id": f"call_{uuid.uuid4().hex[:8]}",
                     "name": invoke.group(1).strip(),
-                    # Unreadable text is passed on as text, so the reply is refused.
-                    "arguments": arguments if readable else invoke.group(2),
+                    "arguments": cls._parse_dsml_arguments(invoke.group(2)),
                 }
             )
-        finished = finish_tool_calls(calls, finish_reason)
-        if len(cls._DSML_INVOKE_OPEN.findall(content)) > len(calls):
-            refuse_tool_calls(finished, "The reply ended inside a tool call.")
-        return finished
+        # An opening tag outside the complete calls belongs to an unfinished one.
+        unfinished = cls._DSML_INVOKE_OPEN.search(cls._DSML_INVOKE.sub("", content))
+        if unfinished:
+            name = re.match(r'\s+name="([^"]+)"', unfinished.string[unfinished.end() :])
+            calls.append({"name": name.group(1) if name else "unknown", "arguments": "{"})
+        return finish_tool_calls(calls, finish_reason)
+
+    @classmethod
+    def _parse_dsml_arguments(cls, body: str) -> Any:
+        """Arguments of one call, or its raw text when any part cannot be read.
+
+        The text is not JSON, so the shared reader then refuses the reply.
+        """
+        arguments: Dict[str, Any] = {}
+        for name, is_text, raw in cls._DSML_PARAM.findall(body):
+            name, raw = name.strip(), raw.strip()
+            if name in arguments:
+                return body
+            try:
+                arguments[name] = raw if is_text.lower() == "true" else json_loads(raw)
+            except Exception:
+                return body
+        # Leaving out a parameter could turn, say, a dry run into a real one.
+        return body if cls._DSML_PARAM.sub("", body).strip() else arguments
 
     def _parse_response(self, result: Dict[str, Any], model: str) -> CompletionResponse:
         return self._repair_dsml(super()._parse_response(result, model))

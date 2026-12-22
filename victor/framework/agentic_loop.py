@@ -2117,6 +2117,8 @@ class AgenticLoop(TopologyPlanningMixin):
         """
         if content_streamed:
             return None
+        from victor.agent.services.post_loop_recovery import refusal_report
+
         executor = self.turn_executor
         allowed_fn = getattr(executor, "post_loop_recovery_allowed", None)
         kind_fn = getattr(executor, "post_loop_recovery_kind", None)
@@ -2132,7 +2134,10 @@ class AgenticLoop(TopologyPlanningMixin):
             success=success,
             response=getattr(action_result, "response", None),
             has_tool_evidence=has_tool_evidence,
+            tools_refused=bool(getattr(action_result, "all_tools_blocked", False)),
         )
+        if kind == "report":
+            return {"kind": kind, "reason": reason, "report": refusal_report(action_result)}
         if kind not in ("synthesize", "complete"):
             return None
         return {"kind": kind, "reason": reason}

@@ -1853,6 +1853,9 @@ async def _deliver_post_loop_recovery(
         return None
     if services.stream_lifecycle.is_cancelled():
         return None
+    if request.get("kind") == "report":
+        report = await turn_executor.publish_report(str(request.get("report") or ""))
+        return services.delivery.content_chunk(report.content) if report.content else None
     reason = request.get("reason")
     try:
         recovered = await _await_unless_cancelled(

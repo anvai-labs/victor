@@ -447,3 +447,13 @@ def test_every_place_a_credential_can_sit_is_checked(place):
     turn.response.usage = place.get("response_usage", turn.response.usage)
 
     assert _FAKE not in TurnRecord.from_turn_result(turn, omit=True).model_dump_json()
+
+
+def test_marks_on_a_refused_call_are_not_stored():
+    from victor.providers.tool_call_reader import finish_tool_calls
+
+    calls = finish_tool_calls([{"id": "c1", "name": "read", "arguments": "{"}])
+
+    record = TurnRecord.from_turn_result(_running_turn(tool_calls=calls), omit=True)
+
+    assert record.response.tool_calls == [{"id": "c1", "name": "read", "arguments": {}}]
