@@ -505,6 +505,7 @@ record source, staged artifact and live evidence separately in the tracker.
 - [Canonical execution tracker](../docs/architecture/victor-agent-service-plan.md)
 - [API audit and reproduced defects](../docs/development/victor-agent-service-audit.md)
 - [ADR-034 session lifecycle and ownership](../docs/architecture/adr/034-canonical-session-ownership-and-bounded-admission.md)
+- [Review-only ephemeral HTTP binding and experiments](../docs/architecture/agent-service-session-http-preview.md) (not an approval or new route)
 - [FEP-0028 durable team-node contract](fep-0028-team-node-durability-contract.md)
 - [FEP-0029 durable chat continuation](fep-0029-single-agent-durable-chat-continuation.md)
 - [FEP-0037 classification](0037-v1-classify-endpoint.md)
