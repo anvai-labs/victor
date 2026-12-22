@@ -182,6 +182,10 @@ nav:
       - tutorials/build-custom-tool.md
       - Create Workflow: tutorials/create-workflow.md
       - Integrate Provider: tutorials/integrate-provider.md
+  - Demos:
+      - demos/index.md
+      - Single-Agent Demos: demos/single-agent.md
+      - Team Formation Demos: demos/teams.md
   - Verticals:
       - Coding: verticals/coding.md
       - DevOps: verticals/devops.md
