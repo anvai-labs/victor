@@ -97,7 +97,8 @@ def test_guarded_execution_allows_the_standard_library_only(tmp_path):
 
 def test_live_route_refuses_anything_but_the_selected_direct_endpoint(monkeypatch):
     monkeypatch.setattr("victor.config.api_keys.get_api_key", lambda name: "not-a-real-key")
-    # ProviderRegistry.create delegates to this instance at call time.
+    # ProviderRegistry.create delegates to this private registry instance at call time;
+    # if the registry is refactored, update this seam.
     monkeypatch.setattr(
         "victor.providers.registry._registry_instance.create",
         lambda *args, **kwargs: SimpleNamespace(base_url="https://proxy.example/v4"),
@@ -122,3 +123,36 @@ def test_module_lists_every_demo():
     assert completed.returncode == 0, completed.stderr[-400:]
     listed = {line.split()[0] for line in completed.stdout.splitlines() if line.strip()}
     assert listed == set(DEMOS)
+
+
+def test_guarded_execution_refuses_dynamic_imports_and_exec(tmp_path):
+    for source in (
+        'import __import__("socket").socket\n',
+        "importlib.import_module('os')\n",
+        "exec('1')\n",
+    ):
+        script = tmp_path / "bad.py"
+        script.write_text(source, encoding="utf-8")
+        code, output = run_python(script)
+        assert code == 1 and "refused" in output, source
+
+
+async def test_env_closes_agents_in_lifo_order():
+    from examples.demos.harness.runner import Env
+
+    closed = []
+
+    class Stub:
+        def __init__(self, name):
+            self.name = name
+
+        async def close(self):
+            closed.append(self.name)
+
+    env = Env(model=ScriptedModel({}), live=False)
+    env._agents.extend([Stub("first"), Stub("second")])  # noqa: SLF001 - ordering is the contract
+    await env.close()
+    # An agent created while another is open captured the other's relocated process state;
+    # restoring in reverse unwinds that nesting.
+    assert closed == ["second", "first"]
+    assert env._agents == []  # noqa: SLF001

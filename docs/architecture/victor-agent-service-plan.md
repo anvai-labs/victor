@@ -554,7 +554,7 @@ edit. A mock test is not live provider or C5 evidence.
   docs site: six single-agent problems, one per domain, on the real framework runtime, and
   fourteen team problems covering every `TeamFormation` plus the ensemble vote variant and a
   human-in-the-loop approval pause. Each ships a synthetic world, an independent oracle and a
-  negative control; scripted mode needs no key. Offline: 43 tests, every demo passes with
+  negative control; scripted mode needs no key. Offline: 45 tests, every demo passes with
   scripted replies and every content-dependent team demo fails with a contract-breaking model.
   Live on `glm-5.3-flash`, direct route: team formations 10/14 pass 3/3 with thinking off
   (611 calls); the residuals are reasoning-sensitive members (arithmetic from messy text,

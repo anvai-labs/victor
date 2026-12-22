@@ -44,7 +44,11 @@ on the Coding Plan endpoint. The runtime session sets `lib_mode`, so the turn co
 the provider directly even if `victor profiles pull` has written a gateway block to
 `~/.victor/profiles.d`. The standalone model client verifies its endpoint before the first
 call and refuses anything else. Saved profiles are never read for the route or changed.
-Use `--model` and `--endpoint coding|standard` to override.
+Use `--model` and `--endpoint coding|standard` to override. `--transport` selects how
+team members reach the model: `direct` (default) calls the endpoint over HTTPS with thinking
+disabled, because Victor's Z.AI provider can enable thinking but not disable it and reasoning
+counts against the reply budget; `victor` uses Victor's own provider transport. Single-agent
+demos always run the full framework runtime.
 
 Reasoning tokens count against a reply's budget on this route, so every call gives the
 model a generous `max_tokens` and an empty reply is a contract failure, never a pass.
@@ -161,7 +165,9 @@ see below.
 - **Contracts are explicit.** A live member must answer in the JSON the formation expects;
   a reply that breaks the contract is a failed member, never a silently empty one.
 - **No shell for the model.** When a demo needs code executed, the agent writes a file
-  and the operator side of the harness runs it under an import allow-list and a time
-  limit, then hands the output back.
+  and the operator side of the harness runs it under an import allow-list (static imports
+  plus a refusal of dynamic imports, `exec` and `eval`) and a time limit, then hands the
+  output back. It is a demo guard, not a sandbox: `open()` is a builtin, so it does not stop
+  file reads or writes.
 - **Scripted replies may react to the prompt.** A canned reply can be a callable of the
   prompt, so offline runs can mirror a model whose answer depends on the evidence.

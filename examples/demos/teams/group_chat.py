@@ -31,9 +31,9 @@ NETWORK = (
 TASK = "Resolve this incident. Logs and metrics:\n" + INCIDENT_LOGS
 CONTRACT = (
     ' Always answer with the requested JSON contract: {"content": "...", "done": boolean, '
-    '"handoff_to": null, "done": false}. In this group chat the coordinator chooses the next '
-    "speaker (handoff_to is always null) and only the operator's stop condition ends it (done "
-    "is always false)."
+    '"handoff_to": null}. In this group chat the coordinator chooses the next speaker, so '
+    "handoff_to is always null, and only the operator's stop condition ends it, so done is "
+    "always false."
 )
 
 

@@ -10,6 +10,12 @@ python -m examples.demos run --live --runs 3       # against the model
 python -m examples.demos run team-pipeline --live  # a subset
 ```
 
+`--transport` chooses how team members reach the model: `direct` (default) calls the
+selected endpoint over HTTPS with thinking disabled, because Victor's Z.AI provider can
+enable thinking but not disable it and reasoning counts against the reply budget;
+`victor` uses Victor's own provider transport. Single-agent demos always run the full
+framework runtime.
+
 Every demo ships a synthetic world, a run on the real runtime or coordinator, an
 independent oracle and a negative control. Exit code 0 means every run and control
 passed; evidence lands in `build/demos/evidence.json`.

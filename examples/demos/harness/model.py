@@ -188,7 +188,9 @@ class DirectModel(Model):
     ) -> None:
         import httpx
 
-        key = os.environ.get("ZAI_API_KEY", "")
+        from victor.config.api_keys import get_api_key
+
+        key = get_api_key("zai") or os.environ.get("ZAI_API_KEY", "")
         if not key:
             raise SystemExit("ZAI_API_KEY is not set. Export it, or omit --live for scripted runs.")
         parts = urlsplit(ENDPOINT_URLS[endpoint])

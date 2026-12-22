@@ -38,6 +38,7 @@ ALLOWED_IMPORTS = frozenset(
     }
 )
 _IMPORT = re.compile(r"^\s*(?:import|from)\s+([\w.]+)", re.M)
+_DYNAMIC_IMPORT = re.compile(r"\b__import__\s*\(|\bimportlib\b|\bexec\s*\(|\beval\s*\(")
 Outcome = str  # "succeeded" | "failed" | "cancelled" | "unknown"
 # A saved profile that already says "connect directly" with the right context window and
 # budget. When it exists the runtime uses it as the base profile instead of cloning the
@@ -272,6 +273,8 @@ def run_python(script: Path, *, timeout: int = 20) -> tuple[int, str]:
     refused = sorted(
         {match.group(1).split(".")[0] for match in _IMPORT.finditer(source)} - ALLOWED_IMPORTS
     )
+    if _DYNAMIC_IMPORT.search(source):
+        refused.append("dynamic import or exec/eval")
     if refused:
         return 1, f"Guarded execution refused import(s): {', '.join(refused)}."
     completed = subprocess.run(

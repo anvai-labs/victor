@@ -51,6 +51,7 @@ class PlanBuildHiddenTests(DemoBase):
             + TASK
         )
         after_plan = workspace_hashes(sandbox)
+        await planner.close()  # one relocated agent at a time
         builder = env.agent(
             sandbox, mode="build", tools=["read", "edit", "write"], solver=self._solve_build
         )

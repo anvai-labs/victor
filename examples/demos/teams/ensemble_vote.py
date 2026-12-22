@@ -90,7 +90,7 @@ class EnsembleVote(DemoBase):
         latest = next(iter(result["member_results"].values()))
         return [
             Check(
-                "two wrong votes against one right vote: no decision",
+                "two wrong votes against two right votes: no decision",
                 latest.metadata.get("ensemble_success") is False
                 and "strict majority" in str(latest.metadata.get("ensemble_error")),
                 str(latest.metadata.get("ensemble_decision")),

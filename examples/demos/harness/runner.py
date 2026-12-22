@@ -98,8 +98,11 @@ class Env:
         return agent
 
     async def close(self) -> None:
-        for agent in self._agents:
+        # LIFO: an agent created while another is open captured the other's relocated
+        # state as its "previous", so restoring in reverse unwinds the nesting.
+        for agent in reversed(self._agents):
             await agent.close()
+        self._agents.clear()
 
     def traces(self) -> list[dict[str, Any]]:
         found = [self.model.trace]
@@ -128,15 +131,17 @@ def _evaluate(demo: Demo, outcome: Any, inputs: Inputs, error: str | None) -> li
         return [Check("oracle evaluated the outcome", False, f"{type(exc).__name__}: {exc}")]
 
 
-async def _execute(demo: Demo, inputs: Inputs, sandbox: Path, env: Env) -> tuple[Any, str | None]:
+async def _execute(
+    demo: Demo, inputs: Inputs, sandbox: Path, env: Env
+) -> tuple[Any, str | None, list[dict[str, Any]]]:
     try:
-        return await demo.run(inputs, sandbox, env), None
+        return await demo.run(inputs, sandbox, env), None, env.traces()
     except ContractError as exc:
-        return None, f"ContractError: {exc}"
+        return None, f"ContractError: {exc}", env.traces()
     except Exception as exc:
-        return None, f"{type(exc).__name__}: {exc}"
+        return None, f"{type(exc).__name__}: {exc}", env.traces()
     finally:
-        await env.close()
+        await env.close()  # closes agents LIFO and clears them; traces were captured above
 
 
 async def run_demo(
@@ -154,7 +159,7 @@ async def run_demo(
         sandbox.mkdir(parents=True)
         inputs.write(sandbox)
         env = Env(model=model or ScriptedModel(copy.deepcopy(inputs.scripted)), live=live)
-        outcome, error = await _execute(demo, inputs, sandbox, env)
+        outcome, error, traces = await _execute(demo, inputs, sandbox, env)
         checks = _evaluate(demo, outcome, inputs, error)
         controls: list[Check] = []
         if run == 1:
@@ -171,10 +176,9 @@ async def run_demo(
                     Check("negative control completed", False, f"{type(exc).__name__}: {exc}")
                 ]
             finally:
+                control_traces = control_env.traces()
                 await control_env.close()
-            traces = env.traces() + control_env.traces()
-        else:
-            traces = env.traces()
+            traces = traces + control_traces
         passed = all(check.ok for check in checks + controls)
         results.append(RunResult(run, passed, checks, controls, outcome, error, traces))
     return results
