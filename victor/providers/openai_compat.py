@@ -32,7 +32,7 @@ from typing import Any, Dict, FrozenSet, List, Literal, Mapping, Optional, Tuple
 import httpx
 
 from victor.providers.base import Message, ToolDefinition
-from victor.providers.tool_call_reader import finish_tool_calls
+from victor.providers.tool_call_reader import finish_tool_calls, refuse_tool_calls
 
 logger = logging.getLogger(__name__)
 
@@ -297,18 +297,22 @@ def parse_provider_stream_chunk(
     content = delta.get("content", "") or ""
     finish_reason = choice.get("finish_reason")
 
-    for tc_delta in delta.get("tool_calls", []):
+    for tc_delta in delta.get("tool_calls") or ():
         idx = tc_delta.get("index", 0)
         while len(accumulated_tool_calls) <= idx:
             accumulated_tool_calls.append({"id": "", "name": "", "arguments": ""})
-        if "id" in tc_delta:
-            accumulated_tool_calls[idx]["id"] = tc_delta["id"]
-        if "function" in tc_delta:
-            func = tc_delta["function"]
-            if "name" in func:
-                accumulated_tool_calls[idx]["name"] = func["name"]
-            if "arguments" in func:
-                accumulated_tool_calls[idx]["arguments"] += func["arguments"]
+        call = accumulated_tool_calls[idx]
+        if tc_delta.get("id"):
+            call["id"] = tc_delta["id"]
+        func = tc_delta.get("function") or {}
+        if func.get("name"):
+            call["name"] = func["name"]
+        arguments = func.get("arguments")
+        if isinstance(arguments, str) and isinstance(call["arguments"], str):
+            call["arguments"] += arguments
+        elif arguments is not None:
+            # Some servers send the whole object at once instead of text fragments.
+            call["arguments"] = arguments if not call["arguments"] else "{"
 
     final_tool_calls = (
         finish_tool_calls(accumulated_tool_calls, finish_reason) if finish_reason else None
@@ -442,19 +446,25 @@ async def iter_provider_sse_chunks(
     Shared by the Azure, Hugging Face and Vertex streams. Blank and non-data
     lines are skipped; ``[DONE]`` yields a final chunk (built with
     ``chunk_factory``) carrying the accumulated tool calls; undecodable data
-    lines are skipped after ``on_decode_error(line)`` when given.
+    lines are skipped after ``on_decode_error(line)`` when given, and the reply's tool
+    calls are then refused, because a lost fragment can leave a valid but wrong call.
     """
     accumulated_tool_calls: List[Dict[str, Any]] = []
     finish_reason = "stop"
+    line_lost = False
+    lost = "Part of the reply was lost, so its tool calls cannot be trusted."
     async for line in response.aiter_lines():
         if not line.strip() or not line.startswith("data: "):
             continue
 
         data_str = line[6:]
         if data_str.strip() == "[DONE]":
+            tool_calls = finish_tool_calls(accumulated_tool_calls, finish_reason)
+            if line_lost:
+                refuse_tool_calls(tool_calls, lost)
             yield chunk_factory(
                 content="",
-                tool_calls=finish_tool_calls(accumulated_tool_calls, finish_reason),
+                tool_calls=tool_calls,
                 stop_reason=finish_reason,
                 is_final=True,
             )
@@ -465,9 +475,15 @@ async def iter_provider_sse_chunks(
         except JSONDecodeError:
             if on_decode_error is not None:
                 on_decode_error(line)
+            # Calls that arrive whole, as an object, cannot be damaged by a lost line.
+            line_lost = line_lost or any(
+                isinstance(call["arguments"], str) for call in accumulated_tool_calls
+            )
             continue
         chunk = parse_chunk(chunk_data, accumulated_tool_calls)
         finish_reason = getattr(chunk, "stop_reason", None) or finish_reason
+        if line_lost:
+            refuse_tool_calls(getattr(chunk, "tool_calls", None), lost)
         yield chunk
 
 

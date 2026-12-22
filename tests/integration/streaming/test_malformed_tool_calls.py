@@ -78,3 +78,38 @@ async def test_no_call_of_the_reply_runs(capture, stategraph, write, reason, tol
     answers = {m["tool_call_id"]: str(m["content"]) for m in sent if m["role"] == "tool"}
     assert asked == ["call_read", "call_write"] and set(answers) == set(asked)
     assert told in answers["call_write"]
+    # It is asked to send the calls again, so it must not also be told to stop.
+    assert "no longer making progress" not in json.dumps(sent)
+    stored = [m.tool_calls for m in orch.conversation.messages if m.tool_calls]
+    assert stored and not any(key.startswith("_") for c in stored for x in c for key in x)
+
+
+@pytest.mark.parametrize(
+    "capture", [capture_buffered_transcript, capture_transcript], ids=["buffered", "streamed"]
+)
+@pytest.mark.parametrize("stategraph", [False, True], ids=["standard", "stategraph"])
+async def test_a_model_that_never_gets_it_right_still_leaves_an_answer(capture, stategraph):
+    call = {"id": "call_write", "name": "write", "arguments": "{"}
+    provider = _RecordingProvider([TurnScript(tool_calls=finish_tool_calls([call]))] * 20)
+    orch = build_streaming_orchestrator(provider, tool_names=["read", "write"])
+    with patch.object(
+        agentic_loop_executor, "use_stategraph_executor", lambda _executor=None: stategraph
+    ):
+        transcript = await capture(orch, "Write b.py")
+
+    assert transcript.tool_calls == [] and transcript.content.strip()
+    assert len(provider.requests) < 10
+
+
+async def test_a_refused_call_is_not_recorded_as_executed():
+    from victor.agent.services.tool_execution_runtime import ToolExecutionRuntime
+    from victor.agent.streaming.context import StreamingChatContext
+
+    calls = finish_tool_calls([{"id": "c", "name": "write", "arguments": "{"}])
+    provider = ScriptedProvider([TurnScript(tool_calls=calls), TurnScript(content="42.")])
+    orch = build_streaming_orchestrator(provider, tool_names=["read", "write"])
+    with patch.object(StreamingChatContext, "record_executed_tool_name") as record:
+        await capture_transcript(orch, "Write b.py")
+
+    record.assert_not_called()
+    assert ToolExecutionRuntime._first_write_tool_call(calls) is None

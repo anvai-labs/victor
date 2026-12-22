@@ -39,6 +39,10 @@ def test_recovery_allowed(spin, action_result, decision, expected):
     )
 
 
+# A last turn that only asked for a tool, which was refused.
+_REFUSED = CompletionResponse(content="", tool_calls=[{"id": "c", "name": "write"}])
+
+
 @pytest.mark.parametrize(
     "allowed, success, response, evidence, expected",
     [
@@ -48,6 +52,9 @@ def test_recovery_allowed(spin, action_result, decision, expected):
         (True, True, CompletionResponse(content=""), True, None),
         (True, False, CompletionResponse(content="text"), True, None),
         (True, False, CompletionResponse(content=""), False, None),
+        (True, False, _REFUSED, False, "complete"),
+        (True, True, _REFUSED, False, None),
+        (False, False, _REFUSED, False, None),
         (False, False, CompletionResponse(content=""), True, None),
         (False, False, None, True, None),
     ],
