@@ -1941,3 +1941,23 @@ class TestFilterBlockedToolCalls:
         assert len(received_calls) == 1
         assert received_calls[0][0] == "my_tool"
         assert received_calls[0][1] == {"key": "value", "num": 42}
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"path": "p.json", "content": {"version": "1.1.0"}},
+        {
+            "path": "p.json",
+            "ops": [{"type": "replace", "path": "p.json", "new_str": {"version": "1.1.0"}}],
+        },
+    ],
+    ids=["write", "edit"],
+)
+def test_an_object_as_file_content_does_not_fail_the_finished_tool(handler, args):
+    """The write had succeeded, and then its preview ended the turn with an error."""
+    result = {"name": "edit" if "ops" in args else "write", "success": True, "args": args}
+
+    chunks = handler.generate_tool_result_chunks(result)
+
+    assert '"version": "1.1.0"' in str(chunks[-1].metadata)
