@@ -95,6 +95,9 @@ packages = [
     "victor_research.workflows",
 ]
 
+[tool.setuptools.package-data]
+"victor_research.workflows" = ["*.yaml"]
+
 [tool.black]
 line-length = 100
 target-version = [

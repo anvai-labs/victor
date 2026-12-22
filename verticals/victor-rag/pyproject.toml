@@ -97,6 +97,9 @@ packages = [
     "victor_rag.rl",
 ]
 
+[tool.setuptools.package-data]
+"victor_rag.workflows" = ["*.yaml"]
+
 [tool.black]
 line-length = 100
 target-version = [
