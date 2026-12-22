@@ -739,6 +739,8 @@ class ToolExecutionHandler:
         result.last_tool_name = last_tool_name
         executed_tool_names: List[str] = []
         for tool_call in tool_calls:
+            if tool_call.get("_invalid"):
+                continue  # Refused before it could run.
             tool_name = tool_call.get("name", "")
             canonical_name = canonicalize_core_tool_name(resolve_tool_name(tool_name))
             stream_ctx.record_executed_tool_name(canonical_name)

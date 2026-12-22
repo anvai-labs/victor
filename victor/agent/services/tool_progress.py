@@ -45,6 +45,7 @@ REJECTED_OUTCOME_KINDS = frozenset(
         "budget_exhausted",
         "invalid_tool_call",
         "invalid_tool_name",
+        "malformed_tool_call",
         "middleware_blocked",
         "middleware_error",
         "missing_tool_name",

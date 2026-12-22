@@ -14,6 +14,7 @@ from victor.core.json_utils import json_loads
 from victor.providers.base import CompletionResponse, Message, StreamChunk, ToolDefinition
 from victor.providers.openai_compat_model_policy import get_openai_compat_provider_spec
 from victor.providers.sandhi_openai_compat_policy import SandhiOpenAICompatPolicy
+from victor.providers.tool_call_reader import finish_tool_calls, refuse_tool_calls
 
 logger = logging.getLogger(__name__)
 _SPEC = get_openai_compat_provider_spec("deepseek")
@@ -58,18 +59,22 @@ class DeepSeekProvider(SandhiOpenAICompatPolicy):
         r'<｜{1,2}DSML｜{1,2}invoke\s+name="([^"]+)"\s*>(.*?)</｜{0,2}DSML｜{0,2}invoke\s*>',
         re.DOTALL | re.IGNORECASE,
     )
+    _DSML_INVOKE_OPEN = re.compile(r"<｜{1,2}DSML｜{1,2}invoke\b", re.IGNORECASE)
     _DSML_PARAM = re.compile(
         r'<｜{1,2}DSML｜{1,2}parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>(.*?)</｜{0,2}DSML｜{0,2}parameter\s*>',
         re.DOTALL | re.IGNORECASE,
     )
 
     @classmethod
-    def _parse_dsml_tool_calls(cls, content: str) -> Optional[List[Dict[str, Any]]]:
+    def _parse_dsml_tool_calls(
+        cls, content: str, finish_reason: Optional[str] = None
+    ) -> Optional[List[Dict[str, Any]]]:
         if not cls._DSML_OPEN.search(content):
             return None
         calls: List[Dict[str, Any]] = []
         for invoke in cls._DSML_INVOKE.finditer(content):
             arguments: Dict[str, Any] = {}
+            readable = True
             for parameter in cls._DSML_PARAM.finditer(invoke.group(2)):
                 raw = parameter.group(3).strip()
                 if parameter.group(2).lower() == "true":
@@ -78,16 +83,21 @@ class DeepSeekProvider(SandhiOpenAICompatPolicy):
                     try:
                         value = json_loads(raw)
                     except Exception:
-                        value = raw
+                        readable = False
+                        break
                 arguments[parameter.group(1).strip()] = value
             calls.append(
                 {
                     "id": f"call_{uuid.uuid4().hex[:8]}",
                     "name": invoke.group(1).strip(),
-                    "arguments": arguments,
+                    # Unreadable text is passed on as text, so the reply is refused.
+                    "arguments": arguments if readable else invoke.group(2),
                 }
             )
-        return calls or None
+        finished = finish_tool_calls(calls, finish_reason)
+        if len(cls._DSML_INVOKE_OPEN.findall(content)) > len(calls):
+            refuse_tool_calls(finished, "The reply ended inside a tool call.")
+        return finished
 
     def _parse_response(self, result: Dict[str, Any], model: str) -> CompletionResponse:
         return self._repair_dsml(super()._parse_response(result, model))
@@ -100,7 +110,7 @@ class DeepSeekProvider(SandhiOpenAICompatPolicy):
             return response
         if response.tool_calls:
             return response
-        calls = self._parse_dsml_tool_calls(response.content or "")
+        calls = self._parse_dsml_tool_calls(response.content or "", response.stop_reason)
         if not calls:
             return response
         logger.debug("deepseek: recovered %d tool call(s) from DSML content", len(calls))
@@ -140,7 +150,10 @@ class DeepSeekProvider(SandhiOpenAICompatPolicy):
             for chunk in buffered:
                 yield chunk
             return
-        calls = self._parse_dsml_tool_calls("".join(chunk.content for chunk in buffered))
+        finish_reason = next((c.stop_reason for c in reversed(buffered) if c.stop_reason), None)
+        calls = self._parse_dsml_tool_calls(
+            "".join(chunk.content for chunk in buffered), finish_reason
+        )
         if calls:
             yield StreamChunk(content="", tool_calls=calls, stop_reason="tool_calls", is_final=True)
             return

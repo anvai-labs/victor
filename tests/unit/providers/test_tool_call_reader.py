@@ -22,6 +22,7 @@ def _call(arguments, name="write", call_id="c1"):
         ("", {}),
         ("  ", {}),
         (None, {}),
+        ("null", {}),
         ("{}", {}),
         ('{"text": "one\ntwo"}', {"text": "one\ntwo"}),  # an unescaped line break is clear
         ('{"text": "caf\u00e9 \U0001f600"}', {"text": "caf\u00e9 \U0001f600"}),
@@ -44,7 +45,8 @@ def test_complete_arguments_are_read_unchanged(raw, expected):
         '["a.py"]',
         '[{"path": "a.py"}]',
         '"a.py"',
-        "null",
+        "1e999",
+        '{"n": 1e999}',
         "rm -rf build",
         ["a.py"],
         7,

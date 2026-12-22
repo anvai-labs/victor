@@ -52,7 +52,9 @@ def recovery_kind(
 ) -> Optional[str]:
     """Which presentation recovery a finished loop needs, if any.
 
-    ``"complete"`` when the last recorded turn produced no response at all;
+    ``"complete"`` when the last recorded turn produced no response at all, or a failed
+    run ended on refused tool calls with no text and no evidence, so that the user is told
+    something instead of getting a blank reply;
     ``"synthesize"`` when a failed run's last turn has no text but earlier tools
     succeeded (answer from that evidence); otherwise ``None``. Recovery never
     changes the run verdict.
@@ -61,8 +63,11 @@ def recovery_kind(
         return None
     if response is None:
         return "complete"
-    if not success and not getattr(response, "content", None) and has_tool_evidence:
-        return "synthesize"
+    if not success and not getattr(response, "content", None):
+        if has_tool_evidence:
+            return "synthesize"
+        if getattr(response, "tool_calls", None):
+            return "complete"
     return None
 
 

@@ -3,10 +3,11 @@
 
 """Turn the tool calls a provider reports into calls that are safe to run (FEP-0053).
 
-Every provider path uses :func:`finish_tool_calls`, streamed or not, so they share one
-rule: if any call in a reply is malformed, or the reply was cut off, none of its calls
-run. Each call is still returned, marked ``_invalid`` with a reason, so the pipeline
-answers it with an error and the conversation stays valid for the provider.
+Every path for calls that a provider labels as calls uses :func:`finish_tool_calls`,
+streamed or not, so they share one rule: if any call in a reply is malformed, or the reply
+was cut off, none of its calls run. Each call is still returned, marked ``_invalid`` with a
+reason, so the pipeline answers it with an error and the conversation stays valid for the
+provider. Calls found in answer text by the older text parsers do not pass through here.
 
 No I/O and no imports beyond the standard library: this moves to the shared core.
 """
@@ -14,14 +15,20 @@ No I/O and no imports beyond the standard library: this moves to the shared core
 from __future__ import annotations
 
 import json
+import math
+import uuid
 from typing import Any, Dict, Iterable, List, Mapping, NoReturn, Optional, Tuple
 
-# Finish reasons that mean the model did not get to the end of its reply.
-_CUT_OFF_REASONS = frozenset(
+# The outcome kind the pipeline reports for a call that is refused here.
+MALFORMED_TOOL_CALL = "malformed_tool_call"
+
+# Finish reasons that mean the reply was longer than allowed.
+_TOO_LONG_REASONS = frozenset(
+    {"length", "max_tokens", "model_length", "model_context_window_exceeded"}
+)
+# Other finish reasons that mean the model did not get to the end of its reply.
+_CUT_OFF_REASONS = _TOO_LONG_REASONS | frozenset(
     {
-        "length",
-        "max_tokens",
-        "model_context_window_exceeded",
         "content_filter",
         "content_filtered",
         "guardrail_intervened",
@@ -30,7 +37,14 @@ _CUT_OFF_REASONS = frozenset(
         "blocklist",
         "prohibited_content",
         "spii",
+        "model_armor",
+        "sensitive",
+        "language",
         "malformed_function_call",
+        "unexpected_tool_call",
+        "error",
+        "network_error",
+        "insufficient_system_resource",
     }
 )
 
@@ -48,10 +62,17 @@ def _reject_constant(name: str) -> NoReturn:
     raise ValueError(f"{name} is not valid JSON")
 
 
+def _finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"the number {text} is too large")
+    return value
+
+
 def parse_arguments(raw: Any) -> Dict[str, Any]:
     """Read tool-call arguments without repairing them.
 
-    No arguments at all means an empty object. Line breaks inside strings are accepted
+    No arguments at all, or ``null``, means an empty object. Line breaks inside strings are accepted
     although JSON wants them escaped, because their meaning is clear.
 
     Raises:
@@ -68,14 +89,47 @@ def parse_arguments(raw: Any) -> Dict[str, Any]:
                 strict=False,
                 object_pairs_hook=_unique_keys,
                 parse_constant=_reject_constant,
+                parse_float=_finite,
             )
         except json.JSONDecodeError as exc:
             raise ValueError(f"they are not complete JSON ({exc.msg})") from None
         except RecursionError:
             raise ValueError("they are nested too deeply") from None
+        if raw is None:
+            return {}
     if not isinstance(raw, dict):
         raise ValueError(f"they must be one JSON object, not {type(raw).__name__}")
     return raw
+
+
+def _refuse(call: Dict[str, Any], error: str) -> None:
+    call["_invalid"] = True
+    call["_error"] = error
+    call["_outcome"] = MALFORMED_TOOL_CALL
+
+
+def refuse_tool_calls(calls: Optional[List[Dict[str, Any]]], problem: str) -> None:
+    """Mark every call of a reply invalid because of a problem with the whole reply."""
+    for call in calls or ():
+        if not call.get("_invalid"):
+            _refuse(call, f"{problem} Nothing was run. Send the call again.")
+
+
+def without_marks(calls: Any) -> Any:
+    """Return the calls as the model made them, without Victor's own marks.
+
+    Calls that carry no marks are returned as they are, not copied.
+    """
+
+    def marks(call: Any) -> List[Any]:
+        return [key for key in call if str(key).startswith("_")] if isinstance(call, dict) else []
+
+    if not isinstance(calls, (list, tuple)) or not any(marks(call) for call in calls):
+        return calls
+    return [
+        {key: call[key] for key in call if key not in marks(call)} if marks(call) else call
+        for call in calls
+    ]
 
 
 def finish_tool_calls(
@@ -105,22 +159,32 @@ def finish_tool_calls(
                 arguments = parse_arguments(call.get("arguments"))
             except ValueError as exc:
                 problems[index] = f"The arguments for '{name}' could not be read: {exc}."
-        finished.append({"id": call.get("id"), "name": name, "arguments": arguments})
+        # A call without an id could not be answered.
+        call_id = call.get("id") or f"call_{uuid.uuid4().hex[:12]}"
+        finished.append({"id": call_id, "name": name, "arguments": arguments})
     if not finished:
         return None
 
     reason = str(getattr(finish_reason, "value", finish_reason) or "").lower()
     if reason in _CUT_OFF_REASONS:
-        shared = f"The reply was cut off ({reason}), so its tool calls cannot be trusted."
-        problems = dict.fromkeys(range(len(finished)), shared)
-    for index, item in enumerate(finished):
-        if problems:
-            item["_invalid"] = True
-            item["_error"] = (
-                f"{problems[index]} Nothing was run. Send the call again."
-                if index in problems
-                else "Not run, because another call in the same reply was malformed. "
-                "Send this call again too."
+        advice = (
+            "The same call would be cut off again. Send a smaller one, for example by writing "
+            "a large file in several parts."
+            if reason in _TOO_LONG_REASONS
+            else "Send the call again."
+        )
+        for item in finished:
+            _refuse(item, f"The reply was cut off ({reason}). Nothing was run. {advice}")
+    elif problems:
+        for index, item in enumerate(finished):
+            _refuse(
+                item,
+                (
+                    f"{problems[index]} Nothing was run. Send the call again."
+                    if index in problems
+                    else "Not run, because another call in the same reply was malformed. "
+                    "Send this call again too."
+                ),
             )
     return finished
 
@@ -144,4 +208,11 @@ class ToolCallBuffer:
         )
 
 
-__all__ = ["ToolCallBuffer", "finish_tool_calls", "parse_arguments"]
+__all__ = [
+    "MALFORMED_TOOL_CALL",
+    "ToolCallBuffer",
+    "finish_tool_calls",
+    "parse_arguments",
+    "refuse_tool_calls",
+    "without_marks",
+]

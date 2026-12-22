@@ -49,7 +49,7 @@ from victor.providers.base import (
     ToolDefinition,
 )
 from victor.providers.logging import ProviderLogger
-from victor.providers.tool_call_reader import finish_tool_calls
+from victor.providers.tool_call_reader import finish_tool_calls, refuse_tool_calls
 
 logger = logging.getLogger(__name__)
 
@@ -622,6 +622,7 @@ class BedrockProvider(BaseProvider):
                             "name": tu.get("name", ""),
                             "arguments": "",
                         }
+                        accumulated_tool_calls.append(current_tool_use)
 
                 elif "contentBlockDelta" in event:
                     delta = event["contentBlockDelta"]["delta"]
@@ -634,15 +635,16 @@ class BedrockProvider(BaseProvider):
                         current_tool_use["arguments"] += delta["toolUse"].get("input", "")
 
                 elif "contentBlockStop" in event:
-                    if current_tool_use and current_tool_use.get("name"):
-                        accumulated_tool_calls.append(current_tool_use)
-                        current_tool_use = None
+                    current_tool_use = None
 
                 elif "messageStop" in event:
                     stop_reason = event["messageStop"].get("stopReason", "stop").lower()
+                    tool_calls = finish_tool_calls(accumulated_tool_calls, stop_reason)
+                    if current_tool_use is not None:
+                        refuse_tool_calls(tool_calls, "The reply ended inside a tool call.")
                     yield StreamChunk(
                         content="",
-                        tool_calls=finish_tool_calls(accumulated_tool_calls, stop_reason),
+                        tool_calls=tool_calls,
                         stop_reason=stop_reason,
                         is_final=True,
                     )
