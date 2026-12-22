@@ -1,5 +1,8 @@
 # ADR-038 Workflow execution boundaries
 
+> **Amended 2026-12-22 by [FEP-0052](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0052-shared-rust-core.md).** State and approval decisions move to a shared
+> Rust core. Callbacks, tools and I/O stay in the host.
+
 Proposed on 2026-12-22. See [TD-30](../../roadmap.md#technical-debt-register),
 the [specification and technical design](../workflow-execution-design.md)
 and the [measurements](../workflow-execution-measurements.md).
