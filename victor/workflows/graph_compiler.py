@@ -529,6 +529,10 @@ class WorkflowDefinitionCompiler:
             ConditionNode as DefConditionNode,
         )
 
+        if definition.all_predecessors:
+            # This legacy compiler passes through unsupported node types.
+            raise ValueError("Use UnifiedWorkflowCompiler.compile_definition for all_predecessors")
+
         nodes: Dict[str, Node] = {}
         edges: Dict[str, List[Edge]] = {}
 

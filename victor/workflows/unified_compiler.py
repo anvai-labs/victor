@@ -266,7 +266,7 @@ class CachedCompiledGraph:
 
     async def invoke(
         self,
-        input_state: Dict[str, Any],
+        input_state: Optional[Dict[str, Any]],
         *,
         config: Optional["GraphConfig"] = None,
         thread_id: Optional[str] = None,
@@ -275,7 +275,7 @@ class CachedCompiledGraph:
         """Execute the compiled workflow.
 
         Args:
-            input_state: Initial state for execution
+            input_state: Initial state, or None to resume a checkpointed thread
             config: Optional execution configuration override
             thread_id: Thread ID for checkpointing
             use_cache: Whether to use execution cache (for future use)
@@ -286,8 +286,9 @@ class CachedCompiledGraph:
         from victor.framework.graph import GraphExecutionResult
 
         # Prepare state with metadata
-        exec_state = self._prepare_state(input_state)
-        exec_state["_max_iterations"] = self.max_iterations
+        exec_state = self._prepare_state(input_state) if input_state is not None else None
+        if exec_state is not None:
+            exec_state["_max_iterations"] = self.max_iterations
 
         # Execute with optional workflow-level timeout
         if self.max_execution_timeout_seconds:
@@ -307,7 +308,7 @@ class CachedCompiledGraph:
                     f"{self.max_execution_timeout_seconds}s"
                 )
                 return GraphExecutionResult(
-                    state=exec_state,
+                    state=exec_state if exec_state is not None else {},
                     success=False,
                     error=f"Workflow execution timed out after {self.max_execution_timeout_seconds}s",
                     iterations=0,
@@ -323,7 +324,7 @@ class CachedCompiledGraph:
 
     async def stream(
         self,
-        input_state: Dict[str, Any],
+        input_state: Optional[Dict[str, Any]],
         *,
         config: Optional["GraphConfig"] = None,
         thread_id: Optional[str] = None,
@@ -331,14 +332,14 @@ class CachedCompiledGraph:
         """Stream workflow execution yielding state after each node.
 
         Args:
-            input_state: Initial state for execution
+            input_state: Initial state, or None to resume a checkpointed thread
             config: Optional execution configuration override
             thread_id: Thread ID for checkpointing
 
         Yields:
             Tuple of (node_id, state) after each node execution
         """
-        exec_state = self._prepare_state(input_state)
+        exec_state = self._prepare_state(input_state) if input_state is not None else None
 
         async with aclosing(
             self.compiled_graph.stream(
@@ -909,7 +910,9 @@ class UnifiedWorkflowCompiler:
         Raises:
             ValueError: If workflow validation fails
         """
-        # Generate cache key if not provided
+        # Check before a cache hit can bypass StateGraph.compile validation.
+        if not isinstance(definition.all_predecessors, bool):
+            raise ValueError("all_predecessors must be a boolean")
         if not cache_key:
             cache_key = self._generate_definition_cache_key(definition)
 
@@ -1156,7 +1159,10 @@ class UnifiedWorkflowCompiler:
     ) -> str:
         """Generate cache key for definition compilation."""
         # Use definition's serialized form for key
-        key_data = json.dumps(definition.to_dict(), sort_keys=True, default=str)
+        # Node declaration order breaks ties in a static plan.
+        key_data = json.dumps(
+            definition.to_dict(), sort_keys=not definition.all_predecessors, default=str
+        )
         return hashlib.sha256(key_data.encode()).hexdigest()
 
     def _definition_callable_fingerprint(self, definition: "WorkflowDefinition") -> str:

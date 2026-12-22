@@ -130,6 +130,16 @@ class CompatibilityNodeExecutorFactory:
         finally:
             self._delegate._resolve_execution_context = original_resolver
 
+        return self.with_failure_propagation(executor)
+
+    @staticmethod
+    def with_failure_propagation(
+        executor: Callable[[Dict[str, Any]], Any],
+        *,
+        node_id: Optional[str] = None,
+    ) -> Callable[[Dict[str, Any]], Any]:
+        """Translate a workflow failure into a failed StateGraph node."""
+
         async def execute_with_failure_propagation(
             state: Dict[str, Any],
         ) -> Dict[str, Any]:
@@ -157,6 +167,20 @@ class CompatibilityNodeExecutorFactory:
                     str(failure_state["_error"]),
                     failure_state,
                 )
+            if node_id is not None and isinstance(failure_state, dict):
+                # Teams can stop without writing _error. Only this predecessor's
+                # result governs admission, never an earlier node's diagnostics.
+                result = failure_state.get("_node_results", {}).get(node_id)
+                if result is not None:
+                    if isinstance(result, dict):
+                        success, error = result.get("success"), result.get("error")
+                    else:
+                        success, error = result.success, result.error
+                    if success is not True:
+                        raise WorkflowNodeExecutionError(
+                            str(error or f"Workflow node {node_id!r} did not succeed"),
+                            failure_state,
+                        )
             return result_state
 
         return execute_with_failure_propagation
