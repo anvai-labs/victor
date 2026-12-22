@@ -609,9 +609,9 @@ class UnifiedWorkflowCompiler:
     @staticmethod
     def _callback_identity(callback: Any) -> Tuple[int, ...]:
         """Identify a callback, treating each access to one bound method as equal."""
-        # An exact type check: a wrapper can forward __self__ and __func__ from
-        # the method it wraps while behaving differently.
-        if isinstance(callback, MethodType):
+        # Exact type, not isinstance: a transparent wrapper can forward __class__,
+        # __self__ and __func__ from its method while behaving differently.
+        if type(callback) is MethodType:
             return (id(callback.__self__), id(callback.__func__))
         return (id(callback),)
 
