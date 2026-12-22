@@ -798,6 +798,142 @@ workflows:
 
         assert spy.call_count == 1
 
+    @staticmethod
+    def _paused_workflow(path: Path) -> Path:
+        path.write_text("""
+workflows:
+  test:
+    nodes:
+      - {id: a, type: transform, transform: mark, next: [approve]}
+      - {id: approve, type: hitl, hitl_type: approval, prompt: ok, next: [z]}
+      - {id: z, type: transform, transform: "last = '${WF_CACHE_LAST:-none}'", next: []}
+""")
+        return path
+
+    @pytest.mark.parametrize("bound_method", [False, True])
+    async def test_recompile_with_same_callbacks_keeps_paused_thread(
+        self, tmp_path: Path, reset_workflow_caches, bound_method: bool
+    ):
+        """The cached graph owns its checkpointer, so a needless miss loses the pause."""
+        from victor.workflows.unified_compiler import UnifiedWorkflowCompiler
+
+        class Hatches:
+            def mark(self, state):
+                return {**state, "marked": True}
+
+        hatches = Hatches()
+        function = hatches.mark
+        path = self._paused_workflow(tmp_path / "main.yaml")
+        compiler = UnifiedWorkflowCompiler(enable_caching=True, tool_registry=MagicMock())
+
+        def compile_again():
+            # A provider rebuilds its registry and rebinds methods on every call.
+            registry = {"mark": hatches.mark if bound_method else function}
+            return compiler.compile_yaml(path, "test", transform_registry=registry)
+
+        paused = await compile_again().invoke({}, thread_id="t")
+        assert paused.interrupted is True
+        resumed = await compile_again().compiled_graph.invoke(None, thread_id="t")
+        assert resumed.success is True
+        assert resumed.node_history[-1] == "z"
+
+    async def test_replaced_callback_is_not_served_from_cache(
+        self, tmp_path: Path, reset_workflow_caches
+    ):
+        from victor.workflows.unified_compiler import UnifiedWorkflowCompiler
+
+        path = tmp_path / "main.yaml"
+        path.write_text("""
+workflows:
+  test:
+    nodes: [{id: a, type: transform, transform: mark, next: []}]
+""")
+        # A second compiler shares the process-wide definition cache.
+        for version in ("v1", "v2"):
+            for compiler in (UnifiedWorkflowCompiler(), UnifiedWorkflowCompiler()):
+                registry = {"mark": lambda state, v=version: {**state, "seen": v}}
+                compiled = compiler.compile_yaml(path, "test", transform_registry=registry)
+                assert (await compiled.invoke({})).state["seen"] == version
+
+    async def test_edit_with_restored_mtime_invalidates_cache(
+        self, tmp_path: Path, reset_workflow_caches
+    ):
+        import os
+
+        from victor.workflows.unified_compiler import UnifiedWorkflowCompiler
+
+        path = tmp_path / "main.yaml"
+        source = """
+workflows:
+  test:
+    nodes: [{id: a, type: transform, transform: "seen = 'v1'", next: []}]
+"""
+        compiler = UnifiedWorkflowCompiler(enable_caching=True)
+        path.write_text(source)
+        stamp = path.stat().st_mtime_ns
+        for version in ("v1", "v2"):
+            path.write_text(source.replace("v1", version))
+            os.utime(path, ns=(stamp, stamp))
+            result = await compiler.compile_yaml(path, "test").invoke({})
+            assert result.state["seen"] == version
+
+    async def test_environment_change_invalidates_cache_and_no_change_hits(
+        self, tmp_path: Path, reset_workflow_caches, monkeypatch
+    ):
+        from victor.workflows.unified_compiler import UnifiedWorkflowCompiler
+
+        path = self._paused_workflow(tmp_path / "main.yaml")
+        registry = {"mark": lambda state: state}
+        compiler = UnifiedWorkflowCompiler(enable_caching=True, tool_registry=MagicMock())
+        monkeypatch.setenv("WF_CACHE_LAST", "one")
+        first = compiler.compile_yaml(path, "test", transform_registry=registry)
+        same = compiler.compile_yaml(path, "test", transform_registry=registry)
+        monkeypatch.setenv("WF_CACHE_LAST", "two")
+        changed = compiler.compile_yaml(path, "test", transform_registry=registry)
+        assert first.compiled_graph is same.compiled_graph
+        assert first.compiled_graph is not changed.compiled_graph
+        await changed.invoke({}, thread_id="t")
+        result = await changed.compiled_graph.invoke(None, thread_id="t")
+        assert result.state["last"] == "two"
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "$ref: ./shared.yaml",
+            "'$ref': ./shared.yaml",
+            '"$ref": "./shared.yaml#a"',
+            "$ref: ./$env.WF_CACHE_REF",
+        ],
+    )
+    async def test_reference_spelling_does_not_hide_an_edit(
+        self, tmp_path: Path, reset_workflow_caches, monkeypatch, entry: str
+    ):
+        from victor.workflows.unified_compiler import UnifiedWorkflowCompiler
+
+        node = "nodes: [{id: a, type: transform, transform: \"seen = 'v1'\", next: []}]"
+        shared = tmp_path / "shared.yaml"
+        main = tmp_path / "main.yaml"
+        main.write_text(f"workflows: {{test: {{nodes: [{{{entry}}}]}}}}")
+        monkeypatch.setenv("WF_CACHE_REF", "shared.yaml")
+        compiler = UnifiedWorkflowCompiler(enable_caching=True)
+        for version in ("v1", "v2"):
+            shared.write_text(node.replace("v1", version))
+            result = await compiler.compile_yaml(main, "test").invoke({})
+            assert result.state["seen"] == version
+
+    def test_recursive_alias_and_outside_reference_do_not_break_fingerprint(self, tmp_path: Path):
+        from victor.workflows.unified_compiler import UnifiedWorkflowCompiler
+
+        path = tmp_path / "main.yaml"
+        path.write_text("loop: &a [*a, {$ref: ../outside.yaml}, {$ref: ./missing.yaml}]\n")
+        compiler = UnifiedWorkflowCompiler(enable_caching=True)
+        before = compiler._fingerprint_yaml_inputs(path)
+        assert before is not None
+        (tmp_path / "missing.yaml").write_text("nodes: []\n")
+        assert compiler._fingerprint_yaml_inputs(path) != before
+        path.write_text("$ref: [unclosed")
+        assert compiler._fingerprint_yaml_inputs(path) is None
+
     @pytest.mark.asyncio
     async def test_compile_definition_caches_repeat_compiles(self, reset_workflow_caches):
         """compile_definition previously recompiled unconditionally on every
