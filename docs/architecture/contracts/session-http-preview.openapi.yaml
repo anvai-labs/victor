@@ -8,7 +8,8 @@ info:
     generation input. The authentication binding and SSE event contract require
     separate review. No durable runs, reconnect handles, or replay in this slice.
 security:
-  - PreviewAuthenticatedClient: []
+  - PreviewOAuthBearer: []
+  - PreviewVictorKey: []
 paths:
   /v1/workspaces/{workspace_id}/sessions:
     parameters:
@@ -116,13 +117,21 @@ paths:
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 components:
   securitySchemes:
-    PreviewAuthenticatedClient:
+    PreviewOAuthBearer:
       type: http
       scheme: bearer
       description: >-
-        Illustrative non-browser credential binding only, to express that every
-        operation requires auth. Actual issuer, hosted/service/local credential
-        schemes, browser transport, and CSRF/Origin behavior are owned by VAS-05.
+        Draft native hosted OAuth access-token path; the configured Victor
+        verifier owns issuer, audience, freshness and grants. No fallback.
+    PreviewVictorKey:
+      type: http
+      scheme: VictorKey
+      description: >-
+        Draft native service-key or authenticated local-key path. The configured
+        profile selects the namespace and grants; keys are not OAuth bearer
+        tokens. Match the HTTP scheme case-insensitively, not the credential.
+        Exactly one Authorization credential may be sent. This alternative
+        does not approve the scheme or browser credentials.
   parameters:
     Workspace:
       name: workspace_id
@@ -142,7 +151,12 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/InvalidRequestProblem' }
     Unauthenticated:
-      description: Authentication required under the configured credential profile.
+      description: Credential missing, invalid or disallowed under the configured profile. A scope-independent verifier outage is a service error, not a challenge.
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema: { type: string }
+          description: Applicable configured challenges; multiple may be sent. This does not combine request credentials.
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/UnauthenticatedProblem' }

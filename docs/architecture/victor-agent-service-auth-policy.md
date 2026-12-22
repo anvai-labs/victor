@@ -102,6 +102,10 @@ immediate group-removal enforcement. Recheck sensitive actions after approval.
 
 ## Credential selection and lifecycle
 
+The [session authentication preview](agent-service-session-auth-preview.md)
+proposes an unmounted native HTTP presentation and exercises raw header selection.
+It does not settle browser credentials, verifier deployment or public approval.
+
 Hosted configuration permits `oidc`, `api_key`, or `oidc_and_api_key`; OIDC is the
 recommended/default hosted profile, with service keys explicitly enabled. Keyless
 use remains embedded. The proposed canonical local listener is loopback-only,

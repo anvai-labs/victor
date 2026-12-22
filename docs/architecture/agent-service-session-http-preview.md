@@ -138,9 +138,10 @@ unqualified durability or effect recovery rather than promise it opportunistical
 A durable approval pause is not an ephemeral `202`; if an unsupported pause
 arises, do not auto-approve or claim a successful turn.
 
-The preview's OpenAPI bearer binding stands for verified transport, not a
-selection of issuer, credential scheme, cookie policy or local guest mode. The
-VAS-05 review must pin those choices and fail closed. Use authenticated, exact
+The OpenAPI credential alternatives are detailed in the [native authentication
+preview](agent-service-session-auth-preview.md). They require a verified,
+explicit profile and exactly one credential, not bearer fallback, browser
+credentials, or local guest mode. VAS-05 still gates approval and exposure. Use authenticated, exact
 scope lookup first; introduce a non-authorizing reconnect handle only after a
 client need is demonstrated. No legacy token exchange. Do not register canonical
 WebSocket mutations before their correlation, authorization-before-delivery and
