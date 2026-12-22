@@ -114,7 +114,7 @@ SCRIPTS = [
 
 @pytest.mark.parametrize(("arguments", "reason", "refused"), SCRIPTS)
 async def test_streamed_and_whole_replies_agree(arguments, reason, refused):
-    from tests.unit.providers.test_sandhi_event_conformance import _Host
+    from test_sandhi_event_conformance import _Host
 
     events = [
         {"event": "tool_call_start", "index": 0, "id": "c1", "name": "read"},

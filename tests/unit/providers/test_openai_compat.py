@@ -689,7 +689,8 @@ class TestProviderPairHelpers:
         }
         response = parse_provider_response(result, "m", CompletionResponse)
         assert response.content == ""
-        assert response.tool_calls == [{"id": "1", "name": "f", "arguments": {}}]
+        (call,) = response.tool_calls
+        assert call["arguments"] == {} and call["_invalid"] is True
         assert response.usage["cache_read_input_tokens"] == 3
         assert response.stop_reason == "tool_calls"
 
