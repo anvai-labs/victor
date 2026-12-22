@@ -27,8 +27,12 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
+from datetime import date, time, timedelta
+from decimal import Decimal
 from enum import Enum
+from pathlib import PurePath
 from typing import Any, Dict, List, Literal, Optional
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -57,9 +61,23 @@ _NON_DURABLE_FIELD_NAMES = frozenset(
 
 
 _NOT_STORED = "[not stored]"
-# What a tool result keeps when the turn handled a credential: which call it was and
-# whether it worked. Everything a tool returned is left out.
-_RESULT_FACTS = ("id", "call_id", "tool_call_id", "name", "tool", "tool_name", "success")
+# What a tool result keeps when its turn handled a credential: which call it was, and
+# how the pipeline judged it. Everything a tool returned is left out.
+_RESULT_FACTS = (
+    "id",
+    "call_id",
+    "tool_call_id",
+    "name",
+    "tool",
+    "tool_name",
+    "success",
+    "skipped",
+    "outcome_kind",
+    "block_source",
+    "retryable",
+)
+# Plain values that cannot hold a named field. Any other object might.
+_PLAIN_TYPES = (str, bytes, int, float, Enum, PurePath, date, time, timedelta, Decimal, UUID)
 
 
 def _durable_value(value: Any, *, omit: bool = False) -> Any:
@@ -101,54 +119,61 @@ def _durable_value(value: Any, *, omit: bool = False) -> Any:
     raise TypeError(f"Value of type {type(value).__name__} is not JSON-compatible")
 
 
-def _holds_credential(value: Any) -> bool:
-    """Whether a credential field with a value appears anywhere in ``value``."""
+def _may_hold_credential(value: Any) -> bool:
+    """Whether ``value`` has a filled credential field, or an object nobody can check."""
+    if value is None or isinstance(value, _PLAIN_TYPES):
+        return False
     if isinstance(value, BaseModel):
         value = value.model_dump()
     if isinstance(value, dict):
         for key, item in value.items():
             name = str(key).lower()
             if name in _NON_DURABLE_FIELD_NAMES and not name.endswith("response"):
-                empty = item is None or isinstance(item, bool)
-                if not empty and not (hasattr(item, "__len__") and len(item) == 0):
+                if item and not isinstance(item, bool):
                     return True
-            if _holds_credential(item):
+            if _may_hold_credential(item):
                 return True
         return False
     if isinstance(value, (list, tuple, set, frozenset)):
-        return any(_holds_credential(item) for item in value)
-    return False
+        return any(_may_hold_credential(item) for item in value)
+    return True
 
 
-def _call_arguments(call: Any) -> Any:
-    """Arguments of a tool call. Some providers send them as JSON text."""
+def _call_arguments(call: Any) -> List[Any]:
+    """Arguments of a tool call. Some providers send them as JSON text.
+
+    Raises:
+        ValueError: The text cannot be read.
+    """
     if not isinstance(call, dict):
-        return None
-    function = call.get("function")
-    arguments = (function if isinstance(function, dict) else call).get("arguments")
-    if isinstance(arguments, (str, bytes)):
-        try:
-            return json.loads(arguments)
-        except ValueError:
-            return None
-    return arguments
+        return []
+    found = []
+    for holder in (call, call.get("function")):
+        arguments = holder.get("arguments") if isinstance(holder, dict) else None
+        if isinstance(arguments, (str, bytes)) and arguments.strip():
+            arguments = json.loads(arguments)
+            if not isinstance(arguments, (dict, list)):
+                raise ValueError("Tool-call arguments are not an object")
+        found.append(arguments)
+    return found
 
 
-def _turn_holds_credential(result: Any) -> bool:
+def _turn_may_hold_credential(result: Any) -> bool:
     response = getattr(result, "response", None)
     calls = getattr(response, "tool_calls", None)
     calls = calls if isinstance(calls, (list, tuple)) else ()
     try:
-        return _holds_credential(
+        return _may_hold_credential(
             [
                 getattr(result, "tool_results", None),
                 getattr(result, "follow_up_suggestions", None),
                 getattr(response, "metadata", None),
+                getattr(response, "usage", None),
                 calls,
                 [_call_arguments(call) for call in calls],
             ]
         )
-    except (RecursionError, TypeError, ValueError):
+    except Exception:
         return True  # it cannot be read, so it cannot be cleared either
 
 
@@ -165,7 +190,7 @@ def _result_facts(result: Any) -> Dict[str, Any]:
     facts = {
         key: result[key] for key in _RESULT_FACTS if isinstance(result.get(key), (str, bool, int))
     }
-    return {**facts, "result": _NOT_STORED}
+    return {**facts, "result": _NOT_STORED, "arguments_unavailable": True}
 
 
 class TurnResponseRecord(BaseModel):
@@ -213,9 +238,14 @@ class TurnResponseRecord(BaseModel):
     def facts_only(cls, response: Any) -> "TurnResponseRecord":
         """Keep the answer and the names of the called tools, but nothing the tools handled."""
         content = getattr(response, "content", "")
+        content = content if isinstance(content, str) else ""
+        metadata = getattr(response, "metadata", None)
+        if isinstance(metadata, dict) and metadata.get("deterministic_tool_execution"):
+            # This "answer" is a heading followed by the output of the tool.
+            content = content.partition("\n")[0]
         calls = getattr(response, "tool_calls", None)
         return cls(
-            content=content if isinstance(content, str) else "",
+            content=content,
             tool_calls=(
                 [_call_facts(call) for call in calls] if isinstance(calls, (list, tuple)) else None
             ),
@@ -256,7 +286,7 @@ class TurnRecord(BaseModel):
         A credential field or an unsupported value raises. A running loop uses ``omit``
         instead, because its tools have already run and storing them must not end the
         run. Unsupported values then become markers. If the turn handled a credential,
-        or cannot be read, only its facts and the answer are stored: a credential can be
+        or holds something that cannot be checked, only its facts and the answer are stored: a credential can be
         echoed in tool text in too many forms to search for. EVALUATE reads the live turn.
 
         A credential that appears only as text, with no field naming it, is not noticed.
@@ -276,7 +306,6 @@ class TurnRecord(BaseModel):
             raise TypeError(f"Unknown turn disposition: {disposition!r}")
         tool_results = getattr(result, "tool_results", None)
         follow_ups = getattr(result, "follow_up_suggestions", None)
-        signatures = getattr(result, "tool_signatures", None)
         facts: Dict[str, Any] = {
             "has_tool_calls": bool(getattr(result, "has_tool_calls", False)),
             "tool_calls_count": int(getattr(result, "tool_calls_count", 0) or 0),
@@ -285,8 +314,9 @@ class TurnRecord(BaseModel):
             "disposition": disposition_value,
         }
         response = getattr(result, "response", None)
-        if not (omit and _turn_holds_credential(result)):
+        if not (omit and _turn_may_hold_credential(result)):
             try:
+                signatures = getattr(result, "tool_signatures", None)
                 return cls(
                     response=TurnResponseRecord.from_response(response, omit=omit),
                     tool_results=(
@@ -306,7 +336,7 @@ class TurnRecord(BaseModel):
                     ),
                     **facts,
                 )
-            except (RecursionError, TypeError, ValueError):
+            except Exception:
                 if not omit:
                     raise
         return cls(
