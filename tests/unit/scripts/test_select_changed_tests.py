@@ -352,7 +352,13 @@ def test_similarity_reporting_selects_real_store_and_native_integration(source):
             "victor/agent/strategies/provider_strategies.py",
             ["tests/unit/providers/test_provider_components.py"],
         ),
-        ("victor/agent/tool_selection/selector.py", ["tests/unit/tools/test_tool_selection.py"]),
+        (
+            "victor/agent/tool_selection/selector.py",
+            [
+                "tests/unit/classification/test_goal_inference.py",
+                "tests/unit/tools/test_tool_selection.py",
+            ],
+        ),
         (
             "victor/agent/unified_task_tracker.py",
             ["tests/unit/classification/test_tracker_classifier_integration.py"],
@@ -828,3 +834,24 @@ def test_gateway_contract_selects_existing_configuration_and_auth_owners():
         "tests/unit/providers/test_subscription_gateway.py",
         "tests/unit/config/test_gateway_resolution_boundary.py",
     } <= set(select(["victor/providers/gateway_contract.py"]))
+
+
+@pytest.mark.parametrize(
+    ("source", "owner"),
+    [
+        (
+            "victor/integrations/api/fastapi_server.py",
+            "tests/unit/architecture/test_api_chat_runtime_resolution.py",
+        ),
+        (
+            "victor/agent/services/tool_service.py",
+            "tests/unit/core/test_budget_observability.py",
+        ),
+        (
+            "victor/agent/tool_selection/selector.py",
+            "tests/unit/classification/test_goal_inference.py",
+        ),
+    ],
+)
+def test_nightly_only_owners_run_in_the_changed_file_gate(source, owner):
+    assert owner in select([source])

@@ -190,10 +190,14 @@ async def test_pipeline_budget_exhausted_flag_records_triad(caplog):
 
 @pytest.mark.asyncio
 async def test_tool_service_exhaustion_records_triad(caplog):
+    from victor.agent.services.tool_access_policy import ToolAccessPolicy
     from victor.agent.services.tool_service import ToolBudgetExceededError, ToolService
 
     service = ToolService.__new__(ToolService)
     service._logger = logging.getLogger(__name__)
+    service._tool_access_policy = ToolAccessPolicy(
+        get_registrar=lambda: None, get_selector=lambda: None, logger=service._logger
+    )
     with caplog.at_level("INFO", logger="victor.budget"):
         with (
             patch.object(ToolService, "is_budget_exhausted", return_value=True),
