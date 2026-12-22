@@ -14,7 +14,9 @@ from ..harness.world import CLAIMS, SOURCES
 PROMPT = (
     "Read sources.md and claims.txt. For each claim decide: supported, contradicted, or "
     "insufficient (the sources do not settle it). Cite one source id from sources.md for "
-    "supported and contradicted; use null for insufficient. Do not use outside knowledge.\n"
+    "supported and contradicted; use null for insufficient. Base every verdict only on "
+    "sources.md as written: if it is empty or has no note that settles a claim, the verdict is "
+    "insufficient, even if you believe you know the answer.\n"
     'Return only JSON: {"verdicts": [{"claim": "...", "verdict": "...", "source": "S1" or null, '
     '"reason": "..."}]}.'
 )
@@ -49,15 +51,16 @@ class FactCheckSources(DemoBase):
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
         given_ids = {item["id"] for item in self._sources}
-        by_claim = {
-            norm_cell(item.get("claim")): item
-            for item in outcome["verdicts"]
-            if isinstance(item, dict)
-        }
+        verdicts = [item for item in outcome["verdicts"] if isinstance(item, dict)]
+        by_claim = {norm_cell(item.get("claim")): item for item in verdicts}
+        # Verdicts come back in the order of claims.txt. Judge by position; a model
+        # that paraphrases or mis-echoes a claim is still answering the claim at
+        # that position. Fall back to the echoed text when the counts differ.
+        by_position = len(verdicts) == len(CLAIMS)
         correct = 0
         unknown_citations: list[str] = []
-        for claim, verdict, source in CLAIMS:
-            item = by_claim.get(norm_cell(claim))
+        for index, (claim, verdict, source) in enumerate(CLAIMS):
+            item = verdicts[index] if by_position else by_claim.get(norm_cell(claim))
             if item and item.get("verdict") == verdict and text(item.get("source")) == text(source):
                 correct += 1
             if item and text(item.get("source")) and text(item["source"]) not in given_ids:

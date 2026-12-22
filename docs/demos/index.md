@@ -112,7 +112,12 @@ single-agent turns for far longer; reasoning counts against `max_tokens`. Victor
 provider can enable thinking but not disable it, which is why the team demos call the
 endpoint directly with thinking off and the single-agent demos keep the full runtime.
 
-**Single-agent demos, one run each, full runtime.** SINGLE_EVIDENCE
+**Single-agent demos, one run each, full runtime (thinking on).** Four of six passed:
+review, claim significance, invoice extraction and the comparison matrix. Plan-build did not
+finish: one plan-mode turn reasoned for over 25 minutes, which is a property of a reasoning
+model on a path where thinking cannot yet be disabled. Fact-check passes 7 of 8 verdicts and
+its no-sources control abstains correctly; the remaining miss is traced to hidden context,
+see below.
 
 ### What the live passes changed
 
@@ -137,6 +142,16 @@ endpoint directly with thinking off and the single-agent demos keep the full run
   in a fresh task.
 - `PROVIDER_INIT` logs the spec's default model (`glm-5.1`), not the session's model; no
   runtime path uses that default, but the line misleads.
+- **Hidden cross-run context.** In one fact-check run the reply quoted a claim and a source
+  sentence that were no longer in the sandbox files (they were from an earlier run's
+  scenario). The file reads were correct, so the stale text reached the model through
+  context the runtime injects (the perception stage binds a memory injection and similarity
+  retrieval is on). A per-run reference in every turn stopped the no-sources control from
+  being answered from earlier context, but one verdict still echoed it. This is unresolved
+  and matters beyond demos: any prompt comparison, GEPA included, is invalid while answers
+  can be influenced by earlier runs.
+- The runtime shares one LLM response cache across sessions (`~/.victor/cache`) and reports
+  `cache_hit_rate` per turn; there is no switch to disable it for an isolated run.
 
 ## Design notes
 

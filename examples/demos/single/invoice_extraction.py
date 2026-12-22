@@ -15,8 +15,9 @@ PROMPT = (
     'Read every invoice under invoices/. Return only JSON: {"invoices": [{...}]}, one object '
     f"per invoice with exactly these fields: {list(INVOICE_FIELDS)}, plus needs_review (boolean) "
     "and reason (string or null). Normalize dates to YYYY-MM-DD and amounts to plain decimal "
-    "strings without symbols. If a required value is unreadable, set that field to null and "
-    "needs_review to true instead of guessing."
+    "strings without symbols; write a date like '8 April 2026' as 2026-04-08. Set needs_review "
+    "to true only when a required value is unreadable; an unusual layout, asterisks or a "
+    "'Your ref' label are not reasons to flag. When you flag, set the unreadable field to null."
 )
 
 

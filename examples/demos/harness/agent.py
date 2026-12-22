@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -98,6 +99,10 @@ class FrameworkAgent(Agent):
         self._sandbox = sandbox
         self._previous_cwd: str | None = None
         self._previous_paths: Any = None
+        # The runtime shares one response cache across sessions. A per-agent reference in
+        # every turn makes a replayed answer from an earlier run impossible; without it a
+        # run whose files changed slightly can be served an earlier run's response.
+        self._reference = f"run-{uuid.uuid4().hex[:8]}"
         settings = Settings(
             working_directory=str(sandbox),
             analytics_enabled=False,
@@ -174,6 +179,9 @@ class FrameworkAgent(Agent):
         from victor.core.async_utils import aclosing_if_supported
 
         await self._ensure_ready()
+        message = (
+            f"{message}\n\n(Reference {self._reference}: answer from the files of this run only.)"
+        )
         started = time.perf_counter()
         parts: list[str] = []
         calls: list[ToolCall] = []

@@ -558,10 +558,14 @@ edit. A mock test is not live provider or C5 evidence.
   scripted replies and every content-dependent team demo fails with a contract-breaking model.
   Live on `glm-5.3-flash`, direct route: team formations 10/14 pass 3/3 with thinking off
   (611 calls); the residuals are reasoning-sensitive members (arithmetic from messy text,
-  policy judgment, a judge that did not switch on the strong pack once). Single-agent demos
-  on the full runtime: SINGLE_RESULT. Live use drove the lib-mode and profile-budget fixes
-  above and surfaced four runtime findings recorded in `docs/demos/index.md`. Next: exact
-  review and one hosted cycle; then per-member thinking or a bounded GEPA cycle on the
+  policy judgment, a judge that did not switch on the strong pack once). Single-agent demos on the full
+  runtime (thinking on): review, claim significance, invoice extraction and comparison
+  matrix pass; plan-build did not finish within 25 minutes on one plan-mode turn; fact-check
+  passes 7/8 with an unresolved trace of hidden cross-run context (stale text reached the
+  model although the file reads were correct). Live use drove the lib-mode and profile-budget fixes
+  above and surfaced four runtime findings recorded in `docs/demos/index.md`. The runtime shares one LLM response
+  cache across sessions with no off switch. Next: exact review and one hosted cycle; then
+  isolate hidden context before any prompt comparison, per-member thinking or a bounded GEPA cycle on the
   residual members, using a JSONL run record as the trajectory store.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),

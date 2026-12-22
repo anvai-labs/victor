@@ -404,8 +404,8 @@ DATASHEETS: dict[str, dict[str, str]] = {
 SOURCES: list[dict[str, str]] = [
     {"id": "S1", "text": "Harbor Parts Co. accepts returns of parts within 90 days of purchase."},
     {"id": "S2", "text": "The Newark warehouse closed on March 31; all stock moved to Trenton."},
-    {"id": "S3", "text": "Preferred contractors receive 7% off list price on fasteners only."},
-    {"id": "S4", "text": "Orders with a freight subtotal over $500 ship free."},
+    {"id": "S3", "text": "Preferred contractors receive 7% off list price on fasteners."},
+    {"id": "S4", "text": "Orders whose total exceeds $500 ship free."},
     {"id": "S5", "text": "Harbor Parts Co. employs 340 people across two sites."},
     {"id": "S6", "text": "The Trenton site operates two shifts, 06:00–22:00."},
 ]
@@ -416,7 +416,7 @@ CLAIMS: list[tuple[str, str, str | None]] = [
     ("The Newark warehouse still ships orders.", "contradicted", "S2"),
     ("Trenton handles every East Coast order.", "insufficient", None),
     ("Contractors get 7% off fasteners.", "supported", "S3"),
-    ("Contractors get 7% off power tools.", "insufficient", None),
+    ("Contractors get free shipping on fasteners.", "insufficient", None),
     ("Orders above $500 ship free.", "supported", "S4"),
     ("Harbor employs fewer than 400 people.", "supported", "S5"),
     ("Harbor price-matches competitors.", "insufficient", None),

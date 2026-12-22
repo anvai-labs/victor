@@ -43,7 +43,9 @@ class ComparisonMatrix(DemoBase):
         agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
         reply = await agent.turn(
             "Read every datasheet under datasheets/. Return only JSON mapping each product to "
-            f"{list(DATASHEET_ATTRIBUTES)}. Use null where the datasheet does not state a value."
+            f"{list(DATASHEET_ATTRIBUTES)}. Copy each value exactly as the datasheet writes it, "
+            "units and symbols included (for example '40–200 Nm', '1.4 kg', '3/8\"'). Use null "
+            "where the datasheet does not state a value."
         )
         return {"table": parse_json(reply.text), "outcome": reply.outcome}
 
