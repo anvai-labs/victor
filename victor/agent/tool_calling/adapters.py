@@ -71,6 +71,8 @@ class AnthropicToolCallingAdapter(BaseToolCallingAdapter):
     Tool calls are returned as content blocks with type="tool_use".
     """
 
+    searches_text = False
+
     @property
     def provider_name(self) -> str:
         return "anthropic"
@@ -157,6 +159,8 @@ class OpenAIToolCallingAdapter(BaseToolCallingAdapter):
     JSON and XML in assistant content are evidence or explanation, never calls.
     Local text-tool protocols retain their dedicated adapters in the registry.
     """
+
+    searches_text = False
 
     # Providers that sometimes need stronger tool calling hints
     _NEEDS_TOOL_HINTS = {"groqcloud", "fireworks", "together", "openrouter", "cerebras"}
@@ -1587,6 +1591,8 @@ class BedrockToolCallingAdapter(BaseToolCallingAdapter):
     Supports Claude, Llama, Mistral, and Cohere models on Bedrock.
     Amazon Titan models do NOT support tool calling.
     """
+
+    searches_text = False
 
     # Models that support tool calling on Bedrock
     TOOL_SUPPORTED_PREFIXES = (

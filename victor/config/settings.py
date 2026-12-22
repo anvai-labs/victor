@@ -892,6 +892,7 @@ class Settings(BaseSettings):
             "tool_selection_cache_enabled": "tools.tool_selection_cache_enabled",
             "tool_selection_cache_ttl": "tools.tool_selection_cache_ttl",
             "tool_call_budget": "tools.tool_call_budget",
+            "typed_replies": "tools.typed_replies",
             "tool_call_budget_warning_threshold": "tools.tool_call_budget_warning_threshold",
             "tool_call_budget_warning_pct": "tools.tool_call_budget_warning_pct",
             "tool_call_budget_warning_remaining": "tools.tool_call_budget_warning_remaining",

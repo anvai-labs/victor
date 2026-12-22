@@ -39,6 +39,7 @@ from victor.agent.runtime.context import (
 )
 from victor.security.containment import SessionContainmentState, bind_containment_state
 from victor.agent.services.chat_evidence import ChatEvidenceMixin
+from victor.core.provider_messages import VERBATIM_METADATA_KEY
 from victor.agent.services.chat_persistence import ChatPersistenceMixin
 from victor.agent.services.chat_turn_runtime import ChatTurnRuntime
 
@@ -136,6 +137,7 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
         self._logger = logging.getLogger(f"{__name__}.{id(self)}")
         self._turn_executor: Optional[Any] = None
         self._planning_handler: Optional[Callable[..., Any]] = None
+        self._keeps_reply_text: Callable[[], bool] = lambda: False
         self._stream_chat_handler: Optional[Callable[..., AsyncIterator[Any]]] = None
         self._turn_runtime: Optional[ChatTurnRuntime] = None
         self._context_accepts_keyword_messages: Optional[bool] = None
@@ -165,6 +167,7 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
         *,
         turn_executor: Optional[Any] = None,
         planning_handler: Optional[Callable[..., Any]] = None,
+        keeps_reply_text: Optional[Callable[[], bool]] = None,
         stream_chat_handler: Optional[Callable[..., AsyncIterator[Any]]] = None,
         turn_runtime: Optional[ChatTurnRuntime] = None,
         stream_turn_lock: Optional[asyncio.Lock] = None,
@@ -172,6 +175,8 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
         """Bind live runtime collaborators after bootstrap."""
         if turn_executor is not None:
             self._turn_executor = turn_executor
+        if keeps_reply_text is not None:
+            self._keeps_reply_text = keeps_reply_text
         if planning_handler is not None:
             self._planning_handler = planning_handler
         if stream_chat_handler is not None:
@@ -477,6 +482,8 @@ class ChatService(ChatEvidenceMixin, ChatPersistenceMixin):
                         usage = getattr(response, "usage", None)
                         stop_reason = getattr(response, "stop_reason", None)
                     terminal_outcome = self._response_execution_outcome(response)
+                    if self._keeps_reply_text():
+                        metadata = {**(metadata or {}), VERBATIM_METADATA_KEY: True}
                     yield StreamChunk(
                         content=content,
                         is_final=True,

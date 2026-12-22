@@ -36,6 +36,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Answers from Anthropic, Bedrock, DeepSeek, Mistral, Moonshot, OpenAI, Qwen, xAI and
+  Z.ai arrive as the model wrote them. The old clean-up removed shell commands, JSON
+  examples, tags and repeated code blocks from correct answers. Other providers keep it
+  until they have been measured. `tools.typed_replies: off` restores it for all
+  providers for one minor release (FEP-0053).
+- No tool runs from a reply whose tool calls are malformed or cut off. The model is told
+  what to send again (FEP-0053).
 - CodeGraph 0.16.0 indexes C/C++ headers and C++ identities structurally. A `.h`
   header is classified as C or C++ from its own text (project default: C++, or C
   for a C-only inventory) and is re-parsed with the other grammar when only that
