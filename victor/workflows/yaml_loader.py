@@ -1565,12 +1565,18 @@ _EXECUTION_KEYS = frozenset(
 
 
 def _reject_misplaced_order_switch(value: Any, location: str) -> None:
-    """Fail when ``all_predecessors`` is set where it would have no effect."""
-    if isinstance(value, dict) and "all_predecessors" in value:
-        raise YAMLWorkflowError(
-            f"all_predecessors has no effect in {location}. Move it under the "
-            "workflow's execution mapping."
-        )
+    """Fail when ``all_predecessors`` is set anywhere it would have no effect."""
+    if isinstance(value, dict):
+        if "all_predecessors" in value:
+            raise YAMLWorkflowError(
+                f"all_predecessors has no effect in {location}. Move it under the "
+                "workflow's execution mapping."
+            )
+        for key, item in value.items():
+            _reject_misplaced_order_switch(item, f"{location}, {key}")
+    elif isinstance(value, list):
+        for item in value:
+            _reject_misplaced_order_switch(item, location)
 
 
 def load_workflow_from_dict(
@@ -1610,8 +1616,14 @@ def load_workflow_from_dict(
             name,
             ", ".join(unknown_settings),
         )
-    _reject_misplaced_order_switch(data, f"workflow '{name}'")
-    _reject_misplaced_order_switch(data.get("metadata"), f"metadata of workflow '{name}'")
+    # The one valid place is a direct key of this workflow's execution mapping.
+    # Nodes are checked below, after external references are expanded.
+    elsewhere = {key: item for key, item in data.items() if key not in ("execution", "nodes")}
+    _reject_misplaced_order_switch(elsewhere, f"workflow '{name}'")
+    _reject_misplaced_order_switch(
+        {key: item for key, item in execution_settings.items() if key != "all_predecessors"},
+        f"execution of workflow '{name}'",
+    )
     all_predecessors = execution_settings.get("all_predecessors", False)
     if not isinstance(all_predecessors, bool):
         raise YAMLWorkflowError("execution.all_predecessors must be a boolean")
@@ -1774,11 +1786,17 @@ def load_workflow_from_yaml(
     # Interpolate environment variables
     data = _interpolate_env_vars(data)
 
-    for value in (data, data.get("metadata"), data.get("execution")):
-        _reject_misplaced_order_switch(value, "the top level of the file")
-
     # Check for workflows key
     workflows_data = data.get("workflows", data)
+    for mapping in (data, workflows_data):
+        if isinstance(mapping, dict):
+            # Each workflow checks its own contents when it is loaded.
+            shared = {
+                key: item
+                for key, item in mapping.items()
+                if key != "workflows" and not (isinstance(item, dict) and "nodes" in item)
+            }
+            _reject_misplaced_order_switch(shared, "the file outside a workflow")
 
     if workflow_name:
         if workflow_name not in workflows_data:

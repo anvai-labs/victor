@@ -87,7 +87,7 @@ Bound static planning to 65,536 nodes and 1,048,576 edges per graph. Require one
 graph with a single entry. Reject duplicate IDs, repeated dependencies,
 unknown nodes, conditional edges, dynamic Send, nested subgraphs and explicit parallel
 groups before invoking a callback. Nested approvals need a separate
-resume contract. StateGraph END terminates its branch. Use an empty
+resume contract. Node names must be valid Unicode. StateGraph END terminates its branch. Use an empty
 list of successors for a leaf in YAML and WorkflowDefinition. Initialize
 a FIFO with the entry and append newly released nodes in node declaration
 order. Execute one node at a time through the existing shared invoke and
@@ -116,6 +116,11 @@ a compiled StateGraph and on the wrapper from `UnifiedWorkflowCompiler`.
 Resuming after a failure or cancellation runs the interrupted node again. With
 sparse checkpoints, completed nodes since the last checkpoint also run again.
 Effects must be safe to repeat. An approval already given is not requested again.
+
+This mode does not add approval pauses. `UnifiedWorkflowCompiler` pauses at human
+approval nodes. `StateGraphExecutor` pauses only at the nodes listed in its
+`interrupt_nodes` setting, in both modes.
+
 An interrupted result can have `success=True`. Callers must also check
 `interrupted` before treating that result as complete. An interrupt before
 a node resumes at that node. An interrupt after a node resumes at the

@@ -164,6 +164,14 @@ def test_node_dependencies_warn_in_routing_mode_and_fail_in_static_mode(marker, 
         YAML.replace("id: d,", "id: d, all_predecessors: true,"),
         "all_predecessors: true\n" + YAML,
         "execution: {all_predecessors: true}\n" + YAML,
+        "metadata: {all_predecessors: true}\n" + YAML,
+        "config: {execution: {all_predecessors: true}}\n" + YAML,
+        YAML.replace("workflows:\n", "workflows:\n  all_predecessors: true\n"),
+        YAML.replace("workflows:\n", "workflows:\n  execution: {all_predecessors: true}\n"),
+        YAML.replace("    execution: {", "    metadata: {execution: {").replace("true}", "true}}"),
+        YAML.replace("id: d,", "id: d, execution: {all_predecessors: true},"),
+        YAML.replace("    nodes:", "    batch_config: {all_predecessors: true}\n    nodes:"),
+        YAML.replace("{all_predecessors: true}", "{other: {all_predecessors: true}}"),
     ],
 )
 def test_misplaced_switch_is_an_error(raw):
@@ -466,6 +474,106 @@ async def test_compiled_wrapper_resumes_with_none():
     assert (await compiled.invoke(None, thread_id="one")).state["step"] == "z"
     assert (await compiled.invoke({}, thread_id="two")).interrupted
     assert [node async for node, _ in compiled.stream(None, thread_id="two")] == ["h", "z"]
+
+
+async def test_inserted_approval_is_not_bypassed_by_an_earlier_pause():
+    calls = []
+    cp = MemoryCheckpointer()
+    options = {"all_predecessors": True, "checkpointer": cp}
+    paused = make_graph(calls).compile(interrupt_before=["e"], **options)
+    assert (await paused.invoke({}, thread_id="run")).interrupted
+    edited = StateGraph(dict)
+    for node in ("a", "b", "c", "gate", "e", "d"):
+        edited.add_node(node, lambda state, node=node: calls.append(node) or state)
+    for source, target in (("a", "b"), ("a", "c"), ("c", "gate"), ("gate", "e"), ("e", "d")):
+        edited.add_edge(source, target)
+    edited.add_edge("b", "d")
+    edited.set_entry_point("a")
+    result = await edited.compile(interrupt_before=["gate", "e"], **options).invoke(
+        None, thread_id="run"
+    )
+    assert result.interrupted and result.next_node == "gate"
+    assert calls == ["a", "b", "c"]
+
+
+async def test_stream_rejects_unknown_interrupt_before_any_callback():
+    from victor.framework.config import GraphConfig
+
+    calls = []
+    compiled = make_graph(calls).compile(all_predecessors=True)
+    with pytest.raises(ValueError, match="nope"):
+        async for _ in compiled.stream(
+            {}, config=GraphConfig.from_legacy(interrupt_before=["nope"])
+        ):
+            pass
+    assert calls == []
+
+
+@pytest.mark.parametrize("limit,value", [("MAX_STATIC_NODES", 4), ("MAX_STATIC_EDGES", 5)])
+def test_plan_size_is_bounded(monkeypatch, limit, value):
+    from victor.framework import graph as graph_module
+
+    monkeypatch.setattr(graph_module, limit, value)
+    with pytest.raises(ValueError, match="exceeds"):
+        make_graph([]).compile(all_predecessors=True)
+
+
+def test_node_name_that_cannot_be_saved_is_rejected_before_any_callback():
+    graph = StateGraph(dict)
+    graph.add_node("a\ud800", lambda state: state)
+    graph.set_entry_point("a\ud800")
+    with pytest.raises(ValueError, match="Unicode"):
+        graph.compile(all_predecessors=True)
+
+
+def test_unknown_target_in_a_definition_is_not_dropped():
+    from victor.workflows.unified_compiler import UnifiedCompilerConfig
+
+    definition = load_workflow_from_yaml(YAML, "report")
+    definition.nodes["d"].next_nodes = ["missing"]
+    compiler = UnifiedWorkflowCompiler(
+        tool_registry=object(), config=UnifiedCompilerConfig(validate_before_compile=False)
+    )
+    with pytest.raises(ValueError, match="missing"):
+        compiler.compile_definition(definition)
+
+
+async def test_definition_cache_separates_static_and_ordinary_mode():
+    definition = load_workflow_from_yaml(YAML, "report")
+    compiler = UnifiedWorkflowCompiler(enable_caching=True, tool_registry=object())
+    static = compiler.compile_definition(definition)
+    definition.all_predecessors = False
+    ordinary = compiler.compile_definition(definition)
+    assert definition.to_dict().get("all_predecessors") is None
+    assert static.compiled_graph is not ordinary.compiled_graph
+    definition.all_predecessors = True
+    assert definition.to_dict()["all_predecessors"] is True
+    assert (await static.invoke({})).node_history == list("abced")
+
+
+@pytest.mark.parametrize("static_reader", [True, False])
+async def test_static_checkpoint_cannot_be_replayed_by_node(static_reader):
+    cp = MemoryCheckpointer()
+    graph = make_graph([])
+    static = graph.compile(all_predecessors=True, checkpointer=cp, interrupt_after=["a"])
+    await static.invoke({}, thread_id="run")
+    checkpoint = await cp.load("run")
+    reader = static if static_reader else graph.compile(checkpointer=cp)
+    with pytest.raises(ValueError, match="static workflow"):
+        await reader.replay_from("run", checkpoint.checkpoint_id)
+
+
+async def test_checkpoint_for_another_node_is_rejected():
+    calls = []
+    cp = MemoryCheckpointer()
+    graph = make_graph(calls).compile(all_predecessors=True, checkpointer=cp, interrupt_after=["a"])
+    await graph.invoke({}, thread_id="run")
+    checkpoint = await cp.load("run")
+    checkpoint.node_id = "b"
+    await cp.save(checkpoint)
+    with pytest.raises(ValueError, match="position"):
+        await graph.invoke(None, thread_id="run")
+    assert calls == ["a"]
 
 
 async def test_random_plans_run_every_parent_first():

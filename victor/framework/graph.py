@@ -286,6 +286,11 @@ class CompiledGraph(Generic[StateType]):
         names = list(self._nodes)
         if END in names or any(not isinstance(name, str) or not name for name in names):
             raise ValueError("Static workflow requires nonempty node names distinct from END")
+        try:
+            # Checkpoints record names as UTF-8. Fail here, not after an effect.
+            "".join(names).encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise ValueError("Static workflow node names must be valid Unicode") from error
         ids = {name: i for i, name in enumerate(names)}
         parents: list[list[int]] = [[] for _ in names]
         for source, edges in self._edges.items():
