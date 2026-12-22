@@ -85,7 +85,7 @@ async def test_resume_rejects_order_mismatch_and_start_override(phase):
     cp = MemoryCheckpointer()
     first = graph.compile(all_predecessors=True, checkpointer=cp, **{f"interrupt_{phase}": ["e"]})
     assert (await first.invoke({}, thread_id="run")).interrupted
-    with pytest.raises(ValueError, match="order"):
+    with pytest.raises(ValueError, match="static workflow"):
         await graph.compile(checkpointer=cp).invoke(None, thread_id="run")
     resumed = graph.compile(checkpointer=cp, all_predecessors=True)
     with pytest.raises(ValueError, match="start_node"):
@@ -146,11 +146,56 @@ async def test_bfs_only_materializes_saved_snapshots(monkeypatch, checkpoint):
 
 
 @pytest.mark.parametrize("marker", ["needs", "depends_on"])
-@pytest.mark.parametrize("enabled", ["true", "false"])
-def test_node_dependencies_are_never_silently_ignored(marker, enabled):
-    raw = YAML.replace("true", enabled).replace("id: d", f"id: d, {marker}: [b, e]")
+def test_node_dependencies_warn_in_routing_mode_and_fail_in_static_mode(marker, caplog):
+    raw = YAML.replace("id: d", f"id: d, {marker}: [b, e]")
     with pytest.raises(YAMLWorkflowError, match="all_predecessors"):
         load_workflow_from_yaml(raw, "report")
+    lines = raw.replace("true", "false").splitlines()
+    lines[-2:] = reversed(lines[-2:])
+    assert load_workflow_from_yaml("\n".join(lines), "report").nodes["d"]
+    assert marker in caplog.text and "will become an error" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        YAML.replace("    execution:", "    all_predecessors: true\n    execution:"),
+        YAML.replace("    execution: {all", "    metadata: {all"),
+        YAML.replace("id: d,", "id: d, all_predecessors: true,"),
+        "all_predecessors: true\n" + YAML,
+        "execution: {all_predecessors: true}\n" + YAML,
+    ],
+)
+def test_misplaced_switch_is_an_error(raw):
+    with pytest.raises(YAMLWorkflowError, match="no effect"):
+        load_workflow_from_yaml(raw, "report")
+
+
+@pytest.mark.parametrize("key", ["all_predecesors", "all-predecessors"])
+def test_misspelled_switch_warns(key, caplog):
+    lines = YAML.replace("all_predecessors", key).splitlines()
+    lines[-2:] = reversed(lines[-2:])
+    assert not load_workflow_from_yaml("\n".join(lines), "report").all_predecessors
+    assert key in caplog.text
+
+
+TEAM = "goal: review, members: [{id: m, role: reviewer, goal: check}]"
+
+
+@pytest.mark.parametrize(
+    "setting,ok",
+    [("", True), (", continue_on_error: false", True), (", continue_on_error: true", False)],
+)
+def test_explicit_continue_on_error_is_rejected(setting, ok):
+    raw = YAML.replace("type: transform, transform: \"step = 'e'\"", f"type: team, {TEAM}{setting}")
+    if ok:
+        assert load_workflow_from_yaml(raw, "report").all_predecessors
+        return
+    with pytest.raises(YAMLWorkflowError, match="continue_on_error"):
+        load_workflow_from_yaml(raw, "report")
+    lines = raw.replace("{all_predecessors: true}", "{}").splitlines()
+    lines[-2:] = reversed(lines[-2:])
+    assert load_workflow_from_yaml("\n".join(lines), "report")
 
 
 @pytest.mark.parametrize("compatibility", [False, True])
@@ -214,28 +259,6 @@ def test_dependency_marker_validation_is_scoped_to_nodes():
     assert load_workflow_from_yaml(raw, "report").metadata["services"][0]["depends_on"] == ["db"]
 
 
-@pytest.mark.parametrize(
-    "plan",
-    [
-        None,
-        [0],
-        [0, 1, 2, 4, 4],
-        [0, True, 2, 4, 3],
-        [0, 1, 2, -1, 3],
-        [0, 1, 2, 3, 4],
-        [0, 2, 1, 4, 3],
-    ],
-)
-def test_native_planning_failure_precedes_all_callbacks(monkeypatch, plan):
-    from victor.processing.native import workflow
-
-    calls = []
-    monkeypatch.setattr(workflow, "workflow_order", lambda _: plan)
-    with pytest.raises(ValueError, match="invalid.*order"):
-        make_graph(calls).compile(all_predecessors=True)
-    assert not calls
-
-
 async def test_definition_cache_respects_ties_and_validates_before_lookup():
     definition = load_workflow_from_yaml(YAML, "report")
     compiler = UnifiedWorkflowCompiler(enable_caching=True, tool_registry=object())
@@ -251,24 +274,220 @@ async def test_definition_cache_respects_ties_and_validates_before_lookup():
 
 
 @pytest.mark.parametrize(
-    "metadata",
+    "change",
     [
-        {"next_node": "d"},
-        {"sequential_frontier": {"pending_nodes": ["d"], "visited_nodes": []}},
-        {"checkpoint_boundary": "unknown"},
+        {"position": 2},
+        {"position": 99},
+        {"position": -1},
+        {"position": True},
+        {"position": None},
+        {"version": 2},
+        {"completed_digest": "0" * 64},
+        None,
     ],
 )
-async def test_static_resume_rejects_inconsistent_position(metadata):
+async def test_static_resume_rejects_inconsistent_position(change):
     calls = []
     cp = MemoryCheckpointer()
     graph = make_graph(calls).compile(all_predecessors=True, checkpointer=cp, interrupt_after=["a"])
     assert (await graph.invoke({}, thread_id="run")).interrupted
     checkpoint = await cp.load("run")
-    checkpoint.metadata.update(metadata)
+    if change is None:
+        checkpoint.metadata["checkpoint_boundary"] = "unknown"
+    else:
+        checkpoint.metadata["sequential_frontier"]["static_plan"].update(change)
     await cp.save(checkpoint)
-    with pytest.raises(ValueError, match="checkpoint"):
+    with pytest.raises(ValueError, match="[Cc]heckpoint"):
         await graph.invoke(None, thread_id="run")
     assert calls == ["a"]
+
+
+def test_checkpoint_position_format_is_stable():
+    """Another implementation must be able to reproduce these bytes."""
+    import hashlib
+
+    from victor.framework.graph_static import StaticPlan
+
+    plan = StaticPlan(["a", "é"], END)
+    body = b"victor-static-plan-v1" + b"\0" * 7 + b"\x01a" + b"\0" * 7 + b"\x02\xc3\xa9"
+    assert plan.checkpoint("é", before=False) == {
+        "version": 1,
+        "position": 2,
+        "completed_digest": hashlib.sha256(body).hexdigest(),
+    }
+    # Length prefixes keep different names from sharing a digest.
+    assert StaticPlan(["ab", "c"], END).checkpoint("c", before=False) != StaticPlan(
+        ["a", "bc"], END
+    ).checkpoint("bc", before=False)
+
+
+async def test_resume_continues_when_only_later_steps_changed():
+    calls = []
+    cp = MemoryCheckpointer()
+    options = {"all_predecessors": True, "checkpointer": cp}
+    first = make_graph(calls).compile(interrupt_before=["e"], **options)
+    assert (await first.invoke({}, thread_id="run")).interrupted
+    edited = make_graph(calls)
+    edited.add_node("f", lambda state: calls.append("f") or state)
+    edited.add_edge("d", "f")
+    result = await edited.compile(**options).invoke(None, thread_id="run")
+    assert result.success and calls == list("abcedf")
+
+
+async def test_resume_rejects_a_change_to_completed_steps():
+    calls = []
+    cp = MemoryCheckpointer()
+    options = {"all_predecessors": True, "checkpointer": cp}
+    first = make_graph(calls).compile(interrupt_before=["e"], **options)
+    assert (await first.invoke({}, thread_id="run")).interrupted
+    edited = make_graph(calls)
+    edited.add_node("new", lambda state: calls.append("new") or state)
+    edited.add_edge("a", "new")
+    edited.add_edge("new", "b")
+    with pytest.raises(ValueError, match="already completed"):
+        await edited.compile(**options).invoke(None, thread_id="run")
+    assert calls == list("abc")
+
+
+async def test_step_inserted_before_a_paused_node_does_not_consume_its_approval():
+    calls = []
+    cp = MemoryCheckpointer()
+    options = {"all_predecessors": True, "checkpointer": cp, "interrupt_before": ["e"]}
+    assert (await make_graph(calls).compile(**options).invoke({}, thread_id="run")).interrupted
+    edited = StateGraph(dict)
+    for node in ("a", "b", "c", "check", "e", "d"):
+        edited.add_node(node, lambda state, node=node: calls.append(node) or state)
+    for source, target in (("a", "b"), ("a", "c"), ("c", "check"), ("check", "e"), ("e", "d")):
+        edited.add_edge(source, target)
+    edited.add_edge("b", "d")
+    edited.set_entry_point("a")
+    compiled = edited.compile(**options)
+    paused = await compiled.invoke(None, thread_id="run")
+    assert paused.interrupted and paused.next_node == "e"
+    assert calls == ["a", "b", "c", "check"]
+    assert (await compiled.invoke(None, thread_id="run")).success
+    assert calls == ["a", "b", "c", "check", "e", "d"]
+
+
+async def test_ordinary_checkpoint_cannot_resume_as_static():
+    calls = []
+    cp = MemoryCheckpointer()
+    graph = make_graph(calls)
+    ordinary = graph.compile(checkpointer=cp, interrupt_after=["a"])
+    assert (await ordinary.invoke({}, thread_id="run")).interrupted
+    with pytest.raises(ValueError, match="not saved by a static"):
+        await graph.compile(checkpointer=cp, all_predecessors=True).invoke(None, thread_id="run")
+    assert calls == ["a"]
+
+
+async def test_releases_without_static_plans_refuse_the_checkpoint():
+    """They index ``pending_nodes`` in this field before dispatching anything."""
+    cp = MemoryCheckpointer()
+    graph = make_graph([]).compile(all_predecessors=True, checkpointer=cp, interrupt_after=["a"])
+    await graph.invoke({}, thread_id="run")
+    frontier = (await cp.load("run")).metadata["sequential_frontier"]
+    assert frontier and "pending_nodes" not in frontier
+
+
+@pytest.mark.parametrize("stream", [True, False])
+async def test_plan_longer_than_limit_fails_before_any_callback(stream):
+    from victor.framework.config import GraphConfig
+
+    calls = []
+    compiled = make_graph(calls).compile(all_predecessors=True, max_iterations=4)
+    with pytest.raises(ValueError, match="at least 5"):
+        if stream:
+            async for _ in compiled.stream({}):
+                pass
+        else:
+            await compiled.invoke({})
+    assert calls == []
+    override = GraphConfig.from_legacy(max_iterations=5)
+    assert (await compiled.invoke({}, config=override)).success
+    with pytest.raises(ValueError, match="at least 5"):
+        await compiled.invoke({}, config=GraphConfig.from_legacy(max_iterations=1))
+
+
+async def test_limit_counts_only_the_steps_left_after_resume():
+    calls = []
+    cp = MemoryCheckpointer()
+    graph = make_graph(calls)
+    first = graph.compile(all_predecessors=True, checkpointer=cp, interrupt_after=["c"])
+    assert (await first.invoke({}, thread_id="run")).interrupted
+    second = graph.compile(all_predecessors=True, checkpointer=cp, max_iterations=2)
+    assert (await second.invoke(None, thread_id="run")).success
+
+
+async def test_unknown_interrupt_node_is_rejected():
+    from victor.framework.config import GraphConfig
+
+    with pytest.raises(ValueError, match="nope"):
+        make_graph([]).compile(all_predecessors=True, interrupt_before=["nope"])
+    calls = []
+    compiled = make_graph(calls).compile(all_predecessors=True)
+    with pytest.raises(ValueError, match="nope"):
+        await compiled.invoke({}, config=GraphConfig.from_legacy(interrupt_after=["nope"]))
+    assert calls == []
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+async def test_resume_after_failure_repeats_only_uncheckpointed_steps(sparse):
+    calls = []
+    cp = MemoryCheckpointer()
+    failing = {"on": True}
+    graph = make_graph(calls)
+
+    async def flaky(state):
+        calls.append("e")
+        if failing["on"]:
+            raise RuntimeError("stop here")
+        return state
+
+    graph._nodes["e"].func = flaky
+    options = {"checkpoint_after_nodes": {"a"}} if sparse else {}
+    compiled = graph.compile(all_predecessors=True, checkpointer=cp, **options)
+    assert not (await compiled.invoke({}, thread_id="run")).success
+    failing["on"] = False
+    assert (await compiled.invoke(None, thread_id="run")).success
+    assert "".join(calls) == ("abce" + "bced" if sparse else "abce" + "ed")
+
+
+async def test_compiled_wrapper_resumes_with_none():
+    raw = """workflows:
+  report:
+    execution: {all_predecessors: true}
+    nodes:
+      - {id: a, type: transform, transform: "step = 'a'", next: [h]}
+      - {id: h, type: hitl, hitl_type: approval, prompt: ok, next: [z]}
+      - {id: z, type: transform, transform: "step = 'z'", next: []}
+"""
+    compiled = UnifiedWorkflowCompiler(tool_registry=object()).compile_yaml_content(raw, "report")
+    assert (await compiled.invoke({}, thread_id="one")).interrupted
+    assert (await compiled.invoke(None, thread_id="one")).state["step"] == "z"
+    assert (await compiled.invoke({}, thread_id="two")).interrupted
+    assert [node async for node, _ in compiled.stream(None, thread_id="two")] == ["h", "z"]
+
+
+async def test_random_plans_run_every_parent_first():
+    import random
+
+    from victor.framework.graph_static import static_order
+
+    for seed in range(300):
+        rng = random.Random(seed)
+        size = rng.randint(1, 40)
+        parents = [[]] + [
+            sorted(rng.sample(range(i), rng.randint(1, min(i, 4)))) for i in range(1, size)
+        ]
+        shuffled = list(range(size))
+        rng.shuffle(shuffled)
+        names = [f"n{i}" for i in shuffled]
+        position = {node: i for i, node in enumerate(shuffled)}
+        rows = [[position[parent] for parent in parents[node]] for node in shuffled]
+        order = static_order(names, rows)
+        assert sorted(order) == sorted(names)
+        for name, row in zip(names, rows):
+            assert all(order.index(names[parent]) < order.index(name) for parent in row)
 
 
 @pytest.mark.parametrize("marker", ["needs", "depends_on"])
