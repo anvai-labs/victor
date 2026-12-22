@@ -197,7 +197,7 @@ class TestParseOpenAIToolCalls:
         ]
         result = parse_openai_tool_calls(data)
         assert result is not None
-        assert result[0]["arguments"] == {"raw": "invalid json"}
+        assert result[0]["arguments"] == {} and result[0]["_invalid"] is True
 
     def test_parse_none_input(self):
         """Test parsing None input."""

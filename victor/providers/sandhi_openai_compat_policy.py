@@ -24,10 +24,8 @@ stable.
 from __future__ import annotations
 
 from abc import ABC
-from json import JSONDecodeError
 from typing import Any, ClassVar, Dict, List, Literal, Optional
 
-from victor.core.json_utils import json_loads
 from victor.providers.base import CacheCostModel, StreamChunk
 from victor.providers.httpx_openai_compat import HttpxOpenAICompatProvider
 from victor.providers.logging import ProviderLogger
@@ -184,20 +182,7 @@ class SandhiOpenAICompatPolicy(SandhiHttpxTransportMixin, HttpxOpenAICompatProvi
         self, tool_calls: Optional[List[Dict[str, Any]]]
     ) -> Optional[List[Dict[str, Any]]]:
         """Compatibility shim for callers of the former provider-private helper."""
-        normalized = parse_openai_tool_calls(tool_calls)
-        if not normalized:
-            return normalized
-        # The former adapters treated malformed model-generated JSON as an empty
-        # argument object. Preserve that boundary behavior while the shared parser
-        # retains its more diagnostic {"raw": ...} representation elsewhere.
-        for call in normalized:
-            arguments = call.get("arguments")
-            if isinstance(arguments, dict) and set(arguments) == {"raw"}:
-                try:
-                    json_loads(str(arguments["raw"]))
-                except JSONDecodeError:
-                    call["arguments"] = {}
-        return normalized
+        return parse_openai_tool_calls(tool_calls)
 
     def _parse_stream_chunk(
         self,
