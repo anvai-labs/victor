@@ -12,10 +12,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from examples.demos import DEMOS
+from examples.demos import BY_FORMATION, DEMOS, VARIANTS, catalogue
 from examples.demos.harness.agent import run_python
 from examples.demos.harness.model import ContractError, LiveModel, ScriptedModel, parse_json
 from examples.demos.harness.runner import run_demo
+from victor.teams import TeamFormation
+
+
+def test_every_formation_has_exactly_one_template_and_variants_are_listed():
+    assert set(BY_FORMATION) == set(TeamFormation), "a formation was added without a demo"
+    team_demos = {name for name in DEMOS if name.startswith("team-")}
+    assert set(BY_FORMATION.values()) == team_demos - set(VARIANTS)
+    assert set(VARIANTS) <= team_demos
+    assert len(DEMOS) == len(catalogue()) == len(set(DEMOS))
 
 
 @pytest.mark.parametrize("identifier", sorted(DEMOS))
@@ -31,6 +40,31 @@ async def test_demo_passes_offline_with_its_negative_control(identifier, tmp_pat
     assert results[0].passed, failed
     assert results[0].controls, "every template ships a negative control"
     assert results[0].traces[0]["label"] == "scripted (no model)"
+
+
+class _Uncooperative(ScriptedModel):
+    """Stands in for a model that ignores every output contract."""
+
+    async def chat(self, system, user, *, tag, **options):
+        return "Sorry, I cannot answer in JSON right now."
+
+
+# Routing is decided by the route table, not by a reply's content, so a contract-breaking
+# model cannot make that demo fail; every other team demo must fail.
+REPLY_INDEPENDENT = {"team-dynamic-router"}
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    sorted(
+        name
+        for name, demo in DEMOS.items()
+        if name.startswith("team-") and demo.prepare().scripted and name not in REPLY_INDEPENDENT
+    ),
+)
+async def test_a_contract_breaking_model_fails_instead_of_passing(identifier, tmp_path):
+    results = await run_demo(DEMOS[identifier], model=_Uncooperative({}), runs=1, root=tmp_path)
+    assert not results[0].passed
 
 
 @pytest.mark.parametrize(
