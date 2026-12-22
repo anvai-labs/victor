@@ -645,7 +645,7 @@ class LiveFakeClient(FakeClient):
         yield event("content", "The bu", id="a")
         yield event("reply_end", id="a", outcome="failed")
         yield event("reply_start", id="b", replaces="a")
-        yield event("content", "The [b]bug", id="b")
+        yield event("content", "word " * 400 + "The [b]bug", id="b")
         self.shown.set()
         await self.gate.wait()
         yield event("reply_end", id="b", outcome="completed", content="The [b]bug is fixed.")
@@ -660,7 +660,8 @@ async def test_a_reply_is_shown_while_it_is_written_and_then_replaced() -> None:
         await _submit(pilot, app, "why?")
         await asyncio.wait_for(client.shown.wait(), 5)
         await pilot.pause(0.2)
-        assert live.display and "The" in str(live.render())
+        shown = str(live.render())
+        assert live.display and shown.endswith("The [b]bug") and shown.count("\n") < 12
 
         client.gate.set()
         await _settle(app)

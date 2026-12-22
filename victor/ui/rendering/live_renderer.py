@@ -15,7 +15,6 @@ from typing import Any, Callable, Optional
 
 from rich import box
 from rich.console import Console, Group
-from rich.live import Live
 from rich.markdown import Markdown
 from rich.padding import Padding
 from rich.markup import escape as _markup_escape
@@ -28,6 +27,7 @@ from victor.ui.rendering.metrics import StreamingMetrics
 
 logger = logging.getLogger(__name__)
 
+from victor.ui.rendering.tail_live import TailLive as Live
 from victor.ui.rendering.utils import (
     generate_text_preview,
     expand_tool_output,

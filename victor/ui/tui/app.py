@@ -33,6 +33,7 @@ from typing import Any, Optional
 
 from rich.console import Console
 from rich.markup import escape
+from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -371,7 +372,8 @@ class VictorTUIApp(App[None]):
             return
         self._live_shown_at = now if text else 0.0
         live = self.query_one("#live-reply", Static)
-        live.update("\n".join(text.splitlines()[-_LIVE_TEXT_LINES:]))
+        lines = Text(text).wrap(self.console, max(1, self.size.width - 2))
+        live.update(Text("\n").join(lines[-_LIVE_TEXT_LINES:]))
         live.display = bool(text)
 
     def _maybe_capture_diff(self, action: RenderAction) -> None:
