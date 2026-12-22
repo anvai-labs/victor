@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing
 from copy import deepcopy
 import json
 from types import SimpleNamespace
@@ -22,7 +22,16 @@ from victor.framework.session_runner import FrameworkSessionRunner
 from victor.providers.registry import ProviderRegistry
 
 from .native_session_framework import FrameworkFixtureRuntime
-from .native_session_probe import AUTH, capture_turn, open_session, system, turn_body
+from .native_session_probe import (
+    AUTH,
+    BASE,
+    capture_turn,
+    observe_body,
+    open_session,
+    system,
+    turn_body,
+    wire_system,
+)
 
 
 class ProviderProbe(ScriptedProvider):
@@ -354,3 +363,197 @@ async def test_real_framework_turn_keeps_claim_until_provider_drains(
     finally:
         await client.close()
     assert provider.closes == 1
+
+
+async def test_loopback_deadline_does_not_release_or_replay_a_framework_turn(
+    tmp_path, monkeypatch, runtime_for
+):
+    source = tmp_path / "wire.txt"
+    source.write_text("LOOPBACK-réceipt\n", encoding="utf-8")
+    provider = ProviderProbe(_read_script(source, "LOOPBACK-réceipt"), block_first=True)
+    runtime, client = runtime_for(provider)
+    async with wire_system(lambda: runtime) as (http, posts, turn_returned):
+        path, initial_revision = await open_session(http)
+        owner = (await client.initialize()).get_orchestrator()
+        cancel = owner.request_cancellation
+        requested = asyncio.Event()
+
+        def observe_cancellation():
+            cancel()
+            requested.set()
+
+        monkeypatch.setattr(owner, "request_cancellation", observe_cancellation)
+        try:
+            async with http.stream(
+                "POST", f"{path}/turns", json=turn_body(initial_revision), headers=AUTH
+            ) as response:
+                assert response.http_version == "HTTP/1.1"
+                await asyncio.wait_for(provider.entered.wait(), 5)
+                observed = await observe_body(response, seconds=0.15)
+                assert (observed.outcome, observed.transport, observed.data) == (
+                    "unknown",
+                    "deadline",
+                    b"",
+                )
+            await asyncio.wait_for(requested.wait(), 5)
+            provider.resume.set()
+            await asyncio.wait_for(provider.finalizing.wait(), 5)
+            busy = (await http.get(path, headers=AUTH)).json()
+            assert busy["state"] == "busy" and busy["revision"] != initial_revision
+            assert not turn_returned.is_set() and provider.active == 1
+            rejected = await http.post(
+                f"{path}/reset", json={"expected_revision": initial_revision}, headers=AUTH
+            )
+            assert rejected.status_code == 409 and rejected.json()["code"] == "session_busy"
+            assert posts == [f"{path}/turns"] and provider.calls == 1
+        finally:
+            provider.resume.set()
+            provider.finish.set()
+
+        await asyncio.wait_for(turn_returned.wait(), 5)
+        assert provider.drained.is_set() and provider.active == 0
+        ready = (await http.get(path, headers=AUTH)).json()
+        assert ready["state"] == "ready" and ready["revision"] != busy["revision"]
+        stale = await http.post(
+            f"{path}/reset", json={"expected_revision": busy["revision"]}, headers=AUTH
+        )
+        assert stale.status_code == 409 and stale.json()["code"] == "session_changed"
+        reset = await http.post(
+            f"{path}/reset", json={"expected_revision": ready["revision"]}, headers=AUTH
+        )
+        assert reset.status_code == 200
+        # Deliberate new intent and the revision from the admitted reset, never
+        # automatic replay of the ambiguous POST or a guessed next revision.
+        async with http.stream(
+            "POST",
+            f"{path}/turns",
+            json=turn_body(reset.json()["revision"], f"Read {source} and report the value."),
+            headers=AUTH,
+        ) as fresh:
+            observed = await observe_body(fresh)
+        assert (observed.outcome, observed.transport) == ("succeeded", "eof")
+        assert "LOOPBACK-réceipt".encode() in observed.data
+        assert any("LOOPBACK-réceipt" in str(receipt) for receipt in provider.receipts)
+        assert posts == [f"{path}/turns"] * 2 and provider.calls == 3
+    assert provider.closes == 1
+
+
+async def test_loopback_terminal_survives_a_body_deadline_but_is_not_handback(
+    tmp_path, runtime_for
+):
+    source = tmp_path / "terminal.txt"
+    source.write_text("TERMINAL-RECEIPT\n", encoding="utf-8")
+    provider = ProviderProbe(_read_script(source, "TERMINAL-RECEIPT"))
+    runtime, _ = runtime_for(provider)
+    eof_waiting = asyncio.Event()
+    allow_eof = asyncio.Event()
+
+    async def hold_eof():
+        eof_waiting.set()
+        await allow_eof.wait()
+
+    async with wire_system(lambda: runtime, before_turn_eof=hold_eof) as (
+        http,
+        posts,
+        turn_returned,
+    ):
+        path, revision = await open_session(http)
+        try:
+            async with http.stream(
+                "POST",
+                f"{path}/turns",
+                json=turn_body(revision, f"Read {source} and report the value."),
+                headers=AUTH,
+            ) as response:
+                # Hold only the empty ASGI body marking HTTP completion, not
+                # the runtime terminal. Its bytes already went to the socket.
+                await asyncio.wait_for(eof_waiting.wait(), 10)
+                busy = (await http.get(path, headers=AUTH)).json()
+                assert busy["state"] == "busy" and not turn_returned.is_set()
+                refused = await http.post(
+                    f"{path}/reset", json={"expected_revision": busy["revision"]}, headers=AUTH
+                )
+                assert refused.status_code == 409 and refused.json()["code"] == "session_busy"
+                # Cancelling the read can itself close the HTTPX socket, so
+                # check busy before the deadline and classify the body after it.
+                observed = await observe_body(response, seconds=0.5)
+                assert (observed.outcome, observed.transport) == ("succeeded", "deadline")
+                assert b"TERMINAL-RECEIPT" in observed.data and provider.active == 0
+        finally:
+            allow_eof.set()
+        await asyncio.wait_for(turn_returned.wait(), 5)
+        ready = (await http.get(path, headers=AUTH)).json()
+        assert ready["state"] == "ready" and ready["revision"] != busy["revision"]
+        assert posts == [f"{path}/turns"] and provider.calls == 2
+    assert provider.closes == 1
+
+
+async def test_loopback_delete_conceals_session_and_holds_capacity_until_close(runtime_for):
+    closing = asyncio.Event()
+    allow_close = asyncio.Event()
+    finished_http = asyncio.Event()
+
+    async def note_eof():
+        finished_http.set()
+
+    class DelayedCloseProvider(ProviderProbe):
+        async def close(self):
+            closing.set()
+            await allow_close.wait()
+            await super().close()
+
+    stopped = DelayedCloseProvider([], block_first=True)
+    replacement = ProviderProbe([])
+    builds = []
+
+    def build():
+        provider = (stopped, replacement)[len(builds)]
+        builds.append(provider)
+        return runtime_for(provider)[0]
+
+    async with (
+        wire_system(build, before_turn_eof=note_eof) as (http, posts, turn_returned),
+        AsyncExitStack() as gates,
+    ):
+        # Even a create/stream-entry failure must unblock lifespan cleanup.
+        gates.callback(allow_close.set)
+        gates.callback(stopped.finish.set)
+        gates.callback(stopped.resume.set)
+        path, revision = await open_session(http)
+        # Independent socket for DELETE while the first HTTP response remains open.
+        async with http.stream(
+            "POST", f"{path}/turns", json=turn_body(revision), headers=AUTH
+        ) as response:
+            async with asyncio.TaskGroup() as group:
+                try:
+                    await asyncio.wait_for(stopped.entered.wait(), 5)
+                    stopped.resume.set()
+                    await asyncio.wait_for(stopped.finalizing.wait(), 5)
+                    read = group.create_task(observe_body(response))
+                    delete = group.create_task(http.delete(path, headers=AUTH))
+                    async with asyncio.timeout(5):
+                        while (hidden := await http.get(path, headers=AUTH)).status_code == 200:
+                            await asyncio.sleep(0.01)
+                    missing = await http.get(f"{BASE}/missing", headers=AUTH)
+                    assert (hidden.status_code, hidden.json()) == (404, missing.json())
+                    assert not closing.is_set() and not delete.done() and not read.done()
+                    full = await http.post(BASE, json={"definition_id": "read-only"}, headers=AUTH)
+                    assert full.status_code == 429 and builds == [stopped]
+                    assert not read.done() and not turn_returned.is_set()
+
+                    stopped.finish.set()
+                    await asyncio.wait_for(closing.wait(), 5)
+                    await asyncio.wait_for(turn_returned.wait(), 5)
+                    assert stopped.drained.is_set() and not delete.done()
+                    full = await http.post(BASE, json={"definition_id": "read-only"}, headers=AUTH)
+                    assert full.status_code == 429 and builds == [stopped]
+                finally:
+                    await gates.aclose()  # Unblock both owned tasks before TaskGroup exits.
+            assert delete.result().status_code == 204
+            observed = read.result()
+            assert observed.outcome == "unknown" and b"turn_end" not in observed.data
+            assert observed.transport == "incomplete_chunked" and not finished_http.is_set()
+        next_path, _ = await open_session(http)
+        assert next_path != path and builds == [stopped, replacement]
+        assert posts == [f"{path}/turns"] and stopped.calls == 1 and replacement.calls == 0
+    assert stopped.closes == 1 and replacement.closes == 1

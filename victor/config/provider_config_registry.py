@@ -53,6 +53,7 @@ import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Type
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
@@ -401,6 +402,50 @@ class ZAIConfig(ProviderConfigStrategy):
 # =============================================================================
 
 
+def _report_route(
+    provider: str,
+    gateway: Optional[Dict[str, Any]],
+    base_url: Any,
+    profile_overrides: Optional[Dict[str, Any]],
+    configured_gateway: bool,
+    account_used: bool = False,
+) -> None:
+    """Log one secret-free line naming the route, its host and the rung that decided it.
+
+    Route resolution ladder (lowest wins last): absent configuration (lib mode) <
+    ``~/.victor/profiles.d`` < ``profiles.yaml`` ``providers:`` < profile extras < session
+    overrides. Only host names are logged; gateway blocks and keys never are.
+    """
+    explicit = bool(profile_overrides) and "gateway" in profile_overrides
+    session_lib_mode = bool(profile_overrides) and profile_overrides.get("lib_mode") is True
+    if gateway:
+        mode, host = "gateway", _route_host(gateway.get("url"))
+        source = "profile or session override" if explicit else "configuration"
+    else:
+        mode, host = "lib", _route_host(base_url)
+        if session_lib_mode:
+            source = "--lib-mode"
+            if configured_gateway:
+                source += "; configured gateway ignored"
+        elif explicit:
+            source = "profile gateway: null"
+        elif account_used:
+            source = "account"
+        else:
+            source = "default"
+    logger.info("route: %s -> %s (provider=%s; decided by %s)", mode, host, provider, source)
+
+
+def _route_host(url: Any) -> str:
+    """Host and port only: never userinfo, path, query or a malformed URL's exception."""
+    try:
+        parts = urlsplit(str(url or ""))
+        host = parts.hostname or ""
+        return f"{host}:{parts.port}" if parts.port else host or "?"
+    except ValueError:
+        return "?"
+
+
 def _normalize_gateway_root(url: str) -> str:
     """Canonicalize a configured gateway URL to its ROOT (no /v1, no /v1beta).
 
@@ -597,13 +642,16 @@ class ProviderConfigRegistry:
             provider_config = settings.load_provider_config(resolved)
             if provider_config:
                 base_settings.update(unwrap_secrets(provider_config.model_dump(exclude_none=True)))
+            configured_gateway = base_settings.get("gateway") is not None
 
             # A gateway is complete before any direct account, endpoint strategy,
             # secret backend or discovery probe. Retain the profile's existing
             # explicit-base-url gateway suppression rule.
             gateway_settings = dict(base_settings)
+            session_lib_mode = bool(profile_overrides) and profile_overrides.get("lib_mode") is True
             if profile_overrides:
                 gateway_settings.update(profile_overrides)
+                gateway_settings.pop("lib_mode", None)
                 if "base_url" in profile_overrides and "gateway" not in profile_overrides:
                     # Profile wants direct connection — set gateway to None explicitly
                     # so resolve_provider_gateway knows it was intentionally suppressed
@@ -614,6 +662,13 @@ class ProviderConfigRegistry:
                 from victor.providers.gateway_contract import validate_gateway_auth
 
                 validate_gateway_auth(gateway_settings["gateway"], resolved)
+                _report_route(
+                    resolved,
+                    gateway_settings["gateway"],
+                    None,
+                    profile_overrides,
+                    configured_gateway,
+                )
                 return gateway_settings
 
             # Settings supplies a lazy resolver so an unrelated named upstream
@@ -633,12 +688,21 @@ class ProviderConfigRegistry:
             # 3. Apply profile overrides (CLI flags like --coding-plan, --auth-mode)
             if profile_overrides:
                 base_settings.update(profile_overrides)
+                base_settings.pop(
+                    "lib_mode", None
+                )  # a marker for resolution, never a provider kwarg
                 # If the profile sets an explicit base_url but does NOT set a gateway,
                 # the profile wants a direct connection — suppress the inherited
                 # provider-level gateway.  A profile that wants both a custom base_url
                 # AND a gateway must set gateway explicitly.
                 if "base_url" in profile_overrides and "gateway" not in profile_overrides:
                     base_settings["gateway"] = None
+                # --lib-mode uses the provider's own endpoint and credential. An inherited
+                # base_url belongs to the configured transport unless the session names one
+                # or a named account supplies its own endpoint with its key. A profile's own
+                # ``gateway: null`` is not this request and keeps its configured endpoint.
+                if session_lib_mode and "base_url" not in profile_overrides and not account_data:
+                    base_settings.pop("base_url", None)
 
             # Gateway mode was resolved once before direct credentials. Avoid
             # re-reading environment configuration after the account callback.
@@ -647,16 +711,23 @@ class ProviderConfigRegistry:
             # Get strategy
             strategy = self._strategies.get(resolved)
             if strategy:
-                return strategy.get_settings(settings, base_settings)
-
-            # Fallback to DefaultProviderConfig for simple API key providers
-            if provider in DEFAULT_PROVIDER_ENDPOINTS:
+                result = strategy.get_settings(settings, base_settings)
+            elif provider in DEFAULT_PROVIDER_ENDPOINTS:
                 logger.debug(f"Using default config strategy for provider '{provider}'")
-                return DefaultProviderConfig(provider).get_settings(settings, base_settings)
-
-            # Last resort: return base settings if no strategy
-            logger.debug(f"No config strategy for provider '{provider}', using base settings")
-            return base_settings
+                result = DefaultProviderConfig(provider).get_settings(settings, base_settings)
+            else:
+                # Last resort: base settings if no strategy
+                logger.debug(f"No config strategy for provider '{provider}', using base settings")
+                result = base_settings
+            _report_route(
+                resolved,
+                None,
+                result.get("base_url"),
+                profile_overrides,
+                configured_gateway,
+                account_used=bool(account_data),
+            )
+            return result
 
     def list_providers(self) -> List[str]:
         """List all registered provider names."""

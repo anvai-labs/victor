@@ -150,8 +150,25 @@ DSML_GOOD = _PARAM.format("true", "a") + _CLOSE
         (_dsml(DSML_GOOD), "length", False),
         (_dsml(DSML_GOOD, '<|DSML|parameter name="path" string="true">b'), "stop", False),
         (_dsml(_PARAM.format("false", "[1,") + _CLOSE), "stop", False),
+        (_dsml('<|DSML|parameter name="path" string="true">b'), "stop", False),
+        (
+            _dsml('<|DSML|parameter name="dry_run">true</|DSML|parameter>' + DSML_GOOD),
+            "stop",
+            False,
+        ),
+        (_dsml(_PARAM.format("true", "b") + DSML_GOOD), "stop", False),
+        (_dsml(_PARAM.format("true", 'how <|DSML|invoke name="x"> works') + _CLOSE), "stop", True),
     ],
-    ids=["good", "cut off", "second call unfinished", "broken value"],
+    ids=[
+        "good",
+        "cut off",
+        "second call unfinished",
+        "broken value",
+        "only call unfinished",
+        "unreadable parameter",
+        "parameter given twice",
+        "format quoted in an argument",
+    ],
 )
 def test_deepseek_text_calls(text, reason, runs):
     provider = _bare(DeepSeekProvider)
@@ -189,12 +206,29 @@ async def test_a_lost_line_refuses_the_calls(lost):
     assert len(seen) == 2 and all(_runs(calls) is not lost for calls in seen)
 
 
+async def test_a_lost_first_call_refuses_the_second():
+    """The model asked for both, so running one alone may be wrong."""
+
+    async def lines():
+        yield "data: {broken"
+        yield "data: " + json.dumps({"choices": [_delta(GOOD)]})
+        yield 'data: {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}'
+
+    parse = _bare(AzureOpenAIProvider)._parse_stream_chunk
+    response = SimpleNamespace(aiter_lines=lines)
+    chunks = [chunk async for chunk in iter_provider_sse_chunks(response, parse, StreamChunk)]
+
+    assert _runs(chunks[-1].tool_calls) is False
+
+
 def test_empty_stream_fields_are_ignored_and_whole_objects_accepted():
     provider, calls = _bare(AzureOpenAIProvider), []
     for delta in (
         {"tool_calls": None},
         {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "ls", "arguments": None}}]},
         {"tool_calls": [{"index": 0, "id": None, "function": {"arguments": {"path": "a"}}}]},
+        {"tool_calls": [{"index": 0, "function": {"arguments": {"path": "a"}}}]},
+        {"tool_calls": [{"index": 0, "function": {"arguments": ""}}]},
     ):
         provider._parse_stream_chunk({"choices": [{"delta": delta}]}, calls)
     last = provider._parse_stream_chunk(

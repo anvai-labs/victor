@@ -80,6 +80,7 @@ async def test_no_call_of_the_reply_runs(capture, stategraph, write, reason, tol
     assert told in answers["call_write"]
     # It is asked to send the calls again, so it must not also be told to stop.
     assert "no longer making progress" not in json.dumps(sent)
+    assert "'retryable': False" not in json.dumps(sent)
     stored = [m.tool_calls for m in orch.conversation.messages if m.tool_calls]
     assert stored and not any(key.startswith("_") for c in stored for x in c for key in x)
 
@@ -97,8 +98,11 @@ async def test_a_model_that_never_gets_it_right_still_leaves_an_answer(capture, 
     ):
         transcript = await capture(orch, "Write b.py")
 
-    assert transcript.tool_calls == [] and transcript.content.strip()
-    assert len(provider.requests) < 10
+    assert transcript.tool_calls == []
+    assert "could not finish" in transcript.content and "write: The arguments" in transcript.content
+    assert "Send the call again" not in transcript.content  # advice for the model
+    assert len(provider.requests) == 3  # the report is not written by the model
+    assert "could not finish" in orch.conversation.messages[-1].content
 
 
 async def test_a_refused_call_is_not_recorded_as_executed():

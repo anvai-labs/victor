@@ -39,10 +39,6 @@ def test_recovery_allowed(spin, action_result, decision, expected):
     )
 
 
-# A last turn that only asked for a tool, which was refused.
-_REFUSED = CompletionResponse(content="", tool_calls=[{"id": "c", "name": "write"}])
-
-
 @pytest.mark.parametrize(
     "allowed, success, response, evidence, expected",
     [
@@ -52,9 +48,6 @@ _REFUSED = CompletionResponse(content="", tool_calls=[{"id": "c", "name": "write
         (True, True, CompletionResponse(content=""), True, None),
         (True, False, CompletionResponse(content="text"), True, None),
         (True, False, CompletionResponse(content=""), False, None),
-        (True, False, _REFUSED, False, "complete"),
-        (True, True, _REFUSED, False, None),
-        (False, False, _REFUSED, False, None),
         (False, False, CompletionResponse(content=""), True, None),
         (False, False, None, True, None),
     ],
@@ -141,3 +134,27 @@ def test_turn_executor_exposes_the_same_rule():
     assert TurnExecutor.post_loop_recovery_allowed is rule.recovery_allowed
     assert TurnExecutor.post_loop_recovery_kind is rule.recovery_kind
     assert TurnExecutor.turn_has_successful_tool_evidence is rule.turn_has_tool_evidence
+
+
+@pytest.mark.parametrize(
+    "allowed, success, content, evidence, expected",
+    [
+        (True, False, "", False, "report"),
+        (True, False, "", True, "synthesize"),
+        (True, False, "text", False, None),
+        (True, True, "", False, None),
+        (False, False, "", False, None),
+    ],
+)
+def test_refused_tools_are_reported_only_when_nothing_else_can_be_said(
+    allowed, success, content, evidence, expected
+):
+    kind = rule.recovery_kind(
+        recovery_allowed=allowed,
+        success=success,
+        response=CompletionResponse(content=content),
+        has_tool_evidence=evidence,
+        tools_refused=True,
+    )
+
+    assert kind == expected
