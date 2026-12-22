@@ -27,6 +27,7 @@ import yaml
 from victor.config.profile_settings import resolve_profile_settings
 from victor.config.settings import Settings
 from victor.framework.agent_factory import AgentFactory
+from victor.framework.session_config import ProviderOverrideConfig, SessionConfig
 
 GATEWAY = {
     "url": "https://synthetic-gateway.example.test/v1",
@@ -223,3 +224,94 @@ def test_resolution_logs_no_secrets(tmp_path, caplog):
         )
     assert "synthetic-virtual-key" not in caplog.text
 
+
+# ── rung 4, the explicit "none": lib mode as a session override ────────────
+
+
+def test_lib_mode_override_is_the_explicit_none():
+    override = ProviderOverrideConfig(
+        provider="zai", model="glm-5.3-flash", coding_plan=True, lib_mode=True
+    )
+    assert override.is_active
+    assert override.to_profile_overrides() == {"coding_plan": True, "gateway": None}
+    assert ProviderOverrideConfig().to_profile_overrides() == {}
+    assert not ProviderOverrideConfig().is_active
+
+
+def test_lib_mode_reaches_the_provider_on_the_session_runtime_path(tmp_path):
+    """The provider-bound transport defect is bypassed, not fixed: the override wins."""
+    base = {"provider": "inferflux", "model": "synthetic-model", "gateway": GATEWAY}
+    override = ProviderOverrideConfig(
+        provider="zai", model="glm-5.3-flash", coding_plan=True, lib_mode=True
+    )
+    kwargs = runtime_kwargs(
+        tmp_path, overrides=override.to_profile_overrides(), base_profile=base, central=PULLED
+    )
+    assert "gateway" not in kwargs
+    assert str(kwargs["base_url"]).rstrip("/").startswith(CODING)
+
+
+def test_cli_flags_expose_lib_mode_only_with_a_provider_selection():
+    selected = SessionConfig.from_cli_flags(
+        provider="zai", model="glm-5.3-flash", coding_plan=True, lib_mode=True
+    )
+    assert selected.provider_override.lib_mode is True
+    assert selected.provider_override.to_profile_overrides()["gateway"] is None
+    bare = SessionConfig.from_cli_flags(lib_mode=True)  # like --coding-plan: needs --provider
+    assert bare.provider_override.lib_mode is False
+
+
+def test_chat_cli_declares_lib_mode_next_to_coding_plan():
+    import inspect
+
+    import typer
+
+    from victor.ui.commands import chat
+
+    params = inspect.signature(chat.chat).parameters
+    option = params["lib_mode"].default
+    assert isinstance(option, typer.models.OptionInfo)
+    assert option.param_decls == ("--lib-mode",)
+    assert "--lib-mode" in params["coding_plan"].default.help
+
+
+def test_route_report_names_mode_host_and_source_without_secrets(tmp_path, caplog):
+    gateway_dir, lib_dir = tmp_path / "gateway", tmp_path / "lib"
+    gateway_dir.mkdir()
+    lib_dir.mkdir()
+    with caplog.at_level(logging.INFO, logger="victor.config.provider_config_registry"):
+        resolve(gateway_dir, central=PULLED, overrides={"coding_plan": True})
+        resolve(lib_dir, central=PULLED, overrides={"gateway": None, "coding_plan": True})
+    lines = [record.getMessage() for record in caplog.records if "route:" in record.getMessage()]
+    assert any(
+        "route: gateway -> synthetic-gateway.example.test" in line and "configuration" in line
+        for line in lines
+    ), lines
+    assert any(
+        "route: lib -> api.z.ai" in line and "configured gateway ignored" in line for line in lines
+    ), lines
+    assert "synthetic-virtual-key" not in "\n".join(lines)
+
+
+def test_route_report_strips_userinfo_and_survives_a_malformed_url(tmp_path, caplog):
+    """The line names a host, never credentials embedded in a URL; a bad URL never raises."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    with caplog.at_level(logging.INFO, logger="victor.config.provider_config_registry"):
+        resolve(first, overrides={"gateway": None, "base_url": "https://sk-live@example.test/v1"})
+        resolve(second, overrides={"gateway": None, "base_url": "http://[::1"})
+    lines = [record.getMessage() for record in caplog.records if "route:" in record.getMessage()]
+    assert any("lib -> example.test" in line for line in lines), lines
+    assert "sk-live" not in "\n".join(lines)
+    assert any("lib -> ?" in line for line in lines), lines
+
+
+def test_lib_mode_supersedes_even_an_incomplete_block_that_would_otherwise_be_refused(tmp_path):
+    """Explicit intent: --lib-mode overrides every configured block, partial ones included."""
+    result = resolve(
+        tmp_path,
+        central={"providers": {"zai": {"gateway": {"virtual_key": "synthetic-virtual-key"}}}},
+        overrides={"gateway": None},
+    )
+    assert "gateway" not in result

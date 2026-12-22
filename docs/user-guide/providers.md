@@ -718,14 +718,15 @@ session from a fixed ladder. A higher rung overrides every rung below it, and
 Rules that never bend: a gateway block with credentials but no URL is an error,
 never a silent fallback to direct mode; a gateway needs no upstream API key; the
 coding endpoint only exists in lib mode, so behind a gateway `--coding-plan` is
-ignored for routing.
+ignored for routing. `--lib-mode` overrides every configured block, including an
+incomplete one that would otherwise be refused.
 
 Each provider creation logs one line naming the route, its host and the rung
 that decided it. Keys never appear in it:
 
 ```text
 route: gateway -> synthetic-gateway.example.test (provider=zai; decided by configuration)
-route: lib -> api.z.ai (provider=zai; decided by session override (configured gateway ignored))
+route: lib -> api.z.ai (provider=zai; decided by explicit gateway: null (profile or --lib-mode); configured gateway ignored)
 ```
 
 Known limitation: a profile-less provider switch (`victor chat --provider openai ...`)

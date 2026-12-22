@@ -417,15 +417,27 @@ def _report_route(
     """
     explicit = bool(profile_overrides) and "gateway" in profile_overrides
     if gateway:
-        mode, host = "gateway", urlsplit(str(gateway.get("url") or "")).netloc
+        mode, host = "gateway", _route_host(gateway.get("url"))
         source = "profile or session override" if explicit else "configuration"
     else:
-        mode, host = "lib", urlsplit(str(base_url or "")).netloc
-        if explicit and configured_gateway:
-            source = "session override (configured gateway ignored)"
+        mode, host = "lib", _route_host(base_url)
+        if explicit:
+            source = "explicit gateway: null (profile or --lib-mode)"
+            if configured_gateway:
+                source += "; configured gateway ignored"
         else:
-            source = "session override" if explicit else "default"
-    logger.info("route: %s -> %s (provider=%s; decided by %s)", mode, host or "?", provider, source)
+            source = "default"
+    logger.info("route: %s -> %s (provider=%s; decided by %s)", mode, host, provider, source)
+
+
+def _route_host(url: Any) -> str:
+    """Host and port only: never userinfo, path, query or a malformed URL's exception."""
+    try:
+        parts = urlsplit(str(url or ""))
+        host = parts.hostname or ""
+        return f"{host}:{parts.port}" if parts.port else host or "?"
+    except ValueError:
+        return "?"
 
 
 def _normalize_gateway_root(url: str) -> str:
