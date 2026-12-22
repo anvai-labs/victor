@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Set
@@ -58,6 +59,13 @@ _NON_DURABLE_FIELD_NAMES = frozenset(
 
 # Shorter values would also match ordinary words and numbers.
 _MIN_CREDENTIAL_LENGTH = 4
+# Above this many, a text that holds any of them is dropped whole, to bound the work.
+_MAX_CREDENTIAL_TEXTS = 200
+_NOT_STORED = "[not stored]"
+# Fields of a tool result that say which call it was, not what the tool returned.
+_CALL_FIELDS = frozenset(
+    {"id", "call_id", "tool_call_id", "name", "tool", "tool_name", "type", "status", "success"}
+)
 
 
 def _durable_value(value: Any, *, omit: bool = False) -> Any:
@@ -112,21 +120,27 @@ def _credential_texts(value: Any, *, inside: bool = False) -> Set[str]:
         return found
     if isinstance(value, (list, tuple, set, frozenset)):
         return set().union(*(_credential_texts(item, inside=inside) for item in value))
-    if inside and isinstance(value, (str, int)) and not isinstance(value, bool):
-        text = str(value)
+    if inside and isinstance(value, (str, bytes, int)) and not isinstance(value, bool):
+        text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
         if len(text) >= _MIN_CREDENTIAL_LENGTH:
             return {text, repr(text)[1:-1], json.dumps(text)[1:-1]}
     return set()
 
 
 def _without_texts(value: Any, texts: List[str]) -> Any:
-    """Replace every occurrence of ``texts`` in a JSON-compatible value."""
+    """Replace ``texts`` where they stand alone in the strings of a JSON-compatible value.
+
+    Keys are never changed, and part of a longer word is left alone.
+    """
     if isinstance(value, str):
+        if len(texts) > _MAX_CREDENTIAL_TEXTS:
+            return _NOT_STORED if any(text in value for text in texts) else value
         for text in texts:
-            value = value.replace(text, "[not stored]")
+            if text in value:
+                value = re.sub(rf"(?<!\w){re.escape(text)}(?!\w)", _NOT_STORED, value)
         return value
     if isinstance(value, dict):
-        return {_without_texts(k, texts): _without_texts(v, texts) for k, v in value.items()}
+        return {key: _without_texts(item, texts) for key, item in value.items()}
     if isinstance(value, list):
         return [_without_texts(item, texts) for item in value]
     return value
@@ -138,8 +152,21 @@ def _durable_tool_results(results: Any, *, omit: bool) -> List[Dict[str, Any]]:
     """
     durable = _durable_value(results, omit=omit)
     texts = _credential_texts(results) if omit else set()
+    if not texts:
+        return durable
     # Longest first, so one credential inside another leaves nothing behind.
-    return _without_texts(durable, sorted(texts, key=len, reverse=True)) if texts else durable
+    ordered = sorted(texts, key=len, reverse=True)
+    return [
+        (
+            {
+                key: item if key in _CALL_FIELDS else _without_texts(item, ordered)
+                for key, item in result.items()
+            }
+            if isinstance(result, dict)
+            else _without_texts(result, ordered)
+        )
+        for result in durable
+    ]
 
 
 class TurnResponseRecord(BaseModel):

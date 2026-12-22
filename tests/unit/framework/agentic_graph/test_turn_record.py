@@ -252,3 +252,37 @@ def test_a_raw_provider_response_field_does_not_blank_the_result_text():
     record = TurnRecord.from_turn_result(turn, omit=True)
 
     assert record.tool_results == [{"result": "the file text"}]
+
+
+def _stored_results(*results):
+    from victor.agent.services.turn_execution_runtime import TurnResult
+    from victor.core.provider_messages import CompletionResponse
+
+    turn = TurnResult(response=CompletionResponse(content="ok"), tool_results=list(results))
+    return TurnRecord.from_turn_result(turn, omit=True).tool_results
+
+
+def test_removing_a_credential_does_not_damage_the_rest_of_the_result():
+    """It used to rename keys and the tool itself when a value matched a common word."""
+    (stored,) = _stored_results(
+        {
+            "name": "read",
+            "success": True,
+            "raw_output": {"credentials": {"scope": "read", "field": "success"}},
+            "result": "already read",
+        }
+    )
+    assert stored["name"] == "read" and stored["success"] is True
+    assert stored["result"] == "already [not stored]"
+
+
+def test_a_credential_held_as_bytes_is_removed_from_text():
+    raw = {"password": b"hunter2"}
+    (stored,) = _stored_results({"raw_output": raw, "result": str(raw)})
+    assert "hunter2" not in str(stored)
+
+
+def test_many_credentials_drop_the_text_instead_of_searching_it_repeatedly():
+    raw = {"credentials": [f"token-{index:05d}" for index in range(3000)]}
+    (stored,) = _stored_results({"raw_output": raw, "result": str(raw), "note": "kept"})
+    assert stored["result"] == "[not stored]" and stored["note"] == "kept"
