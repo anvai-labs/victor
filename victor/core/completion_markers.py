@@ -64,4 +64,5 @@ def strip_active_completion_markers(text: str) -> str:
         if not replaced:
             cleaned_lines.append(line)
 
-    return "\n".join(cleaned_lines).strip()
+    # Indentation of the first line belongs to the text.
+    return "\n".join(cleaned_lines).strip("\n").rstrip()

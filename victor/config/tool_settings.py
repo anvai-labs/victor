@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Dict, List, Literal, Optional, Set
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from victor.config.model_capabilities import _load_tool_capable_patterns_from_yaml
 from victor.config.orchestrator_constants import BUDGET_LIMITS
@@ -301,6 +301,12 @@ class ToolSettings(BaseModel):
             "clean-up for one minor release."
         ),
     )
+
+    @field_validator("typed_replies", mode="before")
+    @classmethod
+    def _accept_yaml_switch(cls, value: object) -> object:
+        """YAML reads a plain ``off`` as False."""
+        return {False: "off", True: "auto"}[value] if isinstance(value, bool) else value
 
     tool_progress_streaming_enabled: bool = Field(
         default=True,

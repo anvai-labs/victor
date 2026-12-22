@@ -473,10 +473,9 @@ class SubAgent(IAgent):  # type: ignore[misc]
         provider = self.config.provider_override or self._context.provider
         model = self.config.model_override or self._context.model
         if self.config.provider_override is not None:
+            # Its own name decides how the member's calls and replies are read.
             provider_name = getattr(
-                self.config.provider_override,
-                "provider_name",
-                self._context.provider_name,
+                self.config.provider_override, "name", self._context.provider_name
             )
         else:
             provider_name = self._context.provider_name

@@ -6,7 +6,7 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from victor.core.provider_messages import StreamChunk
+from victor.core.provider_messages import VERBATIM_METADATA_KEY, StreamChunk
 
 
 class ContentChunkGenerator(Protocol):
@@ -45,7 +45,11 @@ class ChatDelivery:
         """Preserve the configured generator's output and side effects."""
         if self.chunks is None:
             raise TypeError("Chat delivery requires a content chunk generator")
-        return self.chunks.generate_content_chunk(content, is_final=is_final)
+        chunk = self.chunks.generate_content_chunk(content, is_final=is_final)
+        if self.keeps_text:
+            # Displays must not search this text for reasoning tags either.
+            chunk.metadata = {**(chunk.metadata or {}), VERBATIM_METADATA_KEY: True}
+        return chunk
 
     def final_marker_chunk(self) -> StreamChunk:
         """Use the configured marker factory, or the legacy empty final marker."""

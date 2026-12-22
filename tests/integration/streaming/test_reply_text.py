@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 import pytest
+
+from victor.agent.tool_calling.registry import ToolCallingAdapterRegistry
 
 from .parity_harness import (
     _FOOTER_RE,
@@ -28,7 +33,9 @@ REPLIES = {
 
 def _build(*replies):
     provider = ScriptedProvider([TurnScript(content=reply) for reply in replies])
-    return build_streaming_orchestrator(provider, tool_names=["read", "write"])
+    orch = build_streaming_orchestrator(provider, tool_names=["read", "write"])
+    orch.provider_name = "openai"  # a vendor that labels every part of a reply
+    return orch
 
 
 async def _streamed(orch, message):
@@ -71,11 +78,47 @@ async def test_the_old_clean_up_can_be_restored():
 
 
 async def test_a_change_of_provider_changes_the_rule():
-    orch = _build("ok")
-    assert orch.sanitizer.keeps_text is True
+    """The parser of the previous provider stayed in use after a switch."""
+    from victor.agent.services.provider_management_runtime import ProviderManagementRuntime
 
-    orch.provider_name = "ollama"
-    assert orch.sanitizer.keeps_text is False
+    orch = _build("ok")
+    before = orch.sanitizer.keeps_text
+    manager = orch._provider_manager
+    for name, kept in (("ollama", False), ("openai", True)):
+        adapter = ToolCallingAdapterRegistry.get_adapter(name, "some-model")
+        orch.provider_name = name
+        switched = SimpleNamespace(capabilities=manager.capabilities, tool_adapter=adapter)
+        ProviderManagementRuntime._resync_model_derived_state(
+            orch, SimpleNamespace(_provider_manager=switched)
+        )
+        assert orch.tool_adapter is adapter and orch.sanitizer.keeps_text is kept
+    assert before is True
+
+
+@pytest.mark.parametrize("hide_reasoning", [True, False])
+async def test_a_reasoning_tag_in_the_answer_is_shown_as_text(hide_reasoning):
+    """The display took everything after the tag for reasoning and left the answer blank."""
+    from victor.ui.rendering.handler import stream_response
+
+    reply = "Put it in a <think> tag, then answer.\n\n<think>plan</think> is an example."
+    shown, thoughts = [], []
+    renderer = MagicMock()
+    renderer.on_content.side_effect = shown.append
+    renderer.on_thinking_content.side_effect = thoughts.append
+    renderer.finalize.side_effect = lambda: "".join(shown)
+
+    await stream_response(
+        _build(reply), "What does this do?", renderer, suppress_thinking=hide_reasoning
+    )
+
+    assert reply in "".join(shown) and thoughts == []
+
+
+async def test_the_first_line_keeps_its_indentation():
+    reply = "    def f():\n        return 1"
+    orch = _build(reply)
+
+    assert (await _streamed(orch, "What does this do?")).rstrip() == reply
 
 
 async def test_the_same_answer_to_a_new_question_is_shown():

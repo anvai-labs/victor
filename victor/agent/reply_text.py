@@ -7,35 +7,41 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
-# These servers may put reasoning or tool calls inside the answer text. They keep the
-# old clean-up until each has been measured and has a reader for its own format.
-_TEXT_CARRIES_MORE = frozenset(
-    {
-        "ollama",
-        "lmstudio",
-        "google",
-        "gemini",
-        "vllm",
-        "llamacpp",
-        "llama-cpp",
-        "llama.cpp",
-        "mlx",
-        "mlx-lm",
-        "huggingface",
-        "replicate",
-    }
+from victor.providers.registry import ProviderRegistry
+
+# Vendors that serve their own models and label reasoning and tool calls themselves.
+# Every other provider keeps the old clean-up until it has been measured: local servers
+# and hosts of open models may put reasoning or calls inside the answer text.
+_LABELS_EVERY_PART = frozenset(
+    {"anthropic", "bedrock", "deepseek", "mistral", "moonshot", "openai", "qwen", "xai", "zai"}
 )
+_OPENAI_HOSTS = ("openai.com", "chatgpt.com")
 
 
-def keeps_reply_text(provider_name: Any, tool_adapter: Any, settings: Any) -> bool:
+def _is_another_server(provider_name: str, provider: Any) -> bool:
+    """Whether the "openai" provider was pointed at some compatible server instead."""
+    base_url = getattr(provider, "base_url", None)
+    if provider_name != "openai" or not isinstance(base_url, str) or not base_url:
+        return False
+    host = urlsplit(base_url).hostname or ""
+    return not any(host == known or host.endswith(f".{known}") for known in _OPENAI_HOSTS)
+
+
+def keeps_reply_text(
+    provider_name: Any, tool_adapter: Any, settings: Any, provider: Any = None
+) -> bool:
     """Whether replies of this provider carry nothing but the answer in their text."""
     tools = getattr(settings, "tools", None)
     if getattr(tools, "typed_replies", "auto") == "off":
         return False
+    name = str(provider_name or "").strip().lower()
+    name = ProviderRegistry.get_aliases().get(name, name)
     return (
-        getattr(tool_adapter, "searches_text", True) is False
-        and str(provider_name or "").strip().lower() not in _TEXT_CARRIES_MORE
+        name in _LABELS_EVERY_PART
+        and getattr(tool_adapter, "searches_text", True) is False
+        and not _is_another_server(name, provider)
     )
 
 

@@ -3,32 +3,69 @@
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from victor.agent.reply_text import ReplyText, keeps_reply_text
 from victor.agent.response_sanitizer import ResponseSanitizer
 from victor.agent.tool_calling.registry import ToolCallingAdapterRegistry
+from victor.config.tool_settings import ToolSettings
+from victor.providers.registry import ProviderRegistry
 
 
 def _settings(value="auto"):
     return SimpleNamespace(tools=SimpleNamespace(typed_replies=value))
 
 
+KEPT = {"anthropic", "bedrock", "deepseek", "mistral", "moonshot", "openai", "qwen", "xai", "zai"}
+
+
+@pytest.mark.parametrize(("alias", "vendor"), sorted(ProviderRegistry.get_aliases().items()))
+def test_text_is_kept_only_for_vendors_that_label_every_part(alias, vendor):
+    """A new provider keeps the old clean-up until somebody decides otherwise."""
+    adapter = ToolCallingAdapterRegistry.get_adapter(alias, "some-model")
+
+    assert keeps_reply_text(alias, adapter, _settings()) is (vendor in KEPT)
+    assert keeps_reply_text(alias, adapter, _settings("off")) is False
+
+
 @pytest.mark.parametrize(
-    ("provider", "kept"),
+    ("base_url", "kept"),
     [
-        *((name, True) for name in ("anthropic", "openai", "bedrock", "zai", "deepseek", "groq")),
-        *((name, False) for name in ("ollama", "lmstudio", "google", "vllm", "llamacpp", "mlx")),
+        (None, True),
+        ("https://api.openai.com/v1", True),
+        ("https://chatgpt.com/backend-api/codex", True),
+        ("http://127.0.0.1:8080/v1", False),
+        ("https://openai.com.example.org/v1", False),
     ],
 )
-def test_text_is_kept_only_when_it_holds_nothing_but_the_answer(provider, kept):
-    adapter = ToolCallingAdapterRegistry.get_adapter(provider, "some-model")
+def test_the_openai_provider_can_point_at_a_local_server(base_url, kept):
+    adapter = ToolCallingAdapterRegistry.get_adapter("openai", "some-model")
+    provider = SimpleNamespace(base_url=base_url)
 
-    assert keeps_reply_text(provider, adapter, _settings()) is kept
-    assert keeps_reply_text(provider, adapter, _settings("off")) is False
+    assert keeps_reply_text("openai", adapter, _settings(), provider) is kept
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [("off", "off"), ("'off'", "off"), ("on", "auto"), ("auto", "auto")],
+)
+def test_the_setting_can_be_written_in_yaml(text, value):
+    fields = yaml.safe_load(f"typed_replies: {text}")
+
+    assert ToolSettings(**fields).typed_replies == value
+
+
+@pytest.mark.parametrize("name", ["VICTOR_TOOLS__TYPED_REPLIES", "VICTOR_TYPED_REPLIES"])
+def test_the_setting_can_be_set_in_the_environment(monkeypatch, name):
+    from victor.config.settings import Settings
+
+    monkeypatch.setenv(name, "off")
+
+    assert Settings().tools.typed_replies == "off"
 
 
 def test_an_adapter_that_does_not_say_keeps_the_old_clean_up():
-    assert keeps_reply_text("custom", SimpleNamespace(), _settings()) is False
+    assert keeps_reply_text("openai", SimpleNamespace(), _settings()) is False
 
 
 def test_an_adapter_that_searches_text_always_says_so():

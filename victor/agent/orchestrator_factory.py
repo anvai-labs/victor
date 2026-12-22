@@ -162,6 +162,7 @@ class OrchestratorFactory(
                 getattr(live, "provider_name", None),
                 getattr(live, "tool_adapter", None),
                 getattr(live, "settings", None),
+                getattr(live, "provider", None),
             )
 
         return ReplyText(self.create_sanitizer(), keeps_text)

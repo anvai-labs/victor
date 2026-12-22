@@ -64,6 +64,10 @@ class ProviderManagementRuntime:
             return
 
         state_host.tool_calling_caps = fresh
+        adapter = getattr(manager, "tool_adapter", None)
+        if adapter is not None:
+            # Otherwise replies are still read with the rules of the previous provider.
+            state_host.tool_adapter = adapter
 
         factory = getattr(state_host, "_factory", None)
         if factory is not None and hasattr(factory, "initialize_tool_budget"):

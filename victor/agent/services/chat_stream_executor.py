@@ -340,9 +340,12 @@ class StreamingChatExecutor:
                 normalize_direct_response_output,
             )
 
-            display_content = normalize_direct_response_output(
-                user_message, display_content
-            ).strip()
+            # Indentation of the first line belongs to the answer.
+            display_content = (
+                normalize_direct_response_output(user_message, display_content)
+                .strip("\r\n")
+                .rstrip()
+            )
             if not display_content:
                 return ""
 
