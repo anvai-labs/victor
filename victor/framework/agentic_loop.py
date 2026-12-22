@@ -2213,13 +2213,19 @@ class AgenticLoop(TopologyPlanningMixin):
             last_action_result: Any = None
             has_tool_evidence = False
             content_streamed = False
-            port = self.streaming_act_port
+            # One bridge per run: turn numbers keep counting across verification retries.
+            bridge = (
+                None
+                if self.streaming_act_port is None
+                else StreamingActBridge(self.streaming_act_port)
+            )
             try:
                 while True:
                     iterations_seen = 0
                     last_iteration = None
                     last_action_result = None
                     async for kind, item in self._stategraph_stream_items(
+                        bridge,
                         _sg_guards,
                         query=query,
                         context=verify_context,
@@ -2267,7 +2273,7 @@ class AgenticLoop(TopologyPlanningMixin):
                             )
                         if content:
                             content_streamed = True
-                            if port is None:  # otherwise ACT already streamed it
+                            if bridge is None:  # otherwise ACT already streamed it
                                 yield StreamChunk(content=content)
 
                     # The graph stream emits node snapshots, not a final result.  The final
@@ -2527,6 +2533,7 @@ class AgenticLoop(TopologyPlanningMixin):
         if use_stategraph_executor(self.config.executor):
             if self.turn_executor is not None:
                 self.turn_executor.require_supported_loop_executor(stategraph=True)
+            self._reset_run_state()
             async for iteration in self._stream_with_stategraph(
                 query=query,
                 context=context,
@@ -4864,16 +4871,15 @@ class AgenticLoop(TopologyPlanningMixin):
             )
 
     async def _stategraph_stream_items(
-        self, guards: Any, **run: Any
+        self, bridge: Optional[StreamingActBridge], guards: Any, **run: Any
     ) -> AsyncIterator[Tuple[str, Any]]:
         """Yield graph iterations, merged with ACT chunks when a streaming port is wired."""
-        if self.streaming_act_port is None:
+        if bridge is None:
             async with aclosing_if_supported(self._stream_with_stategraph(**run)) as iterations:
                 async for iteration in iterations:
                     yield "event", iteration
             return
 
-        bridge = StreamingActBridge(self.streaming_act_port)
         events = self._stream_with_stategraph(**run, streaming_act=bridge)
         async with aclosing_if_supported(bridge.merge(events, guards)) as items:
             async for item in items:

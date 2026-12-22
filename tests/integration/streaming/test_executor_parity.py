@@ -103,3 +103,16 @@ async def test_an_unexpected_error_stops_the_run(stategraph):
     assert transcript.error == "ValueError: bug"
     assert transcript.content == ""
     assert provider.calls == 1
+
+
+@pytest.mark.parametrize("stategraph", [False, True], ids=["standard", "stategraph"])
+async def test_a_failed_buffered_run_is_not_reported_as_success(stategraph):
+    """The graph's failure flag was ignored, so a crash looked like an empty success."""
+    provider = _FailingProvider(ValueError("bug"), failures=1000)
+    orch = build_streaming_orchestrator(provider)
+    with patch.object(
+        agentic_loop_executor, "use_stategraph_executor", lambda _executor=None: stategraph
+    ):
+        response = await orch.chat("What is 6 times 7?")
+
+    assert (response.metadata or {}).get("agentic_loop_success") is False

@@ -30,12 +30,21 @@ class StreamingActBridge:
     def __init__(self, port: Any) -> None:
         self._port = port
         self._items: asyncio.Queue[Any] = asyncio.Queue()
-        self._taken = asyncio.Event()
         self._turns = 0
         self._error: Optional[BaseException] = None
+        self._context: Optional[contextvars.Context] = None
 
     async def execute(self, state: Any) -> Any:
-        """Run one ACT turn, delivering its chunks, and return its ``TurnResult``."""
+        """Run one ACT turn, delivering its chunks, and return its ``TurnResult``.
+
+        The graph runs nodes in its own copy of the context. The turn runs in the
+        consumer's, as a plain async generator would, so the turn id it sets and the
+        run guards are visible on both sides.
+        """
+        turn = asyncio.get_running_loop().create_task(self._run_turn(state), context=self._context)
+        return await turn
+
+    async def _run_turn(self, state: Any) -> Any:
         self._turns += 1
         outcome = SimpleNamespace(turn_result=None)
         try:
@@ -72,19 +81,17 @@ class StreamingActBridge:
                 async for event in stream:
                     await self._deliver("event", event)
 
-        # Share the consumer's context, as a plain async generator would: the turn id
-        # and run guards set on either side stay visible to the other.
         current = asyncio.current_task()
-        context = current.get_context() if current is not None else contextvars.copy_context()
-        task = asyncio.get_running_loop().create_task(pump(), context=context)
-        task.add_done_callback(lambda _task: self._items.put_nowait(_END))
+        self._context = current.get_context() if current is not None else None
+        task = asyncio.get_running_loop().create_task(pump(), context=self._context)
+        task.add_done_callback(lambda _task: self._items.put_nowait((_END, None)))
         try:
             while True:
-                item = await guards.run(self._items.get)
+                item, taken = await guards.run(self._items.get)
                 if item is _END:
                     break
                 yield item
-                self._taken.set()
+                taken.set()
             if self._error is not None:
                 raise self._error
             await task
@@ -96,6 +103,8 @@ class StreamingActBridge:
                 task.exception()  # retrieved: reported above or superseded by our exit
 
     async def _deliver(self, kind: Literal["chunk", "event"], payload: Any) -> None:
-        self._taken.clear()
-        self._items.put_nowait((kind, payload))
-        await self._taken.wait()
+        # Each item has its own signal: the graph reports events from another task than
+        # the one running ACT, and taking one item must not release the other.
+        taken = asyncio.Event()
+        self._items.put_nowait(((kind, payload), taken))
+        await taken.wait()

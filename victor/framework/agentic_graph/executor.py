@@ -109,8 +109,16 @@ class LoopResult:
                 termination_reason = "complete"
             elif decision == "fail":
                 termination_reason = "failed"
+            elif decision == "escalate":
+                termination_reason = "escalated"
             elif final_state.iteration >= final_state.max_iterations:
                 termination_reason = "max_iterations"
+
+        # A node that raised leaves the last good state behind, so the state alone
+        # looks like an unfinished success.
+        error = getattr(graph_result, "error", None)
+        if getattr(graph_result, "success", True) is False and error:
+            termination_reason = "error"
 
         metadata = {"final_state": final_state.to_dict()}
         plan_execution_state = _extract_plan_execution_state(final_state)
@@ -138,7 +146,7 @@ class LoopResult:
             }
 
         return cls(
-            success=termination_reason != "failed",
+            success=termination_reason not in ("failed", "escalated", "error"),
             response=response,
             iterations=final_state.iteration,
             termination_reason=termination_reason,

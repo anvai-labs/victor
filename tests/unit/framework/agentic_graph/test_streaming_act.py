@@ -43,7 +43,8 @@ def _graph(bridge, *, turns=1, wrap_errors=True):
     async def events():
         for _ in range(turns):
             try:
-                result = await bridge.execute(create_initial_state(query="q"))
+                # The real graph runs its nodes in a task with a copied context.
+                result = await asyncio.create_task(bridge.execute(create_initial_state(query="q")))
             except Exception as error:
                 if not wrap_errors:
                     raise
@@ -79,6 +80,27 @@ async def test_the_graph_waits_for_the_consumer():
 
     await items.aclose()
     assert port.closed
+
+
+async def test_taking_a_node_event_does_not_release_the_turn():
+    """The real graph starts ACT while its previous node event is still undelivered."""
+    port = _Port(chunks=("a", "b", "c"))
+    bridge = StreamingActBridge(port)
+
+    async def events():
+        turn = asyncio.create_task(bridge.execute(create_initial_state(query="q")))
+        await asyncio.sleep(0)
+        yield "perceive"
+        yield await turn
+
+    ahead = []
+    async for kind, item in bridge.merge(events(), LoopGuards()):
+        await asyncio.sleep(0.01)
+        if kind == "chunk" and port.sent[-1] != item:
+            ahead.append(item)
+
+    assert port.sent == ["a", "b", "c"]
+    assert ahead == []
 
 
 async def test_a_provider_error_keeps_its_identity():

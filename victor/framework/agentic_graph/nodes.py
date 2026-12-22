@@ -473,7 +473,7 @@ async def act_node(
 
     if turn_record_channel is not None:
         turn_record_channel.publish_live(result)
-    record = TurnRecord.from_turn_result(result)
+    record = TurnRecord.from_turn_result(result, omit=True)
 
     return state.model_copy(
         update={

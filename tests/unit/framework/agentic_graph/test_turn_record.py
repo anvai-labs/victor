@@ -181,3 +181,26 @@ async def test_completed_act_record_survives_durable_checkpoint_failure():
     assert channel.latest is not None
     assert channel.latest.content == "completed"
     assert channel.latest_live is completed_turn
+
+
+def test_a_running_turn_omits_values_that_cannot_be_stored():
+    """Storing the turn must neither keep a secret nor end a run whose tools already ran."""
+    from pathlib import Path
+
+    from victor.agent.services.turn_execution_runtime import TurnResult
+    from victor.core.provider_messages import CompletionResponse
+
+    turn = TurnResult(
+        response=CompletionResponse(content="ok"),
+        tool_results=[{"success": True, "result": {"password": "hunter2", "at": Path("/x")}}],
+    )
+
+    record = TurnRecord.from_turn_result(turn, omit=True)
+
+    assert "hunter2" not in record.model_dump_json()
+    # The checkpoint writer refuses the field name, not only its value.
+    assert "password" not in record.tool_results[0]["result"]
+    assert record.tool_results[0]["success"] is True
+    assert record.tool_results[0]["result"]["at"] == "[not stored: PosixPath]"
+    with pytest.raises(ValueError, match="password"):
+        TurnRecord.from_turn_result(turn)

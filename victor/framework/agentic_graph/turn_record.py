@@ -56,32 +56,42 @@ _NON_DURABLE_FIELD_NAMES = frozenset(
 )
 
 
-def _durable_value(value: Any) -> Any:
-    """Return a JSON-compatible projection without accepting runtime handles."""
+def _durable_value(value: Any, *, omit: bool = False) -> Any:
+    """Return a JSON-compatible projection without accepting runtime handles.
+
+    By default a sensitive field or an unsupported value raises. With ``omit`` the
+    field is dropped and the value becomes a short marker. Neither is ever stored.
+    """
     if isinstance(value, float) and not math.isfinite(value):
+        if omit:
+            return "[not stored: non-finite float]"
         raise TypeError("Non-finite floats are not JSON-compatible")
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, Enum):
-        return _durable_value(value.value)
+        return _durable_value(value.value, omit=omit)
     if isinstance(value, dict):
         durable: Dict[str, Any] = {}
         for key, item in value.items():
             durable_key = str(key)
             if durable_key.lower() in _NON_DURABLE_FIELD_NAMES:
+                if omit:
+                    continue  # the checkpoint refuses the name itself, so drop it
                 raise ValueError(f"Refusing durable turn field {durable_key!r}")
-            durable[durable_key] = _durable_value(item)
+            durable[durable_key] = _durable_value(item, omit=omit)
         return durable
     if isinstance(value, (set, frozenset)):
-        projected = [_durable_value(item) for item in value]
+        projected = [_durable_value(item, omit=omit) for item in value]
         return sorted(
             projected,
             key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")),
         )
     if isinstance(value, (list, tuple)):
-        return [_durable_value(item) for item in value]
+        return [_durable_value(item, omit=omit) for item in value]
     if isinstance(value, BaseModel):
-        return _durable_value(value.model_dump(mode="json"))
+        return _durable_value(value.model_dump(mode="json"), omit=omit)
+    if omit:
+        return f"[not stored: {type(value).__name__}]"
     raise TypeError(f"Value of type {type(value).__name__} is not JSON-compatible")
 
 
@@ -97,7 +107,7 @@ class TurnResponseRecord(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
     @classmethod
-    def from_response(cls, response: Any) -> "TurnResponseRecord":
+    def from_response(cls, response: Any, *, omit: bool = False) -> "TurnResponseRecord":
         tool_calls = getattr(response, "tool_calls", None)
         stop_reason = getattr(response, "stop_reason", None)
         usage = getattr(response, "usage", None)
@@ -114,14 +124,16 @@ class TurnResponseRecord(BaseModel):
             content=content,
             role=str(_durable_value(getattr(response, "role", "assistant")) or "assistant"),
             tool_calls=(
-                _durable_value(tool_calls) if isinstance(tool_calls, (list, tuple)) else None
+                _durable_value(tool_calls, omit=omit)
+                if isinstance(tool_calls, (list, tuple))
+                else None
             ),
             stop_reason=(
                 _durable_value(stop_reason) if isinstance(stop_reason, (str, Enum)) else None
             ),
-            usage=_durable_value(usage) if isinstance(usage, dict) else None,
+            usage=_durable_value(usage, omit=omit) if isinstance(usage, dict) else None,
             model=_durable_value(model) if isinstance(model, (str, Enum)) else None,
-            metadata=_durable_value(metadata) if isinstance(metadata, dict) else {},
+            metadata=_durable_value(metadata, omit=omit) if isinstance(metadata, dict) else {},
         )
 
     def to_completion_response(self) -> Any:
@@ -153,7 +165,12 @@ class TurnRecord(BaseModel):
     tool_signatures: List[str] = Field(default_factory=list)
 
     @classmethod
-    def from_turn_result(cls, result: Any) -> "TurnRecord":
+    def from_turn_result(cls, result: Any, *, omit: bool = False) -> "TurnRecord":
+        """Project one turn. With ``omit``, unstorable values are left out.
+
+        A running loop uses ``omit``: its tools have already run, and a result that
+        cannot be stored must not end the run. EVALUATE reads the live turn.
+        """
         disposition = getattr(result, "disposition", None)
         from victor.agent.services.turn_execution_runtime import TurnDisposition
 
@@ -171,12 +188,16 @@ class TurnRecord(BaseModel):
         follow_ups = getattr(result, "follow_up_suggestions", None)
         signatures = getattr(result, "tool_signatures", None)
         return cls(
-            response=TurnResponseRecord.from_response(getattr(result, "response", None)),
+            response=TurnResponseRecord.from_response(getattr(result, "response", None), omit=omit),
             tool_results=(
-                _durable_value(tool_results) if isinstance(tool_results, (list, tuple)) else []
+                _durable_value(tool_results, omit=omit)
+                if isinstance(tool_results, (list, tuple))
+                else []
             ),
             follow_up_suggestions=(
-                _durable_value(follow_ups) if isinstance(follow_ups, (list, tuple)) else []
+                _durable_value(follow_ups, omit=omit)
+                if isinstance(follow_ups, (list, tuple))
+                else []
             ),
             has_tool_calls=bool(getattr(result, "has_tool_calls", False)),
             tool_calls_count=int(getattr(result, "tool_calls_count", 0) or 0),
