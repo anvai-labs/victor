@@ -41,8 +41,8 @@ The isolated planner call is outside the compile and invoke timer.
 
 At 1024 nodes the total fell about 2.3%. Invoking a compiled graph still
 executes Python callbacks. No size here justifies changing the default.
-The prototype's `python -m scripts.benchmark_workflow_order` also measures
-no-op callbacks, CPU and allocations. Keep those results separate.
+The native planner was therefore removed before FEP-0051 merged. These figures
+describe the prototype revision only.
 
 ## Which boundary costs the most for a small task?
 

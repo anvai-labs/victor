@@ -35,6 +35,7 @@ from victor.framework.graph_checkpoint import (
     deepcopy_preserving_runtime_handles,
 )
 from victor.framework.graph_state import CopyOnWriteState
+from victor.framework.graph_static import StaticPlan
 
 logger = logging.getLogger(__name__)
 
@@ -269,7 +270,9 @@ class GraphCheckpointManager:
         checkpointer: Optional[CheckpointerProtocol],
         *,
         after_nodes: Optional[set[str]] = None,
+        static_plan: Optional[StaticPlan] = None,
     ):
+        self.static_plan = static_plan
         self.checkpointer = checkpointer
         self.after_nodes = frozenset(after_nodes) if after_nodes is not None else None
         self.routing_state: Optional[Dict[str, Any]] = None
@@ -301,9 +304,17 @@ class GraphCheckpointManager:
                         "position override, or use a new thread_id for a "
                         "fresh run."
                     )
+                frontier = checkpoint.metadata.get("sequential_frontier")
+                if self.static_plan is not None:
+                    return self._resume_static(self.static_plan, checkpoint, frontier)
+                if frontier and "static_plan" in frontier:
+                    raise ValueError(
+                        "Checkpoint was saved by a static workflow; resume it with "
+                        "all_predecessors enabled, or use a new thread_id."
+                    )
                 if checkpoint.metadata.get("checkpoint_boundary") == "before":
                     self.resume_past_interrupt = checkpoint.next_node
-                self.routing_state = copy.deepcopy(checkpoint.metadata.get("sequential_frontier"))
+                self.routing_state = copy.deepcopy(frontier)
                 if self.routing_state is not None:
                     pending = self.routing_state["pending_nodes"]
                     return copy.deepcopy(checkpoint.state), pending[0] if pending else "__end__"
@@ -333,6 +344,20 @@ class GraphCheckpointManager:
         if isinstance(input_state, BaseModel):
             return input_state.model_copy(deep=False), entry_point
         return deepcopy_preserving_runtime_handles(input_state), entry_point
+
+    def _resume_static(
+        self, plan: StaticPlan, checkpoint: WorkflowCheckpoint, frontier: Any
+    ) -> tuple[Any, str]:
+        """Resume only where the completed steps match the compiled plan."""
+        boundary = checkpoint.metadata.get("checkpoint_boundary")
+        if boundary not in ("before", "after"):
+            raise ValueError("Invalid static workflow checkpoint boundary")
+        target, self.resume_past_interrupt = plan.resume(
+            frontier.get("static_plan") if isinstance(frontier, dict) else None,
+            checkpoint.node_id,
+            before=boundary == "before",
+        )
+        return copy.deepcopy(checkpoint.state), target
 
     @staticmethod
     def _copy_loaded_state(state: StateType) -> StateType:
@@ -424,7 +449,14 @@ class GraphCheckpointManager:
             checkpoint.metadata["checkpoint_boundary"] = "before"
         if next_node is not None:
             checkpoint.metadata["next_node"] = next_node
-        if self.snapshot_frontier is not None:
+        if self.static_plan is not None:
+            # Releases without static plans read "pending_nodes" from this field
+            # before running a node. Its absence makes them refuse the thread
+            # instead of resuming in routing order and skipping prerequisites.
+            checkpoint.metadata["sequential_frontier"] = {
+                "static_plan": self.static_plan.checkpoint(node_id, before=paused_before)
+            }
+        elif self.snapshot_frontier is not None:
             checkpoint.metadata["sequential_frontier"] = self.snapshot_frontier()
         elif self.routing_state is not None:
             checkpoint.metadata["sequential_frontier"] = copy.deepcopy(self.routing_state)
