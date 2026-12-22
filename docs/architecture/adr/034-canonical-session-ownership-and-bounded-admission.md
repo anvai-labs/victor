@@ -37,7 +37,9 @@ current server is multi-principal or authorize implementation of a new public
 wire contract. The [accepted S1–S4 direction](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#session-decision-record)
 informs the proposed store invariants here; it does not adopt this ADR in full or
 approve public schema bindings. See the [ephemeral HTTP preview](../agent-service-session-http-preview.md)
-for a review-only candidate binding and falsification experiments.
+for a review-only candidate binding and falsification experiments. The
+[native credential](../agent-service-session-auth-preview.md) and [SSE outcome](../agent-service-session-stream-preview.md)
+previews cover the boundaries around that store without adopting public bindings.
 
 ## Decision
 

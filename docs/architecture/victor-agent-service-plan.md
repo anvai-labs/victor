@@ -379,8 +379,8 @@ edit. A mock test is not live provider or C5 evidence.
   design; VAS-07 qualifies durable recovery separately. Record the required
   FEP and concrete public-binding approvals before exposure. No implementation, hosted acceptance, deployment
   or release is recorded.
-- **VAS-06-http-preview — LOCAL_PASS** (owner: coding agent,
-  `docs/session-http-contract-preview`, baseline `f39bb8be2`): [review-only HTTP
+- **VAS-06-http-preview — PREVIEW PUBLISHED** ([#2118](https://github.com/anvai-labs/victor/pull/2118),
+  `d34f1842d`, 2026-12-22; not approved for exposure): [review-only HTTP
   binding](agent-service-session-http-preview.md) and dormant OpenAPI preview for
   scoped, ephemeral sessions. Bounded experiments show that a late SSE conflict
   retains 200, serialization alone can replay a stale reset, legacy removal can
@@ -389,9 +389,26 @@ edit. A mock test is not live provider or C5 evidence.
   ownership, and required budgets without treating timeout as termination.
   Follow-up probes cover a busy revision and a failed first send after handoff.
   134 draft/legacy boundary/dispatch and 76 preview/docs-tooling tests passed;
-  OpenAPI structural validation, FEP validation, docs/link/hygiene passed. Accepted S1–S4 prose is unchanged.
-  Next: review concrete semantics and remaining auth, SSE, WS and recovery
-  contracts; no route registration, SDK generation or public binding approval.
+  OpenAPI structural validation, FEP validation, docs/link/hygiene passed, along
+  with 234 guards. GLM-5.4 reviewed exact head `c20c8e65e` against `f39bb8be2`
+  in fresh client/lifecycle contexts (same model). [CI and FEP validation](https://github.com/anvai-labs/victor/actions/runs/50929476189)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50929476076)
+  passed; [verification](https://github.com/anvai-labs/victor/pull/2118#issuecomment-7931100670)
+  confirmed a tree-identical squash. Accepted S1–S4 prose is unchanged. Next:
+  pin authenticated client profiles (VAS-05a) and the terminal/claim handoff contract
+  (VAS-04/06/10) against real boundaries before approving any public binding.
+  No route registration, SDK generation, hosted or recovery acceptance.
+- **VAS-05/06-session-boundary-preview — LOCAL_PASS** (owner: coding agent,
+  `docs/session-auth-stream-preview`, baseline `d34f1842d`): one unmounted packet
+  for [native credential selection](agent-service-session-auth-preview.md) before
+  admission and [SSE outcomes](agent-service-session-stream-preview.md) after it.
+  ASGI duplicate/coalesced header and challenge probes, legacy EOF/UTF-8 and
+  synthesized-end characterization, actual disconnect/drain seam and typed frame
+  oracle. Adversarial review tightened verifier outage/scope ordering,
+  credential namespace isolation, and additive unknown-frame handling.
+  187 preview/legacy boundary/dispatch, 264 selected/guard checks; FEP, OpenAPI
+  and docs/link validation passed. Next: exact review, one hosted cycle and separate approval
+  of concrete bindings. No routes, SDK, or browser/WS/recovery acceptance.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
