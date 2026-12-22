@@ -35,6 +35,7 @@ from victor.framework.agentic_graph.builder import (
     AgenticLoopDependencies,
     create_agentic_loop_graph,
 )
+from victor.framework.agentic_graph.streaming_act import StreamingActBridge
 from victor.framework.agentic_graph.turn_record import TurnRecord, TurnRecordChannel
 from victor.framework.execution_checkpoint import execution_checkpoint_trace_metadata
 
@@ -245,6 +246,8 @@ class AgenticLoopGraphExecutor:
         self.planning_coordinator: Optional[Any] = None
         self.turn_executor: Optional[TurnExecutor] = None
         self.turn_record_channel: Optional[TurnRecordChannel] = None
+        # Set for streamed runs: ACT delivers its chunks through this bridge.
+        self.streaming_act: Optional[StreamingActBridge] = None
         self.evaluator: Optional[Any] = None
         self.fulfillment_detector: Optional[Any] = None
         self.dependencies = AgenticLoopDependencies(
@@ -255,6 +258,7 @@ class AgenticLoopGraphExecutor:
                 "use_llm_planning": lambda: self.planning_coordinator is not None,
                 "turn_executor": lambda: self.turn_executor,
                 "turn_record_channel": lambda: self.turn_record_channel,
+                "streaming_act": lambda: self.streaming_act,
                 "evaluator": lambda: self.evaluator,
                 "fulfillment_detector": lambda: self.fulfillment_detector,
             }

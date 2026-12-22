@@ -40,7 +40,6 @@ import math
 import sqlite3
 import sys
 import threading
-import weakref
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -351,7 +350,8 @@ class ProjectDatabaseGraphCheckpointer(CheckpointerProtocol):
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="victor-workflow-checkpoint"
         )
-        weakref.finalize(self, self._executor.shutdown)
+        # No finalizer: the pool ends its worker once collected. A waiting shutdown ran
+        # from garbage collection and deadlocked if that happened as a thread started.
 
     def _connect(self) -> sqlite3.Connection:
         if self._connection is None:

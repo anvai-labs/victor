@@ -1111,7 +1111,10 @@ async def test_execute_turn_directly_runs_explicit_read_plan_step_without_model_
         ]
     )
 
-    result = await executor.execute_turn("Read root Cargo.toml to identify workspace members")
+    result = await executor.execute_turn(
+        "Read root Cargo.toml to identify workspace members",
+        runtime_context_overrides={"deterministic_fast_path": True},
+    )
 
     executor._execute_model_turn.assert_not_awaited()
     executor._execute_tool_calls.assert_awaited_once()
@@ -1123,6 +1126,30 @@ async def test_execute_turn_directly_runs_explicit_read_plan_step_without_model_
     assistant_call = executor._chat_context.add_message.call_args_list[0]
     assert assistant_call.args == ("assistant", "")
     assert assistant_call.kwargs["tool_calls"][0]["name"] == "read"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [None, {"deterministic_fast_path": True, "disable_deterministic_fast_path": True}],
+)
+async def test_a_person_asking_about_a_file_gets_the_model(monkeypatch, tmp_path, overrides):
+    """Without the plan-step opt-in, "Read X and tell me ..." answered just "X"."""
+    (tmp_path / "calc.py").write_text("def add(a, b): return a - b\n")
+    monkeypatch.chdir(tmp_path)
+    executor = _make_executor()
+    executor._tool_context.tool_calls_used = 0
+    executor._tool_context.tool_budget = 10
+    executor._maybe_execute_deterministic_tool_turn = AsyncMock()
+    executor._select_tools_for_turn = AsyncMock(return_value=None)
+    executor._check_context_compaction = AsyncMock()
+    executor._execute_model_turn = AsyncMock(side_effect=RuntimeError("model called"))
+
+    with pytest.raises(RuntimeError, match="model called"):
+        await executor.execute_turn(
+            "Read calc.py and tell me what is wrong with it", runtime_context_overrides=overrides
+        )
+
+    executor._maybe_execute_deterministic_tool_turn.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1151,7 +1178,8 @@ async def test_execute_turn_directly_runs_workspace_mapping_reads_without_model_
     result = await executor.execute_turn(
         "Map Rust workspace structure: read root Cargo.toml and clients/rust/Cargo.toml "
         "to identify all workspace members, crate dependencies, feature flags, and shared "
-        "configurations."
+        "configurations.",
+        runtime_context_overrides={"deterministic_fast_path": True},
     )
 
     executor._execute_model_turn.assert_not_awaited()

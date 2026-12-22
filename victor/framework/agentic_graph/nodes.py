@@ -30,12 +30,13 @@ Each node is a pure function that receives state and returns updated state.
 from __future__ import annotations
 
 from victor.agent.loop_guards import LoopSpinError
-from victor.core.errors import AgentError, ProviderPolicyError, is_terminal_agent_error
+from victor.core.errors import ProviderPolicyError
 
 import logging
 from typing import Any, Dict, Optional
 
 from victor.agent.action_authorizer import ActionIntent
+from victor.core.runtime_context import collect_runtime_context_overrides
 from victor.framework.agentic_graph._state_utils import normalize_state_argument
 from victor.framework.agentic_graph.state import AgenticLoopStateModel
 from victor.framework.agentic_graph.turn_record import (
@@ -432,114 +433,84 @@ async def act_node(
     state: AgenticLoopStateModel,
     turn_executor: Optional[Any] = None,
     turn_record_channel: Optional[Any] = None,
+    streaming_act: Optional[Any] = None,
 ) -> AgenticLoopStateModel:
     """ACT stage: Execute the plan.
 
-    This node executes the plan via TurnExecutor (single-turn execution).
+    This node executes the plan via TurnExecutor (single-turn execution), or through
+    ``streaming_act`` when the run streams. A failed turn raises: turning it into an
+    ordinary result would make EVALUATE repeat it until the iteration cap.
 
     Args:
         state: Canonical agentic loop state. Legacy dict/COW inputs are
             normalized before the node body runs.
         turn_executor: Optional TurnExecutor instance
+        streaming_act: Optional StreamingActBridge that also delivers chunks
 
     Returns:
         Updated state with action results
     """
-    degradation_events = list(state.degradation_events)
-
-    try:
-        if turn_executor is not None:
-            # Execute via TurnExecutor
-            # FOU-D5f root cause (final seam): the legacy loop derives
-            # is_qa from the runtime's _is_question_only(user_message) and
-            # seeds it into the loop context; the graph path never did, so
-            # the runtime never marked Q&A turns, the evaluator's Q&A
-            # shortcut never fired, and simple questions spun to the
-            # iteration cap ("Insufficient progress" forever).
-            question_only = getattr(turn_executor, "_is_question_only", None)
-            is_qa_task = bool(question_only and question_only(state.query))
-            result = await turn_executor.execute_turn(
-                user_message=state.query,
-                task_classification=state.task_type,
-                runtime_context_overrides=state.context,
-                is_qa_task=is_qa_task,
-            )
-
-            response = getattr(result, "response", None)
-            if response is not None:
-                from victor.agent.streaming.repetition_guard import (
-                    IntraTurnRepetitionDetector,
-                )
-
-                repetition = IntraTurnRepetitionDetector()
-                repeated = repetition.feed(getattr(response, "content", "") or "")
-                if repeated is not None:
-                    response.content = response.content[
-                        : repetition.truncation_point(response.content)
-                    ]
-
-            if turn_record_channel is not None:
-                turn_record_channel.publish_live(result)
-            record = TurnRecord.from_turn_result(result)
-
-            return state.model_copy(
-                update={
-                    "stage": "act",
-                    "action_result": record,
-                    "tool_results": record.tool_results,
-                }
-            )
-
-        else:
-            # Fallback: create basic action result
-            action_result = {
-                "response": f"Processed: {state.query}",
-                "tool_results": [],
-                "fallback": True,
-            }
-
-            return state.model_copy(
-                update={
-                    "stage": "act",
-                    "action_result": action_result,
-                    "tool_results": [],
-                }
-            )
-
-    except ProviderPolicyError:
-        raise
-    except AgentError as e:
-        # Terminal admissions/policy failures must retain the legacy loop contract:
-        # propagate instead of becoming an ordinary action result that EVALUATE can retry.
-        if is_terminal_agent_error(e):
-            raise
-        logger.warning(f"Action execution failed: {e}")
-    except Exception as e:
-        logger.warning(f"Action execution failed: {e}")
-
-        # Return error state
-        action_result = {
-            "response": f"Execution failed: {e}",
-            "tool_results": [],
-            "error": str(e),
-        }
-        degradation_events.append(
-            {
-                "source": "agentic_graph",
-                "failure_type": "ACTION_ERROR",
-                "recovered": False,
-                "error": str(e),
-            }
-        )
-
+    if streaming_act is None and turn_executor is None:
+        # Fallback: create basic action result
         return state.model_copy(
             update={
                 "stage": "act",
-                "action_result": action_result,
+                "action_result": {
+                    "response": f"Processed: {state.query}",
+                    "tool_results": [],
+                    "fallback": True,
+                },
                 "tool_results": [],
-                "degradation_events": degradation_events,
             }
         )
+
+    if streaming_act is not None:
+        # The streaming ACT owns its own repetition cutoff, provider retry and emit.
+        result = await streaming_act.execute(state)
+    else:
+        assert turn_executor is not None
+        result = await _execute_buffered_turn(state, turn_executor)
+
+    if turn_record_channel is not None:
+        turn_record_channel.publish_live(result)
+    record = TurnRecord.from_turn_result(result)
+
+    return state.model_copy(
+        update={
+            "stage": "act",
+            "action_result": record,
+            "tool_results": record.tool_results,
+        }
+    )
+
+
+async def _execute_buffered_turn(state: AgenticLoopStateModel, turn_executor: Any) -> Any:
+    """Run one buffered turn and cut off repeated text."""
+    # FOU-D5f root cause (final seam): the legacy loop derives is_qa from the
+    # runtime's _is_question_only(user_message) and seeds it into the loop context;
+    # without it the evaluator's Q&A shortcut never fired, and simple questions spun
+    # to the iteration cap ("Insufficient progress" forever).
+    question_only = getattr(turn_executor, "_is_question_only", None)
+    context = state.context or {}
+    result = await turn_executor.execute_turn(
+        user_message=state.query,
+        task_classification=state.task_type,
+        # Caller overrides are nested in the loop context; the turn reads them flat.
+        runtime_context_overrides={
+            **context,
+            **(collect_runtime_context_overrides(context) or {}),
+        },
+        is_qa_task=bool(question_only and question_only(state.query)),
+    )
+
+    response = getattr(result, "response", None)
+    if response is not None:
+        from victor.agent.streaming.repetition_guard import IntraTurnRepetitionDetector
+
+        repetition = IntraTurnRepetitionDetector()
+        if repetition.feed(getattr(response, "content", "") or "") is not None:
+            response.content = response.content[: repetition.truncation_point(response.content)]
+    return result
 
 
 # =============================================================================
@@ -737,7 +708,7 @@ def decide_edge(state: AgenticLoopStateModel) -> str:
             normalized before routing.
 
     Returns:
-        Next node name: "perceive", "act", or "__end__"
+        Next node name: "perceive" or "__end__"
     """
     # Check max iterations first
     if state.iteration >= state.max_iterations:
@@ -756,11 +727,9 @@ def decide_edge(state: AgenticLoopStateModel) -> str:
     # Route based on decision
     if decision_str == EvaluationDecision.COMPLETE.value or decision_str == "complete":
         return "__end__"
-    elif decision_str == EvaluationDecision.FAIL.value or decision_str == "fail":
+    elif decision_str in (EvaluationDecision.FAIL.value, EvaluationDecision.ESCALATE.value):
         return "__end__"
-    elif decision_str == EvaluationDecision.RETRY.value or decision_str == "retry":
-        return "act"
-    else:  # continue or any other
+    else:  # continue, retry or any other; PERCEIVE counts the iteration
         return "perceive"
 
 

@@ -712,11 +712,14 @@ class TurnExecutor:
                 _orch, self._tool_context, overrides.get("tool_budget")
             )
 
-            # Deterministic read-only plan steps skip the model turn. Callers
-            # that want the model to drive the loop (init.md via `--agentic`)
-            # opt out via runtime_context_overrides["disable_deterministic_fast_path"].
-            fast_path_disabled = bool(overrides.get("disable_deterministic_fast_path"))
-            if not fast_path_disabled and not is_qa_task and ledger_used < effective_tool_budget:
+            # Deterministic read-only plan steps skip the model turn. The result lists
+            # the files read, which answers a plan step but not a person who asked
+            # about them, so only delegated steps opt in. Callers that want the model
+            # to drive the loop can still set "disable_deterministic_fast_path".
+            fast_path = bool(overrides.get("deterministic_fast_path")) and not bool(
+                overrides.get("disable_deterministic_fast_path")
+            )
+            if fast_path and not is_qa_task and ledger_used < effective_tool_budget:
                 deterministic_turn = await self._maybe_execute_deterministic_tool_turn(
                     user_message,
                     task_classification=task_classification,

@@ -1327,3 +1327,32 @@ class TestQaShortcutPriorToolsGuard:
         evaluator, _ = self._evaluator_with_spin(0)
         result = evaluator._check_qa_shortcut(self._turn("direct answer"), None)
         assert result is not None
+
+
+async def test_graph_evaluation_keeps_its_counters_between_turns():
+    """The graph's state is a value object, so the retry budget restarted every turn."""
+    from victor.framework.agentic_graph.state import create_initial_state
+
+    loop = AgenticLoop(orchestrator=None, enable_fulfillment_check=False)
+    state = create_initial_state(
+        query="q",
+        context={"runtime_context_overrides": {"tool_budget": 3}},
+    ).model_copy(update={"perception": {"intent": "ambiguous", "confidence": 0.1}})
+    seen = []
+
+    async def evaluate(perception, action_result, live_state, **_kwargs):
+        seen.append(live_state.get("low_confidence_retries", 0))
+        live_state["low_confidence_retries"] = seen[-1] + 1
+        live_state["iteration"] = 99  # owned by the graph, must not leak into later turns
+        return SimpleNamespace(evaluation=EvaluationResult(EvaluationDecision.RETRY, 0.1, "low"))
+
+    loop.evaluate_completed_turn = evaluate
+    for _ in range(3):
+        await loop.evaluate_graph_turn(state.perception, None, state.to_dict())
+
+    assert seen == [0, 1, 2]
+    assert loop._graph_evaluation_state == {"low_confidence_retries": 3}
+
+    loop._reset_run_state()
+    await loop.evaluate_graph_turn(state.perception, None, state.to_dict())
+    assert seen[-1] == 0

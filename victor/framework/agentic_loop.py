@@ -75,12 +75,14 @@ from typing import (
     Literal,
     Optional,
     Protocol,
+    Tuple,
     Union,
     TYPE_CHECKING,
 )
 
 from victor.core.async_utils import aclosing_if_supported
 from victor.agent.action_authorizer import ActionIntent
+from victor.framework.agentic_graph.streaming_act import StreamingActBridge
 from victor.framework.agentic_graph.turn_record import (
     TURN_RECORD_SCHEMA_VERSION,
     TurnRecord,
@@ -699,6 +701,7 @@ class AgenticLoop(TopologyPlanningMixin):
         self._verifier = verifier
         self._max_verify_retries = max_verify_retries
         self._verify_retries = 0
+        self._graph_evaluation_state: Dict[str, Any] = {}
         # FEP-0019 Phase 3: proactive LSP context injection. The flag is read off
         # the turn_executor (set by Agent.create from SessionConfig.lsp_perception)
         # so neither AgenticLoop construction site needs a new param.
@@ -895,6 +898,7 @@ class AgenticLoop(TopologyPlanningMixin):
         self._score_history = []
         self._verify_retries = 0  # FEP-0018: reset per run
         self._last_lsp_signature = None  # FEP-0019 Phase 3: reset per run
+        self._graph_evaluation_state = {}
         self.turn_evaluation_controller.reset()  # resets spin_detector + content-repetition + plateau
         self.criteria_builder.reset()
         # Both collaborators exist even when disabled; their state belongs to this run.
@@ -2183,12 +2187,10 @@ class AgenticLoop(TopologyPlanningMixin):
         from victor.framework.agentic_loop_executor import use_stategraph_executor
 
         if use_stategraph_executor(self.config.executor):
-            # FOU-D5c: streaming parity for the StateGraph executor. The graph
-            # ACT node executes turns buffered today, so chunks arrive at TURN
-            # granularity (one per completed ACT turn) rather than token
-            # granularity — a documented limitation until the streaming ACT
-            # adapter is threaded through the graph node. The terminal verdict
-            # contract is identical to the legacy path.
+            # FOU-D5c: streaming parity for the StateGraph executor. The graph ACT
+            # node drives the same streaming ACT port as the loop below, so chunks,
+            # tool events, provider retry and errors match. Without a port the node
+            # runs buffered turns and each completed turn arrives as one chunk.
             from victor.framework.loop.guards import LoopGuards, LoopSpinError
 
             _sg_guards = LoopGuards(total_timeout=self.config.total_timeout)
@@ -2211,17 +2213,23 @@ class AgenticLoop(TopologyPlanningMixin):
             last_action_result: Any = None
             has_tool_evidence = False
             content_streamed = False
+            port = self.streaming_act_port
             try:
                 while True:
                     iterations_seen = 0
                     last_iteration = None
                     last_action_result = None
-                    async for iteration in self._stream_with_stategraph(
+                    async for kind, item in self._stategraph_stream_items(
+                        _sg_guards,
                         query=query,
                         context=verify_context,
                         conversation_history=conversation_history,
                         turn_record_channel=_turn_records,
                     ):
+                        if kind == "chunk":
+                            yield item
+                            continue
+                        iteration = item
                         _sg_guards.enforce()
                         if iteration.stage == LoopStage.EVALUATE:
                             iterations_seen += 1
@@ -2259,7 +2267,8 @@ class AgenticLoop(TopologyPlanningMixin):
                             )
                         if content:
                             content_streamed = True
-                            yield StreamChunk(content=content)
+                            if port is None:  # otherwise ACT already streamed it
+                                yield StreamChunk(content=content)
 
                     # The graph stream emits node snapshots, not a final result.  The final
                     # EVALUATE snapshot is therefore the terminal verdict; node events must
@@ -4436,6 +4445,10 @@ class AgenticLoop(TopologyPlanningMixin):
         context = graph_state.get("context")
         if isinstance(context, dict):
             graph_state.update(context)
+        # Evaluation keeps counters and evidence in the state it is given. The graph's
+        # state is a value object, so carry them here or every turn starts from zero.
+        graph_state.update(self._graph_evaluation_state)
+        before = dict(graph_state)
 
         if isinstance(action_result, TurnRecord):
             live_action_result = action_result.to_turn_result()
@@ -4479,6 +4492,13 @@ class AgenticLoop(TopologyPlanningMixin):
             max_iterations=int(
                 graph_state.get("max_iterations", self.max_iterations) or self.max_iterations
             ),
+        )
+        self._graph_evaluation_state.update(
+            {
+                key: value
+                for key, value in graph_state.items()
+                if key not in state and (key not in before or before[key] is not value)
+            }
         )
         return outcome.evaluation
 
@@ -4843,6 +4863,22 @@ class AgenticLoop(TopologyPlanningMixin):
                 },
             )
 
+    async def _stategraph_stream_items(
+        self, guards: Any, **run: Any
+    ) -> AsyncIterator[Tuple[str, Any]]:
+        """Yield graph iterations, merged with ACT chunks when a streaming port is wired."""
+        if self.streaming_act_port is None:
+            async with aclosing_if_supported(self._stream_with_stategraph(**run)) as iterations:
+                async for iteration in iterations:
+                    yield "event", iteration
+            return
+
+        bridge = StreamingActBridge(self.streaming_act_port)
+        events = self._stream_with_stategraph(**run, streaming_act=bridge)
+        async with aclosing_if_supported(bridge.merge(events, guards)) as items:
+            async for item in items:
+                yield item
+
     async def _stream_with_stategraph(
         self,
         query: str,
@@ -4850,9 +4886,11 @@ class AgenticLoop(TopologyPlanningMixin):
         conversation_history: Optional[List[Dict[str, Any]]] = None,
         *,
         turn_record_channel: Optional[TurnRecordChannel] = None,
+        streaming_act: Optional[StreamingActBridge] = None,
     ) -> AsyncIterator[LoopIteration]:
         """Stream agentic-loop iterations through the StateGraph executor."""
         graph_executor = self._create_stategraph_executor(turn_record_channel=turn_record_channel)
+        graph_executor.streaming_act = streaming_act
 
         async for event in graph_executor.stream(
             query=query,
