@@ -162,3 +162,71 @@ async def test_stream_propagates_failure_after_partial_events(failure):
             completed.append(node_id)
     assert completed == ["a"]
     assert calls == []
+
+
+def _wide_join_graph():
+    from victor.framework.graph import END, StateGraph
+
+    graph = StateGraph(dict)
+    for node in "abcd":
+        graph.add_node(node, lambda state: state)
+    for source, target in ("ab", "ac", "bd", "cd"):
+        graph.add_edge(source, target)
+    graph.add_edge("d", END)
+    graph.set_entry_point("a")
+    return graph
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+async def test_frontier_is_materialized_only_for_saved_checkpoints(monkeypatch, checkpoint):
+    from victor.framework import graph_runtime
+    from victor.framework.graph import MemoryCheckpointer
+
+    snapshots = []
+
+    def counting_sorted(items):
+        snapshots.append(1)
+        return sorted(items)
+
+    monkeypatch.setattr(graph_runtime, "sorted", counting_sorted, raising=False)
+    store = MemoryCheckpointer() if checkpoint else None
+    compiled = _wide_join_graph().compile(checkpointer=store, checkpoint_after_nodes={"b"})
+    result = await compiled.invoke({}, thread_id="t")
+
+    assert result.node_history == ["a", "b", "c", "d"]
+    if store is None:
+        assert not snapshots
+        return
+    saved = await store.list("t")
+    assert len(snapshots) == len(saved) < len(result.node_history)
+    frontiers = {item.node_id: item.metadata["sequential_frontier"] for item in saved}
+    assert frontiers["b"] == {"pending_nodes": ["c", "d"], "visited_nodes": ["a", "b"]}
+
+
+async def test_saved_frontiers_do_not_alias_later_progress():
+    from victor.framework.graph import MemoryCheckpointer
+
+    store = MemoryCheckpointer()
+    await _wide_join_graph().compile(checkpointer=store).invoke({}, thread_id="t")
+    pending = {
+        item.node_id: item.metadata["sequential_frontier"]["pending_nodes"]
+        for item in await store.list("t")
+    }
+    assert pending == {"a": ["b", "c"], "b": ["c", "d"], "c": ["d"], "d": []}
+
+
+async def test_loaded_frontier_survives_resume_on_a_graph_without_fan_out():
+    from victor.framework.graph import END, MemoryCheckpointer, StateGraph
+
+    store = MemoryCheckpointer()
+    paused = _wide_join_graph().compile(checkpointer=store, interrupt_before=["d"])
+    assert (await paused.invoke({}, thread_id="t")).interrupted
+
+    linear = StateGraph(dict)
+    linear.add_node("d", lambda state: state)
+    linear.add_edge("d", END)
+    linear.set_entry_point("d")
+    resumed = await linear.compile(checkpointer=store).invoke(None, thread_id="t")
+
+    assert resumed.node_history == ["d"]
+    assert (await store.load("t")).metadata["sequential_frontier"]["pending_nodes"] == ["d"]

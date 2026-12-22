@@ -273,6 +273,7 @@ class GraphCheckpointManager:
         self.checkpointer = checkpointer
         self.after_nodes = frozenset(after_nodes) if after_nodes is not None else None
         self.routing_state: Optional[Dict[str, Any]] = None
+        self.snapshot_frontier: Optional[Callable[[], Dict[str, List[str]]]] = None
         # Node whose interrupt-before the loaded checkpoint paused at: resuming the
         # thread is the approval to run it, so that interrupt is bypassed once.
         self.resume_past_interrupt: Optional[str] = None
@@ -423,7 +424,9 @@ class GraphCheckpointManager:
             checkpoint.metadata["checkpoint_boundary"] = "before"
         if next_node is not None:
             checkpoint.metadata["next_node"] = next_node
-        if self.routing_state is not None:
+        if self.snapshot_frontier is not None:
+            checkpoint.metadata["sequential_frontier"] = self.snapshot_frontier()
+        elif self.routing_state is not None:
             checkpoint.metadata["sequential_frontier"] = copy.deepcopy(self.routing_state)
         await self.checkpointer.save(checkpoint)
         return True

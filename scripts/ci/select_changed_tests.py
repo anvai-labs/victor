@@ -1453,6 +1453,7 @@ RELATED_TESTS = {
     "victor/framework/graph_runtime.py": (
         "tests/unit/framework/test_graph_interrupt_resume.py",
         "tests/unit/framework/test_graph.py",
+        "tests/unit/framework/test_graph_sequential_fanout.py",
         "tests/unit/providers/test_gateway_policy_resilience.py",
     ),
     "victor/providers/gateway_boundary.py": (
