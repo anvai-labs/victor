@@ -11,6 +11,32 @@ bash examples/workflows/review.sh src/app.py
 bash examples/workflows/tests.sh src/app.py
 ```
 
+## Read-only file review manifest
+
+Run the provider-free [compact review](compact_review.py) and its paired
+[benchmark](../../scripts/benchmark_workflow_manifest.py) from the checkout.
+
+```bash
+python -m examples.workflows.compact_review
+python -m scripts.benchmark_workflow_manifest
+```
+
+Use this pattern when several steps carry a bounded batch unchanged and
+only the report needs its contents. Validate once at ingress, keep the
+versioned `changes_v1_json` string in each returned state and decode at the
+consumer. Pydantic's existing Rust core checks the schema. The example
+accepts at most 512 records and 64 KiB of compact UTF-8. It preserves row
+order and duplicates. The reader accepts only the writer's canonical format.
+Keep sensitive content out of this manifest. It is plain text in checkpoints.
+
+Retain ordinary structured state for mutable inputs, data used at each step,
+object identity, custom objects or existing saved threads. The example
+changes no checkpoint default. The benchmark alternates representations
+across eight steps with the same output and checkpoint count. Compare
+p50, p95, CPU and throughput by size. SQLite stores the text inside another
+JSON document, so check stored bytes before choosing this representation.
+Small jobs may gain little and durable writes can cost more.
+
 ## Offline formation smoke
 
 ```bash

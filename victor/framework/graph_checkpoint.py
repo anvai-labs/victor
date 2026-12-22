@@ -303,7 +303,7 @@ class CheckpointerProtocol(Protocol):
 class MemoryCheckpointer:
     """In-memory checkpoint storage for development and tests."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self._checkpoints: Dict[str, List[WorkflowCheckpoint]] = {}
 
     async def save(self, checkpoint: WorkflowCheckpoint) -> None:
