@@ -478,8 +478,9 @@ edit. A mock test is not live provider or C5 evidence.
   ingress/client qualification and any production exposure separate. No product
   routes, real-provider qualification, deployment or release.
 
-- **VAS-05/06-native-framework-fixture — LOCAL_PASS** (owner: coding agent,
-  `test/native-framework-qualification`, baseline `c622e126a`): the [unexposed
+- **VAS-05/06-native-framework-fixture — MERGED, UNEXPOSED**
+  ([#2127](https://github.com/anvai-labs/victor/pull/2127), `189709e80`,
+  2026-12-22): the [unexposed
   fixture](agent-service-session-native-fixture.md#scripted-provider-framework-qualification)
   uses `VictorClient`, the standard loop, and a scripted provider with the real
   read tool. RED: stripping only a runtime verdict exposed false success from
@@ -489,8 +490,28 @@ edit. A mock test is not live provider or C5 evidence.
   teardown, and fresh reset/read after hand-back. Adversarial review caught a
   gap in the event budget; RED/GREEN now caps filtered upstream events and rejects
   trailing events after the runtime terminal. 322 affected, 282 selected/guards
-  passed; 43,368 collected. Next: exact-diff re-review and one hosted cycle.
+  passed; 43,368 collected. Final exact-diff same-model review passed head
+  `62be286e9` after GLM quota refusal. One hosted cycle: [CI](https://github.com/anvai-labs/victor/actions/runs/50996016648),
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50996015966),
+  [identical squash tree](https://github.com/anvai-labs/victor/pull/2127#issuecomment-7940904194).
   No provider or client live qualification, public wiring, or release.
+- **VAS-05/06-native-loopback-wire — LOCAL_PASS** (owner: coding agent,
+  `test/native-loopback-qualification`, baseline `189709e80`): the [private
+  loopback fixture](agent-service-session-native-fixture.md#private-loopback-http-qualification)
+  uses Uvicorn/h11 and HTTPX. A quiet body deadline closes the connection,
+  yields unknown and does not replay; the real framework lease remains busy
+  until provider drain. A fully received terminal survives a later body
+  deadline without proving hand-back. DELETE hides the session and truncates
+  the body without releasing capacity through turn drain or runtime close.
+  Scoped revision fetch, stale rejection and explicit reset/new read work after
+  drain; a replacement session fits only after DELETE closes the runtime. The
+  observer bounds its classified bytes and body time. Adversarial review
+  caught an early-assertion cleanup gap; arm gates before create/stream entry.
+  RED/GREEN distinguishes h11's incomplete chunked read from a generic transport
+  failure and checks the server omitted final framing. Rebased onto `0a11d32c6`
+  with a byte-identical test diff: 332 affected, 268 selected/guards passed,
+  43,518 collected. Next: exact-diff review of the rebased patch and one hosted
+  cycle. No supported client migration, external ingress, or product mount.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
