@@ -450,8 +450,8 @@ edit. A mock test is not live provider or C5 evidence.
   The [recorded B1–B4 decision](https://github.com/anvai-labs/victor/discussions/2116#discussioncomment-20612887)
   authorizes implementation and qualification in an unexposed fixture only.
   No approval to mount, deploy, release, or generate SDKs.
-- **VAS-05/06-native-fixture — LOCAL_PASS** (owner: coding agent,
-  `test/native-session-fixture`, baseline `a017c28e5`): [unexposed fixture](agent-service-session-native-fixture.md)
+- **VAS-05/06-native-fixture — MERGED, UNEXPOSED** ([#2122](https://github.com/anvai-labs/victor/pull/2122),
+  `cb2135183`, 2026-12-22): [unexposed fixture](agent-service-session-native-fixture.md)
   uses the real revisioned store and SSE response owner with a scripted
   read-only runtime. RED/GREEN for owned reservation/claim, legacy exclusion,
   revocation during first send and retirement at ASGI shutdown. Fresh-context
@@ -465,9 +465,18 @@ edit. A mock test is not live provider or C5 evidence.
   quarantines the claim. Startup and reset HTTP deadlines do not abandon their
   cleanup owner or return its capacity. The live create request alone publishes
   the prepared runtime; cancellation or observed disconnect before handoff leaves
-  startup cleanup responsible. 141 focused store/web/SSE tests passed.
-  Next: final exact review and one hosted cycle.
-  No product routes, real-provider qualification or deployment.
+  startup cleanup responsible. Local: 141 focused, 257 affected with opt-in
+  nginx, 281 selected/guards, 43,353 collected; typing, lint, FEP/docs passed.
+  GLM-5.4 quota-blocked; fresh same-model GPT-6.2 Sol reviewed exact head
+  `4921743fd` against `a017c28e5`. Three commits, one hosted cycle: [CI](https://github.com/anvai-labs/victor/actions/runs/50974648508),
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50974648277),
+  [tree verification](https://github.com/anvai-labs/victor/pull/2122#issuecomment-7937654818).
+  Next: rerun `python -m pytest tests/unit/web/test_native_session_fixture.py
+  tests/unit/web/test_revisioned_session_store.py -q` and qualify the reader
+  fixture against the actual framework runtime with a scripted provider, proving
+  explicit outcome and quiescence without legacy SSE end inference. Keep real
+  ingress/client qualification and any production exposure separate. No product
+  routes, real-provider qualification, deployment or release.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
@@ -492,6 +501,20 @@ edit. A mock test is not live provider or C5 evidence.
   Rebased smoke: 62 passed; 43,121 collected. Hosted CI `50671007678` and Python
   3.12 verticals `50671007609` passed. Verified identical squash tree. Next: qualify
   other client hosts and cancellation/recovery separately before claiming broader isolation.
+- **FORM-SMOKE-01 — LOCAL_PASS** (owner: coding agent,
+  `fix/workflow-smoke-qualification`, baseline `cb2135183`): isolated baseline
+  builds contained 0 workflow YAML files in all five vertical wheels. Fixed
+  wheel/sdist metadata and pinned it with a packaging test; newly installed
+  wheels load 20 YAML resources and expose 42 workflow names across five providers.
+  A constructor-bypassing test fixture caused five heterogeneous member failures;
+  using `SubAgent`'s real constructor repaired the fixture, not the runtime.
+  Local: installed-wheel workflow suite 1,688 passed/4 legacy skips; formation
+  suite 787 passed (including all twelve registered formations), planning and
+  five-mode dispatch 512 passed. The offline order reconciliation example and
+  a separate bounded two-call tool-free GLM-5.4 pipeline both verified six units
+  short across two synthetic orders. The live smoke used Pi as the member
+  backend, not Victor's provider adapter; it is not all-formation live or C5
+  acceptance. Next: exact review and one hosted cycle; no release.
 - **FORM-08 — MERGED** ([#2087](https://github.com/anvai-labs/victor/pull/2087),
   `d8fa550bf`, reviewed `1a0d37cf7`, 2026-12-19; not released):
   Debate, handoff, group chat and dynamic routing qualified through the real
