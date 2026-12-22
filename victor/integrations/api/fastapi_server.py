@@ -233,6 +233,13 @@ class ChatRequest(BaseModel):
     """Chat request payload."""
 
     messages: List[ChatMessage]
+    live_replies: bool = Field(
+        default=False,
+        description=(
+            "Only for /chat/wire-stream: send each reply while it is written, between "
+            "reply_start and reply_end events. The content of reply_end is the final text."
+        ),
+    )
 
 
 class ChatResponse(BaseModel):

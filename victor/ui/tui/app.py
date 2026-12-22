@@ -37,10 +37,11 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
-from textual.widgets import Footer, Header, Input
+from textual.widgets import Footer, Header, Input, Static
 from textual.worker import Worker
 
 from victor.ui.chat_app.event_mapping import RenderAction, RenderKind, map_event
+from victor.ui.rendering.live_replies import live_reply_options
 from victor.ui.tui.approval_modal import make_tui_approval_handler
 from victor.ui.tui.conversation import ConversationLog
 from victor.ui.tui.diff_pane import DiffPane, extract_edit_diff
@@ -57,6 +58,10 @@ from victor.ui.tui.watchdog import with_stall_watchdog
 
 #: Seconds of model silence before the status bar shows a "waiting…" indicator.
 _WATCHDOG_TIMEOUT = 12.0
+
+#: How often, and how many lines of, a reply that is still being written are shown.
+_LIVE_TEXT_INTERVAL = 0.1
+_LIVE_TEXT_LINES = 12
 
 
 def _short(value: Optional[str]) -> str:
@@ -137,6 +142,8 @@ class VictorTUIApp(App[None]):
         # Prompts typed while a turn runs; drained FIFO when the run completes.
         self._queue = PromptQueue(on_change=self._on_queue_change)
 
+        self._live_shown_at = 0.0
+
         # Watchdog / "waiting on model" state.
         self._wait_timer: Any = None
         self._wait_start: Optional[float] = None
@@ -174,6 +181,7 @@ class VictorTUIApp(App[None]):
             with Horizontal(id="main-area"):
                 yield ConversationLog(id="conversation")
                 yield DiffPane(id="diff-pane")
+            yield Static("", id="live-reply", markup=False)
             yield StatusBar(id="status-bar")
             yield TokenUsageBar(id="token-usage-bar")
             yield PromptInput(placeholder="Message…  (/help for commands)", id="prompt")
@@ -184,6 +192,7 @@ class VictorTUIApp(App[None]):
         register_all(self)
         self.theme = self._initial_theme
         self.sub_title = self._model_label()
+        self.query_one("#live-reply", Static).display = False
         # Terminal-native HITL: register before the first turn — and before the
         # bootstrap worker creates the agent (client.py requires the approval
         # handler to exist before Agent.create()).
@@ -328,6 +337,7 @@ class VictorTUIApp(App[None]):
                 async for action in guarded:
                     self._phase.update(action)
                     convo.feed_action(action)
+                    self._show_live_text(convo)
                     self._maybe_capture_diff(action)
                     self._update_status()
         except asyncio.CancelledError:
@@ -338,6 +348,7 @@ class VictorTUIApp(App[None]):
         finally:
             self._stop_wait_timer()
             convo.finish_turn()
+            self._show_live_text(convo)
             self._phase.end_turn()
             self._apply_last_turn_cost()
             await self._refresh_sidebar()
@@ -347,8 +358,21 @@ class VictorTUIApp(App[None]):
 
     async def _stream_actions(self, message: str) -> Any:
         """Yield mapped ``RenderAction``s from the live client stream."""
-        async for event in self._client.stream(message):
-            yield map_event(event)
+        stream = self._client.stream
+        async with aclosing(stream(message, **live_reply_options(stream))) as events:
+            async for event in events:
+                yield map_event(event)
+
+    def _show_live_text(self, convo: ConversationLog) -> None:
+        """Show the end of the reply being written, a few times a second at most."""
+        text = convo.live_text()
+        now = time.monotonic()
+        if text and now - self._live_shown_at < _LIVE_TEXT_INTERVAL:
+            return
+        self._live_shown_at = now if text else 0.0
+        live = self.query_one("#live-reply", Static)
+        live.update("\n".join(text.splitlines()[-_LIVE_TEXT_LINES:]))
+        live.display = bool(text)
 
     def _maybe_capture_diff(self, action: RenderAction) -> None:
         """Reveal a file edit's diff in the diff pane, if this action is one."""

@@ -624,3 +624,51 @@ async def test_execute_captured_restores_handler_console() -> None:
     output = await handler.execute_captured("/echo")
     assert output == "captured-line"
     assert handler.console is outer_console  # type: ignore[comparison-overlap]
+
+
+class LiveFakeClient(FakeClient):
+    """Drops the first attempt at a reply, then holds the second one open."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.shown, self.gate = asyncio.Event(), asyncio.Event()
+
+    async def stream(self, message: str, *, live_replies: bool = False) -> AsyncIterator[FakeEvent]:
+        assert live_replies
+
+        def event(kind: str, content: str = "", **reply: Any) -> FakeEvent:
+            if kind == "reply_end":
+                reply["content"] = content
+            return FakeEvent(kind, content, metadata={"reply": reply})
+
+        yield event("reply_start", id="a")
+        yield event("content", "The bu", id="a")
+        yield event("reply_end", id="a", outcome="failed")
+        yield event("reply_start", id="b", replaces="a")
+        yield event("content", "The [b]bug", id="b")
+        self.shown.set()
+        await self.gate.wait()
+        yield event("reply_end", id="b", outcome="completed", content="The [b]bug is fixed.")
+
+
+async def test_a_reply_is_shown_while_it_is_written_and_then_replaced() -> None:
+    client = LiveFakeClient()
+    app = _make_app(client)
+    async with app.run_test() as pilot:
+        live = app.query_one("#live-reply")
+        assert not live.display
+        await _submit(pilot, app, "why?")
+        await asyncio.wait_for(client.shown.wait(), 5)
+        await pilot.pause(0.2)
+        assert live.display and "The" in str(live.render())
+
+        client.gate.set()
+        await _settle(app)
+        await pilot.pause()
+
+        assert not live.display
+        convo = app.query_one("#conversation")
+        assert convo.last_response_text() == "The [b]bug is fixed."
+        logged = "\n".join(line.text for line in convo.lines)
+        assert logged.count("The [b]bug is fixed.") == 1
+        assert logged.count("starts again") == 1 and "The bu\n" not in logged

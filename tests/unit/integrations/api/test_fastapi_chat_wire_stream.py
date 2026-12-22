@@ -110,6 +110,24 @@ async def test_wire_stream_emits_wire_contract_and_binds_subject(monkeypatch, tm
     assert stub.subjects == ["carol"]
 
 
+@pytest.mark.parametrize("body", [{}, {"live_replies": False}, {"live_replies": True}])
+async def test_live_replies_are_sent_only_to_an_app_that_asks(monkeypatch, tmp_path, body):
+    asked = []
+
+    class Client:
+        async def stream(self, message: str, *, live_replies: bool = False):
+            asked.append(live_replies)
+            yield SimpleNamespace(event_type="content", content="hi")
+
+    server = _create_server(monkeypatch, tmp_path, Client())
+    async with AsyncClient(transport=ASGITransport(app=server.app), base_url="http://test") as http:
+        response = await http.post(
+            "/chat/wire-stream", json={"messages": [{"role": "user", "content": "hi"}], **body}
+        )
+    assert response.status_code == 200
+    assert asked == [body.get("live_replies", False)]
+
+
 @pytest.mark.asyncio
 async def test_wire_stream_requires_messages_and_auth(monkeypatch, tmp_path):
     stub = _WireStubClient()

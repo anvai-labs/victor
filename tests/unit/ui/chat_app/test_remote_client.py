@@ -129,6 +129,19 @@ class TestRemoteChatClient:
         assert seen_auth == ["Bearer sk-test"]
         await client.close()
 
+    async def test_live_replies_are_only_requested_when_asked_for(self):
+        bodies = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            return httpx.Response(200, content=_sse([{"event": "stream_end"}]))
+
+        client = self._client(handler)
+        await _collect(client.stream("hello"))
+        await _collect(client.stream("hello", live_replies=True))
+        assert "live_replies" not in bodies[0] and bodies[1]["live_replies"] is True
+        await client.close()
+
     async def test_transport_failure_surfaces_as_wire_error(self):
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(503, text="unavailable")

@@ -38,11 +38,15 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, Iterable, List, Optional
 
+from victor.core.provider_messages import REPLY_METADATA_KEY
+
 
 class RenderKind(str, Enum):
     """What the UI should do with a single stream event."""
 
     TOKEN = "token"  # append a content token to the assistant message
+    REPLY_START = "reply_start"  # a live reply begins; success=False if it replaces a failed one
+    REPLY_END = "reply_end"  # a live reply is over: `text` takes the place of its tokens
     THINKING = "thinking"  # reasoning text -> render as a collapsed step
     TOOL_START = "tool_start"  # a tool call began (carries arguments)
     TOOL_END = "tool_end"  # a tool produced a result -> render a tool step
@@ -120,6 +124,13 @@ def _tool_result_payload(event: Any) -> Dict[str, Any]:
     return {}
 
 
+def _reply_action(event_type: str, details: Dict[str, Any]) -> RenderAction:
+    """The start or end of a live reply (FEP-0053)."""
+    if event_type == "reply_start":
+        return RenderAction(RenderKind.REPLY_START, success=not details.get("replaces"))
+    return RenderAction(RenderKind.REPLY_END, text=str(details.get("content") or ""))
+
+
 def map_event(event: Any) -> RenderAction:
     """Translate one ``VictorClient.stream()`` event into a :class:`RenderAction`.
 
@@ -132,6 +143,10 @@ def map_event(event: Any) -> RenderAction:
 
     if event_type == "content":
         return RenderAction(RenderKind.TOKEN, text=content)
+
+    if event_type in ("reply_start", "reply_end"):
+        details = metadata.get(REPLY_METADATA_KEY)
+        return _reply_action(event_type, details if isinstance(details, dict) else {})
 
     if event_type == "thinking":
         # Reasoning content arrives on `content` or `metadata['reasoning_content']`.
@@ -267,6 +282,9 @@ def map_wire_event(wire: Any) -> RenderAction:
 
     if event == "content":
         return RenderAction(RenderKind.TOKEN, text=str(wire.get("content", "") or ""))
+
+    if event in ("reply_start", "reply_end"):
+        return _reply_action(event, wire)
 
     if event == "thinking":
         return RenderAction(RenderKind.THINKING, text=str(wire.get("content", "") or ""))

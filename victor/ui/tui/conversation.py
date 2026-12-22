@@ -53,6 +53,11 @@ class ConversationLog(WireTimeline):
         # TOKEN actions so the app can copy the whole response to the clipboard
         # (reasoning and tool output are deliberately excluded).
         self._response_parts: list[str] = []
+        self._reply_from = 0  # where the live reply starts in _response_parts
+
+    def live_text(self) -> str:
+        """What has arrived of the reply that is being written; it is not in the log yet."""
+        return self._state.live_text()
 
     def begin_turn(self, user_message: str) -> None:
         """Start a new turn: reset buffers and echo the user's message.
@@ -73,6 +78,10 @@ class ConversationLog(WireTimeline):
     def feed_action(self, action: RenderAction) -> None:
         """Render one live :class:`RenderAction` into the log."""
         kind = action.kind
+        if kind is RenderKind.REPLY_START:
+            self._reply_from = len(self._response_parts)
+        elif kind is RenderKind.REPLY_END:
+            self._response_parts[self._reply_from :] = [action.text]
         if kind is RenderKind.TOKEN and action.text:
             self._response_parts.append(action.text)
         if kind is RenderKind.TOOL_START:

@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Replies appear while the model writes them in the terminal app, the Textual app and the
+  web chat. A dropped connection replaces the partial text instead of repeating it. Other
+  apps ask with `client.stream(message, live_replies=True)` or `"live_replies": true` on
+  `POST /chat/wire-stream`, and handle the new `reply_start` and `reply_end` events.
+  Replies that a policy has to check still arrive whole. `agentic_loop.live_replies: off`
+  turns this off (FEP-0053).
 - `victor doctor` reports a `TLS Posture` row. The HTTPS connections Victor negotiates
   itself (a Sandhi gateway over TLS, SSO, web tools) get a hybrid post-quantum key exchange
   only when the interpreter links OpenSSL 3.5 or newer; older builds have no post-quantum

@@ -602,6 +602,24 @@ class LiveDisplayRenderer:
         else:
             self._handle_normal_content(text)
 
+    shows_live_replies = True
+
+    def replace_reply(self, shown: str, final: str) -> None:
+        """Put the finished reply in the place of what was shown of it.
+
+        Text that a pause already committed to the terminal cannot be taken back, so
+        the finished reply is then printed below it with a note.
+        """
+        start = len(self._content_buffer.removesuffix(shown))
+        committed = len(self._content_shown_before_pause) > start
+        if committed:
+            self.on_status("the reply above was replaced")
+            self._content_shown_before_pause = self._content_buffer[:start]
+        self._content_buffer = self._content_buffer[:start] + final
+        self._invalidate_head_cache()
+        if self._live:
+            self._update_live_incremental()
+
     def _handle_thinking_content(self, text: str) -> None:
         """Handle content during thinking mode - print immediately.
 
@@ -697,7 +715,7 @@ class LiveDisplayRenderer:
         Args:
             text: Thinking text to display (already normalized/delta-extracted)
         """
-        if not text or not text.strip():
+        if not text:
             return
 
         # Pause live display to show thinking content
