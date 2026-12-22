@@ -63,7 +63,9 @@ import time
 from contextlib import aclosing
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
+from types import MethodType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -377,6 +379,32 @@ class CachedCompiledGraph:
 # =============================================================================
 
 
+@lru_cache(maxsize=32)
+def _yaml_ref_targets(text: str) -> Tuple[str, ...]:
+    """Return every ``$ref`` value in a YAML document, in sorted order.
+
+    Parsing finds quoted keys, flow mappings and aliases that a text scan would
+    miss. Cached so that repeat compiles of one file still skip the parse.
+    """
+    from victor.core.yaml_utils import safe_load
+
+    refs: Set[str] = set()
+    seen: Set[int] = set()
+    pending: List[Any] = [safe_load(text)]
+    while pending:
+        value = pending.pop()
+        if not isinstance(value, (dict, list)) or id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, dict):
+            if isinstance(value.get("$ref"), str):
+                refs.add(value["$ref"])
+            pending.extend(value.values())
+        else:
+            pending.extend(value)
+    return tuple(sorted(refs))
+
+
 class UnifiedWorkflowCompiler:
     """Canonical compiler for all workflow types with integrated caching.
 
@@ -581,10 +609,10 @@ class UnifiedWorkflowCompiler:
     @staticmethod
     def _callback_identity(callback: Any) -> Tuple[int, ...]:
         """Identify a callback, treating each access to one bound method as equal."""
-        owner = getattr(callback, "__self__", None)
-        function = getattr(callback, "__func__", None)
-        if owner is not None and function is not None:
-            return (id(owner), id(function))
+        # An exact type check: a wrapper can forward __self__ and __func__ from
+        # the method it wraps while behaving differently.
+        if isinstance(callback, MethodType):
+            return (id(callback.__self__), id(callback.__func__))
         return (id(callback),)
 
     def _compute_config_hash(
@@ -599,7 +627,9 @@ class UnifiedWorkflowCompiler:
         callback it uses alive. A callback it does not use cannot affect it.
         """
         identities = [
-            sorted((name, self._callback_identity(fn)) for name, fn in (registry or {}).items())
+            sorted(
+                (str(name), self._callback_identity(fn)) for name, fn in (registry or {}).items()
+            )
             for registry in (condition_registry, transform_registry)
         ]
         key_data = json.dumps([identities, fingerprint])
@@ -723,7 +753,9 @@ class UnifiedWorkflowCompiler:
 
         graph_cache_key: Optional[str] = None
         if cacheable:
-            graph_cache_key = f"yaml:{cache_key}:{config_hash}"
+            # No modification time here: contents are in config_hash, and touching
+            # an unchanged file must not discard threads paused in its graph.
+            graph_cache_key = f"yaml:{path.resolve()}:{workflow_name or ''}:{config_hash}"
             cached_graph = self._get_cached_graph(graph_cache_key)
             if cached_graph is not None:
                 compiled, workflow_def = cached_graph
@@ -1157,27 +1189,14 @@ class UnifiedWorkflowCompiler:
         key_data = ":".join(key_parts)
         return hashlib.sha256(key_data.encode()).hexdigest()
 
-    @staticmethod
-    def _collect_refs(value: Any, refs: Set[str], seen: Set[int]) -> None:
-        """Collect every ``$ref`` target, tolerating recursive YAML aliases."""
-        if not isinstance(value, (dict, list)) or id(value) in seen:
-            return
-        seen.add(id(value))
-        if isinstance(value, dict):
-            ref = value.get("$ref")
-            if isinstance(ref, str):
-                refs.add(ref)
-            value = list(value.values())
-        for item in value:
-            UnifiedWorkflowCompiler._collect_refs(item, refs, seen)
-
     def _fingerprint_yaml_inputs(self, yaml_path: Path) -> Optional[str]:
         """Fingerprint the file inputs that determine a parsed workflow.
 
-        Covers the root file's bytes, each file it references and the value of
-        each environment variable named in them. Contents are used because a
-        modification time can be unchanged after an edit or a checkout. The
-        loader expands references one level deep, so this does the same.
+        Covers the root file's text, the contents of each file it references and
+        the environment variables it names. Contents are used because an edit can
+        keep a modification time, and a checkout can change it without an edit.
+        As in the loader, references are followed one level deep and variables
+        are substituted only in the root file.
 
         Returns:
             A digest, or None when the inputs cannot be read or parsed. The
@@ -1185,57 +1204,47 @@ class UnifiedWorkflowCompiler:
         """
         import yaml
 
-        from victor.core.yaml_utils import safe_load as yaml_safe_load
         from victor.workflows.yaml_loader import (
             ENV_VAR_PATTERN,
             SHELL_VAR_PATTERN,
             _interpolate_env_vars,
         )
 
-        refs: Set[str] = set()
         try:
             text = yaml_path.read_text()
-            if "$ref" in text:
-                self._collect_refs(yaml_safe_load(text), refs, set())
+            refs = _yaml_ref_targets(text) if "$ref" in text else ()
         except (OSError, UnicodeError, RecursionError, yaml.YAMLError):
             return None
 
         root = yaml_path.parent.resolve()
-        texts = [text]
         parts: List[Any] = [text]
-        for ref in sorted(refs):
-            content: Optional[str] = None
+        for ref in refs:
+            digest: Optional[str] = None
             try:
-                # The loader substitutes variables before it follows a reference.
                 target = str(_interpolate_env_vars(ref)).rsplit("#", 1)[0]
                 resolved = (root / target).resolve()
-                # The loader rejects references outside this directory. It also
-                # reports a missing file, but only if the workflow needs it.
-                if resolved.is_relative_to(root) and resolved.is_file():
-                    content = resolved.read_text()
-            except (OSError, UnicodeError, ValueError):
+                # Same prefix test as the loader's _resolve_ref, so every file it
+                # would open is covered. It reports a missing or rejected file
+                # itself, and only if the selected workflow uses the reference.
+                if str(resolved).startswith(str(root)) and resolved.is_file():
+                    digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+            except (OSError, ValueError):
                 return None
-            parts.append([ref, content])
-            texts.append(content or "")
+            parts.append([ref, digest])
 
-        names = {
-            match[0] if isinstance(match, tuple) else match
-            for source in texts
-            for pattern in (ENV_VAR_PATTERN, SHELL_VAR_PATTERN)
-            for match in pattern.findall(source)
-        }
+        names = set(ENV_VAR_PATTERN.findall(text))
+        # The loader looks for ${NAME} after it has substituted $env.NAME.
+        for source in (text, *(os.environ.get(name, "") for name in tuple(names))):
+            names.update(match[0] for match in SHELL_VAR_PATTERN.findall(source))
         parts.append([[name, os.environ.get(name)] for name in sorted(names)])
         return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
     def _get_cached_graph(self, key: str) -> Optional[Tuple["CompiledGraph", "WorkflowDefinition"]]:
         """Bounded-LRU, TTL-bounded lookup for a previously compiled graph.
 
-        The TTL matches ``cache_ttl`` (same knob the definition cache uses)
-        so a stale entry self-heals within the same bound callers already
-        expect, rather than staying valid indefinitely once warm — some
-        staleness classes (e.g. a condition/transform registered under an
-        unchanged name but different behavior) have no other invalidation
-        signal at all.
+        The TTL matches ``cache_ttl`` (same knob the definition cache uses).
+        Expiry also discards threads paused in the graph's default in-memory
+        checkpointer; use a durable checkpointer for longer pauses.
         """
         entry = self._graph_cache.get(key)
         if entry is None:

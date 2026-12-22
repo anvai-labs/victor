@@ -921,6 +921,90 @@ workflows:
             result = await compiler.compile_yaml(main, "test").invoke({})
             assert result.state["seen"] == version
 
+    async def test_reference_into_sibling_directory_with_shared_prefix_is_tracked(
+        self, tmp_path: Path, reset_workflow_caches
+    ):
+        """The loader accepts this path, so the cache must see edits to it."""
+        from victor.workflows.unified_compiler import UnifiedWorkflowCompiler
+
+        for name in ("flow", "flow-shared"):
+            (tmp_path / name).mkdir()
+        shared = tmp_path / "flow-shared" / "s.yaml"
+        main = tmp_path / "flow" / "main.yaml"
+        main.write_text("workflows: {test: {nodes: [{$ref: ../flow-shared/s.yaml}]}}")
+        compiler = UnifiedWorkflowCompiler(enable_caching=True)
+        for version in ("v1", "v2"):
+            shared.write_text(
+                f"nodes: [{{id: a, type: transform, transform: \"seen = '{version}'\", next: []}}]"
+            )
+            result = await compiler.compile_yaml(main, "test").invoke({})
+            assert result.state["seen"] == version
+
+    def test_touching_an_unchanged_file_keeps_the_graph(
+        self, tmp_path: Path, reset_workflow_caches
+    ):
+        import os
+
+        from victor.workflows.unified_compiler import UnifiedWorkflowCompiler
+
+        path = self._paused_workflow(tmp_path / "main.yaml")
+        registry = {"mark": lambda state: state}
+        compiler = UnifiedWorkflowCompiler(enable_caching=True, tool_registry=MagicMock())
+        first = compiler.compile_yaml(path, "test", transform_registry=registry)
+        os.utime(path, (1, 1))
+        second = compiler.compile_yaml(path, "test", transform_registry=registry)
+        assert first.compiled_graph is second.compiled_graph
+
+    def test_indirect_environment_value_changes_fingerprint(self, tmp_path: Path, monkeypatch):
+        from victor.workflows.unified_compiler import UnifiedWorkflowCompiler
+
+        path = tmp_path / "main.yaml"
+        path.write_text("value: $env.WF_CACHE_OUTER\n")
+        compiler = UnifiedWorkflowCompiler(enable_caching=True)
+        monkeypatch.setenv("WF_CACHE_OUTER", "${WF_CACHE_INNER}")
+        monkeypatch.setenv("WF_CACHE_INNER", "one")
+        before = compiler._fingerprint_yaml_inputs(path)
+        assert compiler._fingerprint_yaml_inputs(path) == before
+        monkeypatch.setenv("WF_CACHE_INNER", "two")
+        assert compiler._fingerprint_yaml_inputs(path) != before
+
+    def test_callback_identity_covers_both_registries_and_wrappers(self):
+        from victor.workflows.unified_compiler import UnifiedWorkflowCompiler
+
+        class Forwarding:
+            """Forwards attributes from the method it wraps, as decorators can."""
+
+            def __init__(self, wrapped):
+                self._wrapped = wrapped
+
+            def __getattr__(self, name):
+                return getattr(self._wrapped, name)
+
+            def __call__(self, state):
+                return state
+
+        method = [].append
+        bound = self.test_callback_identity_covers_both_registries_and_wrappers
+        one, two = Forwarding(bound), Forwarding(bound)
+        compiler = UnifiedWorkflowCompiler()
+        hashed = compiler._compute_config_hash
+        assert hashed({"x": one}, None) != hashed({"x": two}, None)
+        assert hashed({"x": one}, None) != hashed(None, {"x": one})
+        assert hashed({"x": one}, None) == hashed({"x": one}, None)
+        assert hashed({1: method, "x": one}, None) == hashed({"x": one, 1: method}, None)
+
+    def test_definition_cache_is_shared_across_compilers(
+        self, tmp_path: Path, reset_workflow_caches
+    ):
+        from victor.workflows.unified_compiler import UnifiedWorkflowCompiler
+
+        path = self._paused_workflow(tmp_path / "main.yaml")
+        registry = {"mark": lambda state: state}
+        for expected in (0, 1):
+            compiler = UnifiedWorkflowCompiler(enable_caching=True, tool_registry=MagicMock())
+            compiler.compile_yaml(path, "test", transform_registry=registry)
+            assert compiler.get_cache_stats()["compilation"]["cache_hits"] == expected
+
     def test_recursive_alias_and_outside_reference_do_not_break_fingerprint(self, tmp_path: Path):
         from victor.workflows.unified_compiler import UnifiedWorkflowCompiler
 
