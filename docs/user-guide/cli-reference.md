@@ -82,6 +82,8 @@ victor chat --no-planning           # Disable automatic structured planning
 | `--profile, -p` | Use a saved profile |
 | `--provider` | LLM provider (anthropic, openai, ollama, etc.) |
 | `--model, -m` | Model name |
+| `--coding-plan` | Use the Z.AI coding-plan endpoint. A configured gateway still routes the request. |
+| `--lib-mode` | Connect to the provider's own endpoint with its own credential, ignoring a configured gateway, an inherited base URL or the provider-default account. Needs `--provider`. |
 | `--planning` / `--no-planning` | Force or disable structured plan execution. Independent of `--mode`: planning does not grant additional tool permissions. If forced plan generation fails, the turn fails instead of switching to direct chat. |
 | `--stream/--no-stream` | Enable/disable streaming |
 | `--mode` | Agent mode: build, plan, review, delegate, explore |

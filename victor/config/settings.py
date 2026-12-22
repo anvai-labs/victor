@@ -2887,8 +2887,16 @@ class Settings(BaseSettings):
         from victor.config.provider_config_registry import get_provider_config_registry
 
         registry = get_provider_config_registry()
+        # Explicit lib mode ("connect directly") uses the provider's own endpoint and
+        # credential. A named account is an explicit choice and still applies; the
+        # provider-default account belongs to the configured transport and is skipped.
+        overrides = profile_overrides or {}
+        lib_mode = overrides.get("lib_mode") is True and not account_name
         return registry.get_settings(
-            provider, self, profile_overrides, account_data_factory=resolve_account_data
+            provider,
+            self,
+            profile_overrides,
+            account_data_factory=None if lib_mode else resolve_account_data,
         )
 
 

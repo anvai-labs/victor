@@ -699,6 +699,43 @@ victor chat --provider replicate --model meta/llama-3.2-3b-instruct
 
 ## Provider Features
 
+### Provider route resolution
+
+Every session's provider binding has one **route**: `lib` (in-process Sandhi
+sends to the provider directly) or `gateway` (an external Sandhi process receives
+the request and its policy picks the upstream). Victor resolves it once per
+session from a fixed ladder. A higher rung overrides every rung below it, and
+`gateway: null` at any rung forces lib mode.
+
+| Rung | Source | Notes |
+|-------|--------|-------|
+| 0 | default | No gateway anywhere means lib mode. Environment variables never activate a gateway unless a config file references one as `${SANDHI_GATEWAY_URL}`. |
+| 1 | `~/.victor/profiles.d/*.yaml` | Written by `victor profiles pull`. |
+| 2 | `profiles.yaml` `providers:` | User settings win key by key over rung 1. |
+| 3 | Named profile extras | `gateway: null` in a profile is the documented way to say "connect directly". |
+| 4 | Session overrides | `--lib-mode` > `--endpoint` (local providers only) > `--coding-plan` > `--provider`/`--model`. |
+
+Rules that never bend: a gateway block with credentials but no URL is an error,
+never a silent fallback to direct mode; a gateway needs no upstream API key; the
+coding endpoint only exists in lib mode, so behind a gateway `--coding-plan` is
+ignored for routing. `--lib-mode` overrides every configured block, including an
+incomplete one that would otherwise be refused, and uses the provider's own endpoint
+and credential: it also ignores an inherited base URL and the provider-default account.
+A named account (`account:` in a profile) is an explicit choice and still applies.
+
+Each provider creation logs one line naming the route, its host and the rung
+that decided it. Keys never appear in it:
+
+```text
+route: gateway -> synthetic-gateway.example.test (provider=zai; decided by configuration)
+route: lib -> api.z.ai (provider=zai; decided by --lib-mode; configured gateway ignored)
+```
+
+Known limitation: a profile-less provider switch (`victor chat --provider openai ...`)
+clones the `default` profile, including any `gateway` extra it carries, so that
+gateway can travel with the switch. `--lib-mode` overrides it; the structural fix
+is tracked in the agent-service plan.
+
 ### Provider Switching
 
 Switch models mid-conversation without losing context:

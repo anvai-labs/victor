@@ -495,8 +495,8 @@ edit. A mock test is not live provider or C5 evidence.
   [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50996015966),
   [identical squash tree](https://github.com/anvai-labs/victor/pull/2127#issuecomment-7940904194).
   No provider or client live qualification, public wiring, or release.
-- **VAS-05/06-native-loopback-wire — LOCAL_PASS** (owner: coding agent,
-  `test/native-loopback-qualification`, baseline `189709e80`): the [private
+- **VAS-05/06-native-loopback-wire — MERGED, UNEXPOSED** ([#2139](https://github.com/anvai-labs/victor/pull/2139),
+  `141f68170`, 2026-12-22): the [private
   loopback fixture](agent-service-session-native-fixture.md#private-loopback-http-qualification)
   uses Uvicorn/h11 and HTTPX. A quiet body deadline closes the connection,
   yields unknown and does not replay; the real framework lease remains busy
@@ -508,10 +508,35 @@ edit. A mock test is not live provider or C5 evidence.
   observer bounds its classified bytes and body time. Adversarial review
   caught an early-assertion cleanup gap; arm gates before create/stream entry.
   RED/GREEN distinguishes h11's incomplete chunked read from a generic transport
-  failure and checks the server omitted final framing. Rebased onto `0a11d32c6`
-  with a byte-identical test diff: 332 affected, 268 selected/guards passed,
-  43,518 collected. Next: exact-diff review of the rebased patch and one hosted
-  cycle. No supported client migration, external ingress, or product mount.
+  failure and checks the server omitted final framing. Rebased with a byte-identical
+  test diff: 332 affected, 268 selected/guards passed, 43,518 collected. GLM-5.4
+  reviewed exact head `1af51e2ef` after a no-force merge of a docs-only develop
+  move. One hosted cycle: [CI](https://github.com/anvai-labs/victor/actions/runs/51149417053),
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/51149416787),
+  [identical squash tree](https://github.com/anvai-labs/victor/pull/2139#issuecomment-7965317915).
+  No supported client migration, external ingress, or product mount.
+- **PROVIDER-route-lib-mode — LOCAL_PASS** (owner: coding agent,
+  `fix/lib-mode-session-override`, baseline `e7c2507c1`): a session's provider route
+  (in-process Sandhi, or an external Sandhi gateway) is interpreted by one registry rule
+  but composed on several paths. New characterisation tests pin the ladder rung by
+  rung: absent configuration is lib mode; a pulled `profiles.d` block is gateway mode;
+  the user `providers:` section wins key by key and `null` selects lib mode; profile
+  extras and session overrides sit above. They record two facts: `--coding-plan` keeps a
+  pulled gateway and drops the endpoint, and a profile-less provider switch clones the
+  default profile's `gateway` extra, which defeats an explicit base URL (a strict xfail
+  marks that defect). GREEN: `ProviderOverrideConfig.lib_mode` and `victor chat
+  --lib-mode` emit `gateway: null`, which the existing plumbing already carries to the
+  provider; the `--coding-plan` help is truthful and the registry logs one secret-free
+  route line. Live use exposed a second transport layer: a provider-default account in
+  `config.yaml` supplies an endpoint and key that outlive the nulled gateway. Lib mode now
+  means the provider's own endpoint and credential: it skips provider-default account
+  resolution and an inherited base URL, while a named account still applies. A `lib_mode`
+  marker in the override distinguishes the session's request from a profile's own
+  `gateway: null`, which keeps its configured endpoint (review caught that regression and
+  the runtime named-account gap). Review hardening strips userinfo from the logged host and
+  survives malformed URLs. Local: 183 passed, 1 xfailed. Next: exact review and one hosted
+  cycle.
+  Making transport provider-bound on every creation site is a separate follow-up.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
