@@ -48,12 +48,12 @@ _NO_STORE = {"Cache-Control": "no-store"}
 
 
 class ReadOnlyRuntime(Protocol):
-    """Trusted test runtime: turns read only, with no detached work or mutation.
+    """Trusted test runtime: read-only tools, no detached work or external writes.
 
-    A turn must observe its stop event during a quiet pull. Cleanup runs in the
-    sender's task and is not interrupted by a transport stop. Reset can change
-    local state; only successful return confirms its commit. Test observations
-    of dispatch are not mutable conversation state.
+    A turn may update its own conversation and must observe a stop event while
+    awaiting work. The sender retains ownership through runtime iterator cleanup;
+    a transport stop is not permission to interrupt a finalizer. Only a successful
+    reset return confirms its local commit.
     """
 
     async def initialize(self) -> None: ...

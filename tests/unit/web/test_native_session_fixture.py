@@ -4,18 +4,23 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 
-import httpx
 import pytest
 from fastapi.routing import APIRoute
 
 from web.server.session_store import InMemorySessionStore
 
-from .native_session_fixture import Content, End, LoopbackProfile, create_fixture
-
-_BASE = "/v1/workspaces/workspace/sessions"
-_ORIGIN = "http://127.0.0.1:8031"
-_KEY = b"fixture_not_a_real_secret_001"
-_AUTH = [("Authorization", "vIcToRkEy " + _KEY.decode())]
+from .native_session_fixture import Content, End
+from .native_session_probe import (
+    AUTH as _AUTH,
+    BASE as _BASE,
+    KEY as _KEY,
+    ORIGIN as _ORIGIN,
+    capture_post as _capture_post,
+    capture_turn as _capture_turn,
+    open_session as _open,
+    system,
+    turn_body as _turn,
+)
 
 
 class Runtime:
@@ -77,78 +82,6 @@ class Runtime:
         self.closing.set()
         await self.allow_close.wait()
         self.closes += 1
-
-
-@asynccontextmanager
-async def system(runtime, *, route_class=APIRoute, timeout=2.0):
-    profile = LoopbackProfile("127.0.0.1:8031", "workspace", _KEY)
-    constructed = []
-
-    def build():
-        constructed.append(runtime)
-        return runtime
-
-    app = create_fixture(profile, build, capacity=1, budget=timeout, route_class=route_class)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url=_ORIGIN
-    ) as client:
-        yield app, client, profile, constructed
-
-
-async def _open(client):
-    reply = await client.post(_BASE, json={"definition_id": "read-only"}, headers=_AUTH)
-    assert reply.status_code == 201
-    assert reply.headers["cache-control"] == "no-store"
-    return reply.headers["location"], reply.json()["revision"]
-
-
-def _turn(revision):
-    return {"expected_revision": revision, "message": "read the fixture"}
-
-
-async def _capture_turn(app, path, revision, **options):
-    return await _capture_post(app, f"{path}/turns", _turn(revision), **options)
-
-
-async def _capture_post(app, path, body, *, fail_start=False, after_start=None, disconnect=None):
-    request = {"type": "http.request", "body": json.dumps(body).encode()}
-    sent = []
-
-    async def receive():
-        if request:
-            frame = request.copy()
-            request.clear()
-            return frame
-        await (disconnect if disconnect is not None else asyncio.Event()).wait()
-        return {"type": "http.disconnect"}
-
-    async def send(frame):
-        if fail_start and frame["type"] == "http.response.start":
-            raise BrokenPipeError("fixture")
-        sent.append(frame)
-        if after_start and frame["type"] == "http.response.start":
-            after_start()
-
-    await app(
-        {
-            "type": "http",
-            "asgi": {"version": "3.0", "spec_version": "2.4"},
-            "http_version": "1.1",
-            "scheme": "http",
-            "method": "POST",
-            "client": ("127.0.0.1", 12345),
-            "path": path,
-            "headers": [
-                (b"host", b"127.0.0.1:8031"),
-                (b"authorization", _AUTH[0][1].encode()),
-                (b"content-type", b"application/json"),
-            ],
-            "query_string": b"",
-        },
-        receive,
-        send,
-    )
-    return sent
 
 
 @pytest.mark.parametrize(

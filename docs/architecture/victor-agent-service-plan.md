@@ -478,6 +478,20 @@ edit. A mock test is not live provider or C5 evidence.
   ingress/client qualification and any production exposure separate. No product
   routes, real-provider qualification, deployment or release.
 
+- **VAS-05/06-native-framework-fixture — LOCAL_PASS** (owner: coding agent,
+  `test/native-framework-qualification`, baseline `c622e126a`): the [unexposed
+  fixture](agent-service-session-native-fixture.md#scripted-provider-framework-qualification)
+  uses `VictorClient`, the standard loop, and a scripted provider with the real
+  read tool. RED: stripping only a runtime verdict exposed false success from
+  a compatibility end marker; quiet-pull/finalizer probes also showed an
+  unrelayed stop. GREEN: proven success/failure/cancellation and explicit
+  unknown, one-way stop relay, lease and framework lock held until provider
+  teardown, and fresh reset/read after hand-back. Adversarial review caught a
+  gap in the event budget; RED/GREEN now caps filtered upstream events and rejects
+  trailing events after the runtime terminal. 322 affected, 282 selected/guards
+  passed; 43,368 collected. Next: exact-diff re-review and one hosted cycle.
+  No provider or client live qualification, public wiring, or release.
+
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
   `tests/integration/test_five_mode_dispatch.py` drives public `FrameworkSessionRunner`
@@ -501,8 +515,8 @@ edit. A mock test is not live provider or C5 evidence.
   Rebased smoke: 62 passed; 43,121 collected. Hosted CI `50671007678` and Python
   3.12 verticals `50671007609` passed. Verified identical squash tree. Next: qualify
   other client hosts and cancellation/recovery separately before claiming broader isolation.
-- **FORM-SMOKE-01 — LOCAL_PASS** (owner: coding agent,
-  `fix/workflow-smoke-qualification`, baseline `cb2135183`): isolated baseline
+- **FORM-SMOKE-01 — MERGED** ([#2123](https://github.com/anvai-labs/victor/pull/2123),
+  `c622e126a`, 2026-12-22): isolated baseline
   builds contained 0 workflow YAML files in all five vertical wheels. Fixed
   wheel/sdist metadata and pinned it with a packaging test; newly installed
   wheels load 20 YAML resources and expose 42 workflow names across five providers.
@@ -514,7 +528,14 @@ edit. A mock test is not live provider or C5 evidence.
   a separate bounded two-call tool-free GLM-5.4 pipeline both verified six units
   short across two synthetic orders. The live smoke used Pi as the member
   backend, not Victor's provider adapter; it is not all-formation live or C5
-  acceptance. Next: exact review and one hosted cycle; no release.
+  acceptance. GLM-5.4 passed exact head `011e8a700` against `cb2135183`.
+  Three commits shared one cycle: [CI](https://github.com/anvai-labs/victor/actions/runs/50979215817),
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50979215526),
+  and [tree verification](https://github.com/anvai-labs/victor/pull/2123#issuecomment-7938345465).
+  Reproduce with `python examples/teams/order_reconciliation.py`; use the
+  qualified wheel manifests for installed-package tests and keep the live
+  all-formation gateway matrix subject to its separate acceptance gates.
+  No artifacts published or deployed.
 - **FORM-08 — MERGED** ([#2087](https://github.com/anvai-labs/victor/pull/2087),
   `d8fa550bf`, reviewed `1a0d37cf7`, 2026-12-19; not released):
   Debate, handoff, group chat and dynamic routing qualified through the real
