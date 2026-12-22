@@ -4,7 +4,7 @@ title: "Static workflow prerequisite order"
 type: Standards Track
 status: Draft
 created: 2026-12-21
-modified: 2026-12-21
+modified: 2026-12-22
 authors:
   - name: Victor contributors
 reviewers: []
@@ -51,6 +51,15 @@ measured 2.8 ms both ways. Optimize this Python path independently and
 keep native planning optional. These synthetic results do not predict
 service latency.
 
+The [paired measurements](../docs/architecture/workflow-execution-measurements.md)
+put the benefit in perspective. At 1,024 nodes the optional planner reduced
+median compile plus invoke by about 2.3% on one host. Invocation alone was
+essentially unchanged. Reusing a compiled graph avoids paying for the plan
+on every call. The reason to adopt static order is correctness at a join.
+The [execution design](../docs/architecture/workflow-execution-design.md)
+evaluates batching, packaging and service boundaries separately. Accepting
+this proposal does not authorize those changes.
+
 ## Proposed Change
 
 Use `graph.compile(all_predecessors=True)` on Python StateGraph or set
@@ -95,6 +104,12 @@ Cache entries for definitions must distinguish both the policy and node
 declaration order. The structural StateGraph cache lacks those fields,
 so a static compilation bypasses that cache. The public graph schema
 continues to describe the author's edges.
+
+For mutable YAML, check the file and referenced contents before reusing a
+compiled graph. Bypass caching when a caller supplies custom registries or
+a reliable fingerprint is unavailable. A retained compiled handle represents
+one fixed revision. Recompile on reload. Never share a bound graph across
+trust boundaries.
 
 ## Benefits
 
@@ -184,6 +199,10 @@ publication, and only the selected result fields leave the worker.
 - Ordinary routing regressions, including unselected branches, still pass.
 - Interrupts resume at the correct boundary. Incompatible orders and
   inconsistent checkpoint positions fail before dispatch.
+- Changing source bytes with unchanged timestamps, reordering declarations
+  or replacing a same-named callback cannot reuse incompatible bindings.
+- Verify that ordinary coding and routing need no CtrlStep SDK import,
+  extra service, native wheel or new base dependency.
 - Record complete execution and planning measurements and installed-wheel
   parity on supported targets before merging native changes.
 
