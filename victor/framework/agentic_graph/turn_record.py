@@ -60,7 +60,7 @@ _NON_DURABLE_FIELD_NAMES = frozenset(
 # Shorter values would also match ordinary words and numbers.
 _MIN_CREDENTIAL_LENGTH = 4
 # Above this many, a text that holds any of them is dropped whole, to bound the work.
-_MAX_CREDENTIAL_TEXTS = 200
+_MAX_CREDENTIAL_TEXTS = 50
 _NOT_STORED = "[not stored]"
 # Fields of a tool result that say which call it was, not what the tool returned.
 _CALL_FIELDS = frozenset(
