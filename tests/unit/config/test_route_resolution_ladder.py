@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import httpx
 import pytest
 import yaml
 
@@ -48,11 +50,23 @@ def _write(tmp_path: Path, *, user: dict | None = None, central: dict | None = N
         )
 
 
-def _isolated(tmp_path: Path):
-    """Point Settings at ``tmp_path`` and remove every live credential, account or probe."""
+def _named_accounts() -> Mock:
+    """An account manager whose ``selected-account`` pairs an endpoint with a key."""
     accounts = Mock()
-    accounts.config_path.exists.return_value = False
-    accounts.get_account.return_value = None
+    accounts.config_path.exists.return_value = True
+    accounts.get_account.return_value = SimpleNamespace(
+        auth=SimpleNamespace(method="api_key"), endpoint="http://synthetic-account.invalid"
+    )
+    accounts.resolve_provider_config.return_value = {"api_key": "synthetic-account-key"}
+    return accounts
+
+
+def _isolated(tmp_path: Path, accounts: Mock | None = None):
+    """Point Settings at ``tmp_path`` and remove every live credential, account or probe."""
+    if accounts is None:
+        accounts = Mock()
+        accounts.config_path.exists.return_value = False
+        accounts.get_account.return_value = None
     return (
         patch.object(Settings, "get_config_dir", classmethod(lambda cls: tmp_path)),
         patch("victor.config.api_keys.get_api_key", return_value="synthetic-key"),
@@ -82,7 +96,12 @@ def resolve(
 
 
 def runtime_kwargs(
-    tmp_path: Path, *, overrides: dict, base_profile: dict, central: dict | None = None
+    tmp_path: Path,
+    *,
+    overrides: dict,
+    base_profile: dict,
+    central: dict | None = None,
+    accounts: Mock | None = None,
 ) -> dict:
     """Mirror the profile-less session path.
 
@@ -92,7 +111,7 @@ def runtime_kwargs(
     """
     _write(tmp_path, user={"profiles": {"default": base_profile}}, central=central)
     settings = Settings()
-    isolated = _isolated(tmp_path)
+    isolated = _isolated(tmp_path, accounts)
     for item in isolated:
         item.start()
     try:
@@ -233,7 +252,11 @@ def test_lib_mode_override_is_the_explicit_none():
         provider="zai", model="glm-5.3-flash", coding_plan=True, lib_mode=True
     )
     assert override.is_active
-    assert override.to_profile_overrides() == {"coding_plan": True, "gateway": None}
+    assert override.to_profile_overrides() == {
+        "coding_plan": True,
+        "gateway": None,
+        "lib_mode": True,
+    }
     assert ProviderOverrideConfig().to_profile_overrides() == {}
     assert not ProviderOverrideConfig().is_active
 
@@ -247,7 +270,9 @@ def test_lib_mode_reaches_the_provider_on_the_session_runtime_path(tmp_path):
     kwargs = runtime_kwargs(
         tmp_path, overrides=override.to_profile_overrides(), base_profile=base, central=PULLED
     )
-    assert "gateway" not in kwargs
+    assert (
+        "gateway" not in kwargs and "lib_mode" not in kwargs
+    )  # the marker never reaches a provider
     assert str(kwargs["base_url"]).rstrip("/").startswith(CODING)
 
 
@@ -256,7 +281,11 @@ def test_cli_flags_expose_lib_mode_only_with_a_provider_selection():
         provider="zai", model="glm-5.3-flash", coding_plan=True, lib_mode=True
     )
     assert selected.provider_override.lib_mode is True
-    assert selected.provider_override.to_profile_overrides()["gateway"] is None
+    assert selected.provider_override.to_profile_overrides() == {
+        "coding_plan": True,
+        "gateway": None,
+        "lib_mode": True,
+    }
     bare = SessionConfig.from_cli_flags(lib_mode=True)  # like --coding-plan: needs --provider
     assert bare.provider_override.lib_mode is False
 
@@ -281,7 +310,11 @@ def test_route_report_names_mode_host_and_source_without_secrets(tmp_path, caplo
     lib_dir.mkdir()
     with caplog.at_level(logging.INFO, logger="victor.config.provider_config_registry"):
         resolve(gateway_dir, central=PULLED, overrides={"coding_plan": True})
-        resolve(lib_dir, central=PULLED, overrides={"gateway": None, "coding_plan": True})
+        resolve(
+            lib_dir,
+            central=PULLED,
+            overrides={"gateway": None, "coding_plan": True, "lib_mode": True},
+        )
     lines = [record.getMessage() for record in caplog.records if "route:" in record.getMessage()]
     assert any(
         "route: gateway -> synthetic-gateway.example.test" in line and "configuration" in line
@@ -315,3 +348,95 @@ def test_lib_mode_supersedes_even_an_incomplete_block_that_would_otherwise_be_re
         overrides={"gateway": None},
     )
     assert "gateway" not in result
+
+
+# ── accounts: an endpoint and its key travel together ──────────────────────
+
+
+def resolve_with_default_account(
+    tmp_path: Path, *, overrides: dict, account_name: str | None = None
+):
+    """A provider-default account in ``config.yaml`` offers an endpoint and a key."""
+    _write(tmp_path)
+    settings = Settings()
+    accounts = Mock()
+    accounts.config_path.exists.return_value = True
+    accounts.get_account.return_value = SimpleNamespace(
+        auth=SimpleNamespace(method="api_key"), endpoint="http://synthetic-account.invalid"
+    )
+    accounts.resolve_provider_config.return_value = {"api_key": "synthetic-account-key"}
+    isolated = (
+        patch.object(Settings, "get_config_dir", classmethod(lambda cls: tmp_path)),
+        patch("victor.config.api_keys.get_api_key", return_value="synthetic-env-key"),
+        patch("victor.config.accounts.get_account_manager", return_value=accounts),
+        patch("httpx.get", return_value=httpx.Response(200)),
+    )
+    for item in isolated:
+        item.start()
+    try:
+        result = settings.get_provider_settings("zai", dict(overrides), account_name=account_name)
+    finally:
+        for item in isolated:
+            item.stop()
+    return result, accounts
+
+
+def test_provider_default_account_pairs_its_endpoint_with_its_key_even_with_coding_plan(tmp_path):
+    """Today's fact: an account's endpoint wins over ``--coding-plan`` and keeps its own key."""
+    result, _ = resolve_with_default_account(tmp_path, overrides={"coding_plan": True})
+    assert result["base_url"] == "http://synthetic-account.invalid"
+    assert result["api_key"] == "synthetic-account-key"
+
+
+def test_lib_mode_uses_the_providers_own_endpoint_and_credential(tmp_path):
+    result, accounts = resolve_with_default_account(
+        tmp_path, overrides={"gateway": None, "coding_plan": True, "lib_mode": True}
+    )
+    assert "gateway" not in result and "lib_mode" not in result
+    assert str(result["base_url"]).rstrip("/").startswith(CODING)
+    assert result["api_key"] == "synthetic-env-key"
+    accounts.get_account.assert_not_called()
+
+
+def test_lib_mode_keeps_a_named_account(tmp_path):
+    result, accounts = resolve_with_default_account(
+        tmp_path, overrides={"gateway": None}, account_name="selected-account"
+    )
+    assert "gateway" not in result
+    assert result["base_url"] == "http://synthetic-account.invalid"
+    assert result["api_key"] == "synthetic-account-key"
+    accounts.get_account.assert_called_once_with(name="selected-account")
+
+
+def test_a_profiles_own_null_gateway_keeps_its_configured_endpoint(tmp_path):
+    """``gateway: null`` in a profile is rung 3, not --lib-mode: its endpoint survives."""
+    central = {"providers": {"zai": {"base_url": "http://synthetic-direct.invalid/v1"}}}
+    profile = resolve(tmp_path, central=central, overrides={"gateway": None})
+    assert profile["base_url"] == "http://synthetic-direct.invalid/v1"
+    (tmp_path / "flag").mkdir()
+    flag = resolve(
+        tmp_path / "flag", central=central, overrides={"gateway": None, "lib_mode": True}
+    )
+    assert str(flag["base_url"]).rstrip("/").startswith(STANDARD)  # inherited endpoint dropped
+
+
+def test_runtime_lib_mode_keeps_a_named_account_from_the_profile(tmp_path):
+    """A profile's ``account:`` is an explicit pairing; the session marker does not drop it."""
+    base = {
+        "provider": "inferflux",
+        "model": "synthetic-model",
+        "gateway": GATEWAY,
+        "account": "selected-account",
+    }
+    override = ProviderOverrideConfig(
+        provider="zai", model="glm-5.3-flash", coding_plan=True, lib_mode=True
+    )
+    kwargs = runtime_kwargs(
+        tmp_path,
+        overrides=override.to_profile_overrides(),
+        base_profile=base,
+        accounts=_named_accounts(),
+    )
+    assert "gateway" not in kwargs and "lib_mode" not in kwargs
+    assert kwargs["base_url"] == "http://synthetic-account.invalid"
+    assert kwargs["api_key"] == "synthetic-account-key"

@@ -527,7 +527,15 @@ edit. A mock test is not live provider or C5 evidence.
   marks that defect). GREEN: `ProviderOverrideConfig.lib_mode` and `victor chat
   --lib-mode` emit `gateway: null`, which the existing plumbing already carries to the
   provider; the `--coding-plan` help is truthful and the registry logs one secret-free
-  route line. Review hardening strips userinfo from the logged host, survives malformed URLs, and pins that --lib-mode supersedes even an incomplete block. Local: 178 passed, 1 xfailed. Next: exact review and one hosted cycle.
+  route line. Live use exposed a second transport layer: a provider-default account in
+  `config.yaml` supplies an endpoint and key that outlive the nulled gateway. Lib mode now
+  means the provider's own endpoint and credential: it skips provider-default account
+  resolution and an inherited base URL, while a named account still applies. A `lib_mode`
+  marker in the override distinguishes the session's request from a profile's own
+  `gateway: null`, which keeps its configured endpoint (review caught that regression and
+  the runtime named-account gap). Review hardening strips userinfo from the logged host and
+  survives malformed URLs. Local: 183 passed, 1 xfailed. Next: exact review and one hosted
+  cycle.
   Making transport provider-bound on every creation site is a separate follow-up.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),

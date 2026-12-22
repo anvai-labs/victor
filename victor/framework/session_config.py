@@ -232,9 +232,12 @@ class ProviderOverrideConfig:
         if self.coding_plan:
             overrides["coding_plan"] = True
         if self.lib_mode:
-            # The rung above every configured gateway. The registry already treats an
-            # explicit null as lib mode, and the synthesized profile carries it unchanged.
+            # The rung above every configured gateway. ``gateway: None`` selects lib mode
+            # (the registry already honours it); the ``lib_mode`` marker distinguishes the
+            # session's request from a profile's own ``gateway: null``, so only this flag
+            # also drops the inherited endpoint and provider-default account.
             overrides["gateway"] = None
+            overrides["lib_mode"] = True
         return overrides
 
 

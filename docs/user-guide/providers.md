@@ -719,14 +719,16 @@ Rules that never bend: a gateway block with credentials but no URL is an error,
 never a silent fallback to direct mode; a gateway needs no upstream API key; the
 coding endpoint only exists in lib mode, so behind a gateway `--coding-plan` is
 ignored for routing. `--lib-mode` overrides every configured block, including an
-incomplete one that would otherwise be refused.
+incomplete one that would otherwise be refused, and uses the provider's own endpoint
+and credential: it also ignores an inherited base URL and the provider-default account.
+A named account (`account:` in a profile) is an explicit choice and still applies.
 
 Each provider creation logs one line naming the route, its host and the rung
 that decided it. Keys never appear in it:
 
 ```text
 route: gateway -> synthetic-gateway.example.test (provider=zai; decided by configuration)
-route: lib -> api.z.ai (provider=zai; decided by explicit gateway: null (profile or --lib-mode); configured gateway ignored)
+route: lib -> api.z.ai (provider=zai; decided by --lib-mode; configured gateway ignored)
 ```
 
 Known limitation: a profile-less provider switch (`victor chat --provider openai ...`)

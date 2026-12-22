@@ -408,6 +408,7 @@ def _report_route(
     base_url: Any,
     profile_overrides: Optional[Dict[str, Any]],
     configured_gateway: bool,
+    account_used: bool = False,
 ) -> None:
     """Log one secret-free line naming the route, its host and the rung that decided it.
 
@@ -416,15 +417,20 @@ def _report_route(
     overrides. Only host names are logged; gateway blocks and keys never are.
     """
     explicit = bool(profile_overrides) and "gateway" in profile_overrides
+    session_lib_mode = bool(profile_overrides) and profile_overrides.get("lib_mode") is True
     if gateway:
         mode, host = "gateway", _route_host(gateway.get("url"))
         source = "profile or session override" if explicit else "configuration"
     else:
         mode, host = "lib", _route_host(base_url)
-        if explicit:
-            source = "explicit gateway: null (profile or --lib-mode)"
+        if session_lib_mode:
+            source = "--lib-mode"
             if configured_gateway:
                 source += "; configured gateway ignored"
+        elif explicit:
+            source = "profile gateway: null"
+        elif account_used:
+            source = "account"
         else:
             source = "default"
     logger.info("route: %s -> %s (provider=%s; decided by %s)", mode, host, provider, source)
@@ -642,8 +648,10 @@ class ProviderConfigRegistry:
             # secret backend or discovery probe. Retain the profile's existing
             # explicit-base-url gateway suppression rule.
             gateway_settings = dict(base_settings)
+            session_lib_mode = bool(profile_overrides) and profile_overrides.get("lib_mode") is True
             if profile_overrides:
                 gateway_settings.update(profile_overrides)
+                gateway_settings.pop("lib_mode", None)
                 if "base_url" in profile_overrides and "gateway" not in profile_overrides:
                     # Profile wants direct connection — set gateway to None explicitly
                     # so resolve_provider_gateway knows it was intentionally suppressed
@@ -680,12 +688,21 @@ class ProviderConfigRegistry:
             # 3. Apply profile overrides (CLI flags like --coding-plan, --auth-mode)
             if profile_overrides:
                 base_settings.update(profile_overrides)
+                base_settings.pop(
+                    "lib_mode", None
+                )  # a marker for resolution, never a provider kwarg
                 # If the profile sets an explicit base_url but does NOT set a gateway,
                 # the profile wants a direct connection — suppress the inherited
                 # provider-level gateway.  A profile that wants both a custom base_url
                 # AND a gateway must set gateway explicitly.
                 if "base_url" in profile_overrides and "gateway" not in profile_overrides:
                     base_settings["gateway"] = None
+                # --lib-mode uses the provider's own endpoint and credential. An inherited
+                # base_url belongs to the configured transport unless the session names one
+                # or a named account supplies its own endpoint with its key. A profile's own
+                # ``gateway: null`` is not this request and keeps its configured endpoint.
+                if session_lib_mode and "base_url" not in profile_overrides and not account_data:
+                    base_settings.pop("base_url", None)
 
             # Gateway mode was resolved once before direct credentials. Avoid
             # re-reading environment configuration after the account callback.
@@ -703,7 +720,12 @@ class ProviderConfigRegistry:
                 logger.debug(f"No config strategy for provider '{provider}', using base settings")
                 result = base_settings
             _report_route(
-                resolved, None, result.get("base_url"), profile_overrides, configured_gateway
+                resolved,
+                None,
+                result.get("base_url"),
+                profile_overrides,
+                configured_gateway,
+                account_used=bool(account_data),
             )
             return result
 

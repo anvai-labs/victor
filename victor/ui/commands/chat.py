@@ -1040,8 +1040,8 @@ def chat(
         False,
         "--lib-mode",
         help=(
-            "Connect to the provider directly (in-process Sandhi) even if a gateway is "
-            "configured in profiles.yaml or ~/.victor/profiles.d. Needs --provider."
+            "Connect to the provider's own endpoint with its own credential, ignoring a "
+            "configured gateway, an inherited base URL or the provider-default account. Needs --provider."
         ),
         rich_help_panel="Expert Auth & Compatibility",
     ),
