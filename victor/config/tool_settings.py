@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Literal, Optional, Set
 
 from pydantic import BaseModel, Field
 
@@ -290,6 +290,15 @@ class ToolSettings(BaseModel):
             "from the live renderer — results arrive in execution order, so "
             "arrival-order grouping grouped nothing. Field kept for config "
             "compatibility."
+        ),
+    )
+
+    typed_replies: Literal["auto", "off"] = Field(
+        default="auto",
+        description=(
+            "Deliver replies exactly as the model wrote them when the provider labels "
+            "tool calls and reasoning itself (FEP-0053). 'off' restores the old text "
+            "clean-up for one minor release."
         ),
     )
 

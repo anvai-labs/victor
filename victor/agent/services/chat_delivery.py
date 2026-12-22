@@ -36,6 +36,11 @@ class ChatDelivery:
     chunks: ContentChunkGenerator | None = None
     sanitizer: ChatSanitizer | None = None
 
+    @property
+    def keeps_text(self) -> bool:
+        """Whether replies are delivered exactly as the model wrote them."""
+        return getattr(self.sanitizer, "keeps_text", False) is True
+
     def content_chunk(self, content: str, *, is_final: bool = False) -> StreamChunk:
         """Preserve the configured generator's output and side effects."""
         if self.chunks is None:

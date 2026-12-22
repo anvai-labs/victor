@@ -492,8 +492,8 @@ class AgentOrchestrator(
         self._init_manager = InitializationPhaseManager()
         self._init_manager.run_phase(self, "provider_runtime")
 
-        # Response sanitizer for cleaning model output (via factory - DI with fallback)
-        self.sanitizer = self._factory.create_sanitizer()
+        # Cleans model output only for providers whose text carries more than the answer.
+        self.sanitizer = self._factory.create_reply_text(self)
 
         # System prompt builder with vertical prompt contributors (via factory)
         self.prompt_builder = self._factory.create_system_prompt_builder(

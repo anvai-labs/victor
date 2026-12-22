@@ -354,7 +354,8 @@ class StreamingChatExecutor:
         if not display_content:
             return ""
 
-        display_content = self._visible_output_deduplicator.process(display_content).strip()
+        if not self.services.delivery.keeps_text:
+            display_content = self._visible_output_deduplicator.process(display_content).strip()
         if not display_content:
             return ""
 
