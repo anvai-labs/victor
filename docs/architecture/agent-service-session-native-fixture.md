@@ -76,6 +76,32 @@ seam, not a newly accepted public API field.
 python -m pytest tests/unit/web/test_native_session_framework.py -q
 ```
 
+## Private loopback HTTP qualification
+
+The same framework-backed fixture runs under Uvicorn/h11 on an ephemeral
+`127.0.0.1` listener in the tests. A test-only HTTPX observer applies the existing
+incremental reference to a bounded response prefix, separately reporting the
+transport end condition. This is not a shipped client. No proxy, WS, real key
+provisioning or production route is involved.
+
+| Wire observation | What the qualification establishes |
+| --- | --- |
+| A quiet body reaches the observer deadline before a terminal | `unknown`; the observer never reposts. The disconnect requests stop, but reset is busy through provider finalization. After hand-back the old revision is stale; an explicit reset and new read succeed. |
+| A complete success terminal arrives while final HTTP framing is held | A subsequent body deadline does not erase the latched result. Before the deadline the lease can still be busy even though equivalent terminal bytes have been sent; the client must not infer readiness or the next revision. |
+| DELETE races an already-running provider finalizer while the peer stays connected | The retiring session looks missing; capacity is still charged both before provider drain and while runtime close waits. The server sends neither a terminal nor final body framing. HTTPX/h11 reports an incomplete chunked read, separately from other transport failures, and the observer reports `unknown`. A new session fits only after confirmed close. |
+
+The observer caps its classified prefix and total body-read time; it does not
+bound HTTPX's internal socket buffers, server-side work inside a pull, or actual
+provider stop latency. Timing out a response read may itself close the socket.
+These tests do not guarantee that a terminal will be delivered or that another
+ASGI server reports truncation the same way.
+
+```bash
+python -m pytest tests/unit/web/test_native_session_framework.py \
+  tests/unit/web/test_native_session_probe.py \
+  tests/unit/scripts/test_session_incremental_framing.py -q
+```
+
 Before exposure, qualify real local provisioning, supported ingress and clients,
 real-provider stop/reclamation, effect policy, and configured lifecycle limits.
 Hosted identity, browser/WS, SDK generation/migration, durable admission/recovery,
