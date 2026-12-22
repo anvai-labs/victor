@@ -54,9 +54,13 @@ namespace isolation; a daemon cleanup failure fails the probe. This is not TLS t
 proxy matrix, issuer/key validation or a recommendation to deploy that image.
 Hosted CI does not infer the optional proxy probe passed from a skipped test.
 
-## Before a binding decision and exposure
+## Before exposure
 
-- Agree the proposed credential scheme/challenge and actual named proxy
+Use the [B1–B4 decision request](agent-service-session-native-binding-review.md)
+for the native loopback slice. It records what the real FastAPI route and
+incremental reference add. The separate exposure gates below still apply.
+
+- Agree the proposed credential scheme/challenge and any supported proxy
   profiles. Require no credential ambiguity along any supported hop; verify
   selected verifier/grant freshness and concealed target decisions through real
   auth owners, not the probe's synthetic matcher.
