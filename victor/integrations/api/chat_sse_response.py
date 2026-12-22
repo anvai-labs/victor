@@ -53,6 +53,10 @@ class ChatSSEResponse(StreamingResponse):
                 with CancelScope(shield=True):
                     await self._on_close()
 
+    def _cancel_sender(self, sender: asyncio.Task[None]) -> None:
+        """Stop this response's sender; legacy streams use one cooperative cancel."""
+        sender.cancel()
+
     async def _stream_until_disconnect(self, receive: Receive, send: Send) -> None:
         async def send_to_peer(message: Message) -> None:
             try:
@@ -82,9 +86,10 @@ class ChatSSEResponse(StreamingResponse):
             if sender in done:
                 sender.result()
         finally:
-            for task in (sender, listener):
-                if not task.done():
-                    task.cancel()
+            if not sender.done():
+                self._cancel_sender(sender)
+            if not listener.done():
+                listener.cancel()
             with CancelScope(shield=True):
                 await asyncio.gather(sender, listener, return_exceptions=True)
 

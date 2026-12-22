@@ -1,6 +1,8 @@
 # Native loopback session binding: decision request
 
-**Review requested, not approved.** This packet narrows the first concrete
+**Decision packet.** The [recorded decision](https://github.com/anvai-labs/victor/discussions/2116#discussioncomment-20612887)
+permits qualification in an [unexposed fixture](agent-service-session-native-fixture.md)
+only. This packet narrows the first concrete
 binding under accepted [FEP-0039 S1–S4](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#session-decision-record).
 It is a proposed native, authenticated, loopback-only HTTP/SSE slice. It neither
 mounts routes nor approves the umbrella FEP, ADR-034, or deployment. The
