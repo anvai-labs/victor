@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from ipaddress import ip_address
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -20,13 +21,21 @@ _LABELS_EVERY_PART = frozenset(
 _OPENAI_HOSTS = ("openai.com", "chatgpt.com")
 
 
-def _is_another_server(provider_name: str, provider: Any) -> bool:
-    """Whether the "openai" provider was pointed at some compatible server instead."""
+def _is_another_server(vendor: str, provider: Any) -> bool:
+    """Whether the vendor's provider was pointed at a compatible server instead."""
+    provider = getattr(provider, "_base_provider", provider)  # a team member's is wrapped
     base_url = getattr(provider, "base_url", None)
-    if provider_name != "openai" or not isinstance(base_url, str) or not base_url:
+    if not isinstance(base_url, str) or not base_url:
         return False
+    if getattr(provider, "_auth_mode", None) == "gateway":
+        return False  # Sandhi, which passes the vendor's labelled parts on
     host = urlsplit(base_url).hostname or ""
-    return not any(host == known or host.endswith(f".{known}") for known in _OPENAI_HOSTS)
+    if vendor == "openai":
+        return not any(host == known or host.endswith(f".{known}") for known in _OPENAI_HOSTS)
+    try:
+        return not ip_address(host).is_global
+    except ValueError:
+        return "." not in host or host.endswith((".local", ".internal", ".lan"))
 
 
 def keeps_reply_text(

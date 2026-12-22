@@ -307,6 +307,7 @@ class AgentOrchestrator(
                     name="turn_executor",
                 ),
                 planning_handler=self._get_planning_chat_runtime().run,
+                keeps_reply_text=lambda: self.sanitizer.keeps_text,
                 stream_chat_handler=chat_stream_adapter.stream_chat_under_turn_lock,
                 turn_runtime=bind_chat_turn_runtime(self),
                 stream_turn_lock=chat_stream_adapter.services.stream_turn_lock,

@@ -45,6 +45,25 @@ def test_the_openai_provider_can_point_at_a_local_server(base_url, kept):
     assert keeps_reply_text("openai", adapter, _settings(), provider) is kept
 
 
+@pytest.mark.parametrize("vendor", sorted(KEPT))
+@pytest.mark.parametrize(
+    ("fields", "kept"),
+    [
+        ({"base_url": "http://127.0.0.1:8080/v1"}, False),
+        ({"base_url": "http://192.168.1.20:8000/v1"}, False),
+        ({"base_url": "http://gpu-box:8000/v1"}, False),
+        ({"base_url": "http://127.0.0.1:8787/v1", "_auth_mode": "gateway"}, True),
+    ],
+)
+def test_a_vendor_name_on_a_local_server_does_not_count(vendor, fields, kept):
+    adapter = ToolCallingAdapterRegistry.get_adapter(vendor, "some-model")
+    provider = SimpleNamespace(**fields)
+    wrapped = SimpleNamespace(_base_provider=provider)  # how a team member's arrives
+
+    assert keeps_reply_text(vendor, adapter, _settings(), provider) is kept
+    assert keeps_reply_text(vendor, adapter, _settings(), wrapped) is kept
+
+
 @pytest.mark.parametrize(
     ("text", "value"),
     [("off", "off"), ("'off'", "off"), ("on", "auto"), ("auto", "auto")],

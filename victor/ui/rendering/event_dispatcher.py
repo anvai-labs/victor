@@ -285,6 +285,9 @@ class EventDispatcher:
         for inline thinking markers. ``verbatim`` text is shown exactly as it is.
         """
         if verbatim:
+            held = self.content_filter.flush()
+            if held.content and not held.is_thinking:
+                self.renderer.on_content(held.content)
             self.flush_thinking()
             self.renderer.on_content(raw_content)
             return

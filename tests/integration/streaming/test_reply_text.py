@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -126,3 +126,37 @@ async def test_the_same_answer_to_a_new_question_is_shown():
 
     assert (await _streamed(orch, "Is two even?")).strip() == "Yes, that is right."
     assert (await _streamed(orch, "Is four even?")).strip() == "Yes, that is right."
+
+
+async def test_text_repeated_before_the_next_tool_is_shown_once_and_recorded_twice():
+    def step(number, tool):
+        call = {"id": f"c{number}", "name": tool, "arguments": {"path": "a.py", "content": "x"}}
+        return TurnScript(content="Let me look at the file now.", tool_calls=[call])
+
+    provider = ScriptedProvider(
+        [step(1, "read"), step(2, "write"), TurnScript(content="The file is fine.")]
+    )
+    orch = build_streaming_orchestrator(provider, tool_names=["read", "write"])
+    orch.provider_name = "openai"
+
+    shown = await _streamed(orch, "Read a.py, then write it back.")
+
+    assert shown.count("Let me look at the file now.") == 1 and "The file is fine." in shown
+    assert orch._parity_tool_log == ["read", "write"]
+    recorded = [m for m in orch.conversation.messages if m.role == "assistant" and m.tool_calls]
+    assert [m.content for m in recorded] == ["Let me look at the file now."] * 2
+
+
+async def test_a_planned_reply_is_shown_as_written_too():
+    from victor.core.provider_messages import VERBATIM_METADATA_KEY, CompletionResponse
+
+    orch = _build("unused")
+    service = orch._chat_service
+    service._route_to_planner = lambda *args, **kwargs: True
+    service._planning_handler = AsyncMock(
+        return_value=CompletionResponse(content="Use a <think> tag, then answer.")
+    )
+
+    (chunk,) = [chunk async for chunk in service.stream_chat("Plan it")]
+
+    assert chunk.metadata[VERBATIM_METADATA_KEY] is True
