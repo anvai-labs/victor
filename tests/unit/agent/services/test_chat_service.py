@@ -2016,6 +2016,7 @@ class TestOwnedPlanningFallback(BaseChatServiceTest):
                 runtime_context_overrides={
                     "tool_budget": 100,
                     "prompt_overlays": [{"name": "step"}],
+                    "deterministic_fast_path": True,
                 },
             )
             return await service.execute_direct_in_turn("report")
@@ -2028,6 +2029,7 @@ class TestOwnedPlanningFallback(BaseChatServiceTest):
         assert first.kwargs["runtime_context_overrides"] == {
             "tool_budget": 3,
             "prompt_overlays": [{"name": "caller"}, {"name": "step"}],
+            "deterministic_fast_path": True,  # an inline plan step may still ask for it
         }
         assert second.kwargs["runtime_context_overrides"] == options
         assert options["prompt_overlays"] == [{"name": "caller"}]

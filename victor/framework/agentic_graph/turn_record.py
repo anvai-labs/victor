@@ -28,7 +28,7 @@ import json
 import math
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Set
 
 from pydantic import BaseModel, Field
 
@@ -56,11 +56,15 @@ _NON_DURABLE_FIELD_NAMES = frozenset(
 )
 
 
+# Shorter values would also match ordinary words and numbers.
+_MIN_CREDENTIAL_LENGTH = 4
+
+
 def _durable_value(value: Any, *, omit: bool = False) -> Any:
     """Return a JSON-compatible projection without accepting runtime handles.
 
     By default a sensitive field or an unsupported value raises. With ``omit`` the
-    field is dropped and the value becomes a short marker. Neither is ever stored.
+    field is dropped and the value becomes a short marker.
     """
     if isinstance(value, float) and not math.isfinite(value):
         if omit:
@@ -93,6 +97,49 @@ def _durable_value(value: Any, *, omit: bool = False) -> Any:
     if omit:
         return f"[not stored: {type(value).__name__}]"
     raise TypeError(f"Value of type {type(value).__name__} is not JSON-compatible")
+
+
+def _credential_texts(value: Any, *, inside: bool = False) -> Set[str]:
+    """Collect the text held by credential fields, in every form it may be printed."""
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json")
+    if isinstance(value, dict):
+        found: Set[str] = set()
+        for key, item in value.items():
+            name = str(key).lower()
+            named = name in _NON_DURABLE_FIELD_NAMES and not name.endswith("response")
+            found |= _credential_texts(item, inside=inside or named)
+        return found
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return set().union(*(_credential_texts(item, inside=inside) for item in value))
+    if inside and isinstance(value, (str, int)) and not isinstance(value, bool):
+        text = str(value)
+        if len(text) >= _MIN_CREDENTIAL_LENGTH:
+            return {text, repr(text)[1:-1], json.dumps(text)[1:-1]}
+    return set()
+
+
+def _without_texts(value: Any, texts: List[str]) -> Any:
+    """Replace every occurrence of ``texts`` in a JSON-compatible value."""
+    if isinstance(value, str):
+        for text in texts:
+            value = value.replace(text, "[not stored]")
+        return value
+    if isinstance(value, dict):
+        return {_without_texts(k, texts): _without_texts(v, texts) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_texts(item, texts) for item in value]
+    return value
+
+
+def _durable_tool_results(results: Any, *, omit: bool) -> List[Dict[str, Any]]:
+    """Project tool results. A tool often returns the same data as fields and as text,
+    so with ``omit`` a dropped credential is also taken out of the text.
+    """
+    durable = _durable_value(results, omit=omit)
+    texts = _credential_texts(results) if omit else set()
+    # Longest first, so one credential inside another leaves nothing behind.
+    return _without_texts(durable, sorted(texts, key=len, reverse=True)) if texts else durable
 
 
 class TurnResponseRecord(BaseModel):
@@ -169,7 +216,9 @@ class TurnRecord(BaseModel):
         """Project one turn. With ``omit``, unstorable values are left out.
 
         A running loop uses ``omit``: its tools have already run, and a result that
-        cannot be stored must not end the run. EVALUATE reads the live turn.
+        cannot be stored must not end the run. EVALUATE reads the live turn. This
+        keeps known credential fields out of the record; it cannot recognise a
+        credential that a tool returns only as text.
         """
         disposition = getattr(result, "disposition", None)
         from victor.agent.services.turn_execution_runtime import TurnDisposition
@@ -190,7 +239,7 @@ class TurnRecord(BaseModel):
         return cls(
             response=TurnResponseRecord.from_response(getattr(result, "response", None), omit=omit),
             tool_results=(
-                _durable_value(tool_results, omit=omit)
+                _durable_tool_results(tool_results, omit=omit)
                 if isinstance(tool_results, (list, tuple))
                 else []
             ),

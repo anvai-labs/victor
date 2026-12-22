@@ -8,12 +8,19 @@
 executor is the default. This battery pins the executor and compares the two.
 """
 
-from unittest.mock import patch
+import asyncio
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from victor.agent.services.turn_execution_runtime import TurnResult
+from victor.agent.turn_policy import TurnDecision
 from victor.core.errors import ProviderConnectionError
 from victor.framework import agentic_loop_executor
+from victor.framework.agentic_loop import AgenticLoop
+from victor.framework.evaluation_nodes import EvaluationDecision, EvaluationResult
+from victor.providers.base import CompletionResponse, StreamChunk
+from victor.runtime.context import resolve_execution_context
 
 from .parity_harness import (
     SCENARIOS,
@@ -116,3 +123,90 @@ async def test_a_failed_buffered_run_is_not_reported_as_success(stategraph):
         response = await orch.chat("What is 6 times 7?")
 
     assert (response.metadata or {}).get("agentic_loop_success") is False
+
+
+class _Port:
+    """A streaming ACT port that yields fixed chunks and records when it is closed."""
+
+    def __init__(self, chunks=1, delay=0.0):
+        self.chunks, self.delay, self.turns, self.closed = chunks, delay, 0, 0
+
+    async def stream_turn_act(self, *, outcome, **_):
+        self.turns += 1
+        try:
+            for index in range(self.chunks):
+                yield StreamChunk(content=f"c{index}")
+                await asyncio.sleep(self.delay)
+            outcome.turn_result = _turn()
+        finally:
+            self.closed += 1
+
+
+def _turn():
+    return TurnResult(response=CompletionResponse(content="abc", role="assistant"))
+
+
+def _loop(executor, decisions, port=None):
+    """Build a loop whose evaluation returns ``decisions`` in order."""
+    orch = build_streaming_orchestrator(ScriptedProvider([TurnScript(content="x")]))
+    loop = AgenticLoop(
+        orchestrator=None,
+        execution_context=resolve_execution_context(orch),
+        turn_executor=orch.turn_executor,
+        runtime_intelligence=orch._runtime_intelligence,
+        max_iterations=60,
+        streaming_act_port=port,
+        config={"executor": executor},
+        enable_fulfillment_check=False,
+    )
+    remaining = iter(enumerate(decisions))
+
+    async def evaluate(*_):
+        # Changing scores: the older loop also stops a buffered run whose score is flat.
+        turn, decision = next(remaining)
+        return EvaluationResult(decision=decision, score=turn % 2 / 2, reason="scripted")
+
+    loop._evaluate = evaluate
+    # The scripted decision is final: the turn controller must not replace it.
+    go_on = TurnDecision()
+    loop._apply_turn_controller = lambda _action, evaluation, _state, **_kw: (evaluation, go_on)
+    return loop, orch
+
+
+@pytest.mark.parametrize("executor", ["standard", "stategraph"])
+@pytest.mark.parametrize("decision", [EvaluationDecision.CONTINUE, EvaluationDecision.RETRY])
+async def test_a_long_run_ends_by_its_own_limit(decision, executor):
+    """The graph's node-visit limit used to end a 60-turn run after 31 turns."""
+    decisions = [decision] * 40 + [EvaluationDecision.COMPLETE]
+
+    port = _Port()
+    loop, _ = _loop(executor, decisions, port)
+    chunks = [chunk async for chunk in loop.run_streaming("q")]
+    assert port.turns == 41
+    assert chunks[-1].metadata["agentic_loop_success"] is True
+
+    loop, orch = _loop(executor, decisions)
+    with patch.object(orch.turn_executor, "execute_turn", AsyncMock(return_value=_turn())):
+        assert (await loop.run("q")).success is True
+
+
+@pytest.mark.parametrize("executor", ["standard", "stategraph"])
+async def test_closing_a_stream_waits_for_its_turn_to_stop(executor):
+    port = _Port(chunks=3, delay=30)
+    loop, _ = _loop(executor, [EvaluationDecision.COMPLETE], port)
+
+    stream = loop.run_streaming("q")
+    async for _chunk in stream:
+        break
+    await stream.aclose()
+
+    assert port.closed == 1
+
+
+async def test_a_crashed_buffered_graph_run_reports_its_cause():
+    loop, orch = _loop("stategraph", [])
+    with patch.object(orch.turn_executor, "execute_turn", AsyncMock(side_effect=ValueError("bug"))):
+        result = await loop.run("q")
+
+    assert result.success is False
+    assert "bug" in result.metadata["error"]

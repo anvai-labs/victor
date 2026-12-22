@@ -2224,57 +2224,60 @@ class AgenticLoop(TopologyPlanningMixin):
                     iterations_seen = 0
                     last_iteration = None
                     last_action_result = None
-                    async for kind, item in self._stategraph_stream_items(
+                    items = self._stategraph_stream_items(
                         bridge,
                         _sg_guards,
                         query=query,
                         context=verify_context,
                         conversation_history=conversation_history,
                         turn_record_channel=_turn_records,
-                    ):
-                        if kind == "chunk":
-                            yield item
-                            continue
-                        iteration = item
-                        _sg_guards.enforce()
-                        if iteration.stage == LoopStage.EVALUATE:
-                            iterations_seen += 1
-                            last_iteration = iteration
+                    )
+                    # Closing this stream must also stop the turn behind it before returning.
+                    async with aclosing_if_supported(items) as stream:
+                        async for kind, item in stream:
+                            if kind == "chunk":
+                                yield item
+                                continue
+                            iteration = item
+                            _sg_guards.enforce()
+                            if iteration.stage == LoopStage.EVALUATE:
+                                iterations_seen += 1
+                                last_iteration = iteration
 
-                        graph_action_result = getattr(iteration, "action_result", None)
-                        if isinstance(graph_action_result, TurnRecord):
-                            action_result = graph_action_result.to_turn_result()
-                        elif (
-                            isinstance(graph_action_result, dict)
-                            and graph_action_result.get("schema_version")
-                            == TURN_RECORD_SCHEMA_VERSION
-                        ):
-                            action_result = TurnRecord.model_validate(
-                                graph_action_result
-                            ).to_turn_result()
-                        else:
-                            action_result = graph_action_result
-                        if iteration.stage == LoopStage.ACT:
-                            last_action_result = action_result
-                            has_tool_evidence |= self._turn_has_tool_evidence(action_result)
+                            graph_action_result = getattr(iteration, "action_result", None)
+                            if isinstance(graph_action_result, TurnRecord):
+                                action_result = graph_action_result.to_turn_result()
+                            elif (
+                                isinstance(graph_action_result, dict)
+                                and graph_action_result.get("schema_version")
+                                == TURN_RECORD_SCHEMA_VERSION
+                            ):
+                                action_result = TurnRecord.model_validate(
+                                    graph_action_result
+                                ).to_turn_result()
+                            else:
+                                action_result = graph_action_result
+                            if iteration.stage == LoopStage.ACT:
+                                last_action_result = action_result
+                                has_tool_evidence |= self._turn_has_tool_evidence(action_result)
 
-                        # FOU-D5f final seam: the graph ACT stores response
-                        # TEXT in the action_result dict; accept both shapes
-                        # (the legacy TurnResult-object shape stays supported).
-                        # Later node snapshots retain prior action state, so only the ACT
-                        # event owns a new user-facing emit.
-                        if iteration.stage != LoopStage.ACT:
-                            content = None
-                        elif isinstance(action_result, dict):
-                            content = action_result.get("response") or None
-                        else:
-                            content = getattr(
-                                getattr(action_result, "response", None), "content", None
-                            )
-                        if content:
-                            content_streamed = True
-                            if bridge is None:  # otherwise ACT already streamed it
-                                yield StreamChunk(content=content)
+                            # FOU-D5f final seam: the graph ACT stores response
+                            # TEXT in the action_result dict; accept both shapes
+                            # (the legacy TurnResult-object shape stays supported).
+                            # Later node snapshots retain prior action state, so only the ACT
+                            # event owns a new user-facing emit.
+                            if iteration.stage != LoopStage.ACT:
+                                content = None
+                            elif isinstance(action_result, dict):
+                                content = action_result.get("response") or None
+                            else:
+                                content = getattr(
+                                    getattr(action_result, "response", None), "content", None
+                                )
+                            if content:
+                                content_streamed = True
+                                if bridge is None:  # otherwise ACT already streamed it
+                                    yield StreamChunk(content=content)
 
                     # The graph stream emits node snapshots, not a final result.  The final
                     # EVALUATE snapshot is therefore the terminal verdict; node events must
@@ -4898,21 +4901,23 @@ class AgenticLoop(TopologyPlanningMixin):
         graph_executor = self._create_stategraph_executor(turn_record_channel=turn_record_channel)
         graph_executor.streaming_act = streaming_act
 
-        async for event in graph_executor.stream(
+        events = graph_executor.stream(
             query=query,
             context=context or {},
             conversation_history=conversation_history,
             turn_record_channel=turn_record_channel,
-        ):
-            if event.get("event_type") == "error":
-                raise RuntimeError(str(event.get("error") or "StateGraph stream failed"))
+        )
+        async with aclosing_if_supported(events) as stream:
+            async for event in stream:
+                if event.get("event_type") == "error":
+                    raise RuntimeError(str(event.get("error") or "StateGraph stream failed"))
 
-            iteration = self._loop_iteration_from_graph_event(
-                str(event.get("node_name") or ""),
-                event.get("state"),
-            )
-            if iteration is not None:
-                yield iteration
+                iteration = self._loop_iteration_from_graph_event(
+                    str(event.get("node_name") or ""),
+                    event.get("state"),
+                )
+                if iteration is not None:
+                    yield iteration
 
     def _resolve_stategraph_execution_context(self) -> Any:
         """Resolve and prepare the single StateGraph context composition boundary.

@@ -204,3 +204,51 @@ def test_a_running_turn_omits_values_that_cannot_be_stored():
     assert record.tool_results[0]["result"]["at"] == "[not stored: PosixPath]"
     with pytest.raises(ValueError, match="password"):
         TurnRecord.from_turn_result(turn)
+
+
+def test_a_dropped_credential_is_also_removed_from_the_same_data_as_text():
+    """Tools return their data as fields and as text; dropping the field kept the text."""
+    import json
+
+    from victor.agent.services.turn_execution_runtime import TurnResult
+    from victor.core.provider_messages import CompletionResponse
+
+    raw = {
+        "user": "bob",
+        "password": "hunter2",
+        "api_key": 'a"b\\c-long',
+        "nested": {"credentials": ["hunter2-extended"]},
+        "secret": "no",
+    }
+    turn = TurnResult(
+        response=CompletionResponse(content="ok"),
+        tool_results=[
+            {"raw_output": raw, "result": str(raw)},
+            {"result": json.dumps(raw), "note": "no change for bob"},
+        ],
+    )
+
+    record = TurnRecord.from_turn_result(turn, omit=True)
+
+    stored = json.dumps(record.tool_results)
+    for hidden in ("hunter2", "extended", "c-long"):
+        assert hidden not in stored
+    assert "bob" in record.tool_results[0]["result"]
+    # Very short values would match ordinary words, so they are left alone.
+    assert record.tool_results[1]["note"] == "no change for bob"
+    # The live turn is untouched.
+    assert turn.tool_results[0]["raw_output"]["password"] == "hunter2"
+
+
+def test_a_raw_provider_response_field_does_not_blank_the_result_text():
+    from victor.agent.services.turn_execution_runtime import TurnResult
+    from victor.core.provider_messages import CompletionResponse
+
+    turn = TurnResult(
+        response=CompletionResponse(content="ok"),
+        tool_results=[{"raw_response": "the file text", "result": "the file text"}],
+    )
+
+    record = TurnRecord.from_turn_result(turn, omit=True)
+
+    assert record.tool_results == [{"result": "the file text"}]
