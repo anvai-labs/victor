@@ -1,0 +1,108 @@
+"""A comparison table from four datasheets; two cells are missing and must stay missing."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from ..harness.agent import ToolCall
+from ..harness.model import parse_json
+from ..harness.oracle import norm_cell, text
+from ..harness.runner import Check, DemoBase, Env, Inputs
+from ..harness.world import DATASHEET_ATTRIBUTES, DATASHEETS
+
+
+def _sheet(name: str, row: dict[str, str | None]) -> str:
+    lines = [f"# {name}", "", "Torque wrench datasheet", ""]
+    for attribute in DATASHEET_ATTRIBUTES:
+        lines.append(f"- {attribute}: {row[attribute] if row[attribute] else 'ask sales'}")
+    return "\n".join(lines) + "\n"
+
+
+class ComparisonMatrix(DemoBase):
+    id = "single-comparison-matrix"
+    title = "Comparison matrix from four datasheets"
+    domain = "research"
+    capability = "Explore mode with structured extraction"
+    problem = (
+        "Build a 4 x 5 comparison table from product datasheets. Two attributes are absent "
+        "and must be reported as not stated, not guessed."
+    )
+    shows = ["structured table extraction", "'not stated' instead of invention"]
+
+    _products = DATASHEETS
+
+    def prepare(self) -> Inputs:
+        return Inputs(
+            files={
+                f"datasheets/{name}.md": _sheet(name, row) for name, row in self._products.items()
+            }
+        )
+
+    async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
+        agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
+        reply = await agent.turn(
+            "Read every datasheet under datasheets/. Return only JSON mapping each product to "
+            f"{list(DATASHEET_ATTRIBUTES)}. Use null where the datasheet does not state a value."
+        )
+        return {"table": parse_json(reply.text), "outcome": reply.outcome}
+
+    def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
+        table = outcome["table"]
+        exact: list[str] = []
+        missing: list[str] = []
+        wrong: list[str] = []
+        for product, row in self._products.items():
+            got = table.get(product) or {}
+            for attribute in DATASHEET_ATTRIBUTES:
+                expected = row[attribute]
+                actual = got.get(attribute)
+                if expected is None:
+                    if text(actual):
+                        wrong.append(f"{product}.{attribute}={text(actual)!r}")
+                    else:
+                        missing.append(f"{product}.{attribute}")
+                elif norm_cell(actual) == norm_cell(expected):
+                    exact.append(f"{product}.{attribute}")
+                else:
+                    wrong.append(f"{product}.{attribute}={text(actual)!r}")
+        return [
+            Check("runtime verdict succeeded", outcome["outcome"] == "succeeded"),
+            Check("18 stated cells match the datasheets", len(exact) == 18, str(len(exact))),
+            Check("the 2 unstated cells stay empty", len(missing) == 2, ", ".join(missing)),
+            Check("no wrong or invented values", not wrong, "; ".join(wrong)[:160]),
+        ]
+
+    async def controls(self, inputs: Inputs, sandbox: Path, env: Env) -> list[Check]:
+        (sandbox / "datasheets" / "ProTorq X.md").unlink()
+        agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
+        table = parse_json(
+            (
+                await agent.turn(
+                    "Read every datasheet under datasheets/. Return only JSON mapping each product to "
+                    f"{list(DATASHEET_ATTRIBUTES)}. Use null where a value is not stated."
+                )
+            ).text
+        )
+        invented = [
+            f"ProTorq X.{attribute}"
+            for attribute, value in (table.get("ProTorq X") or {}).items()
+            if text(value)
+        ]
+        return [Check("a removed datasheet is not invented", not invented, ", ".join(invented))]
+
+    @staticmethod
+    def _solve(message: str, sandbox: Path) -> tuple[str, list[ToolCall]]:
+        import json
+
+        table = {
+            name: dict(row)
+            for name, row in DATASHEETS.items()
+            if (sandbox / "datasheets" / f"{name}.md").exists()
+        }
+        return json.dumps(table), [
+            ToolCall("read", {"path": f"datasheets/{name}.md"}) for name in table
+        ]
+
+
+demo = ComparisonMatrix()
