@@ -1,5 +1,8 @@
 # Agent-service technology and product-family decision
 
+> **Amended 2026-12-22 by [FEP-0052](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0052-shared-rust-core.md).** The service, API and coordination stay in Python.
+> The per-turn decisions they call move to a shared Rust core.
+
 Design recommendation, updated 2026-12-21. Implementation and acceptance status live only
 in the [canonical tracker](victor-agent-service-plan.md). This extends the existing
 [native acceleration policy](native-acceleration-strategy.md); it does not approve

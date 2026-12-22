@@ -15,6 +15,9 @@ discussion: https://github.com/anvai-labs/victor/discussions/0010
 
 # FEP-0010: Shared protocol crate for edge + cloud
 
+> **Superseded in part by [FEP-0052](fep-0052-shared-rust-core.md), 2026-12-22.** Sandhi's chat types
+> become canonical, `victor-protocol` keeps Victor's own types, and one core replaces two engines.
+
 ## Summary
 
 Victor's Rust workspace has two independently-maintained contract surfaces that
