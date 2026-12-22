@@ -283,7 +283,7 @@ class CompiledGraphCache:
         Returns:
             True if successfully cached
         """
-        if not self._config.enabled or self._cache is None or compiled._static_order is not None:
+        if not self._config.enabled or self._cache is None or compiled._static_plan is not None:
             return False
 
         graph_hash = self._compute_graph_hash(graph)

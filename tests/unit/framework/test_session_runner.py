@@ -165,6 +165,15 @@ async def test_initialize_client_applies_planning_override() -> None:
     client.initialize.assert_awaited_once_with()
 
 
+def test_is_victor_client_accepts_only_framework_clients() -> None:
+    from victor.framework.client import VictorClient
+    from victor.framework.session_runner import is_victor_client
+
+    assert is_victor_client(VictorClient.__new__(VictorClient))
+    assert not is_victor_client(None)
+    assert not is_victor_client(MagicMock())
+
+
 def test_create_client_uses_framework_client_for_prepared_config() -> None:
     settings = _build_settings()
     base_config = SessionConfig()

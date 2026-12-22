@@ -1550,6 +1550,29 @@ def _parse_node(
         raise YAMLWorkflowError(f"Unknown node type: '{node_type_str}'. Valid types: {valid_types}")
 
 
+# Every key read from a workflow's ``execution`` mapping.
+_EXECUTION_KEYS = frozenset(
+    {
+        "all_predecessors",
+        "default_node_timeout",
+        "default_node_timeout_seconds",
+        "max_execution_timeout_seconds",
+        "max_iterations",
+        "max_retries",
+        "timeout",
+    }
+)
+
+
+def _reject_misplaced_order_switch(value: Any, location: str) -> None:
+    """Fail when ``all_predecessors`` is set where it would have no effect."""
+    if isinstance(value, dict) and "all_predecessors" in value:
+        raise YAMLWorkflowError(
+            f"all_predecessors has no effect in {location}. Move it under the "
+            "workflow's execution mapping."
+        )
+
+
 def load_workflow_from_dict(
     data: Dict[str, Any],
     name: str,
@@ -1577,7 +1600,18 @@ def load_workflow_from_dict(
     if config.base_dir:
         node_list = _expand_refs(node_list, config.base_dir)
 
-    execution_settings = data.get("execution", {}) or {}
+    execution_settings = data.get("execution") or {}
+    if not isinstance(execution_settings, dict):
+        raise YAMLWorkflowError(f"Workflow '{name}': execution must be a mapping")
+    unknown_settings = sorted(str(key) for key in set(execution_settings) - _EXECUTION_KEYS)
+    if unknown_settings:
+        logger.warning(
+            "Workflow '%s' has unknown execution settings, which are ignored: %s",
+            name,
+            ", ".join(unknown_settings),
+        )
+    _reject_misplaced_order_switch(data, f"workflow '{name}'")
+    _reject_misplaced_order_switch(data.get("metadata"), f"metadata of workflow '{name}'")
     all_predecessors = execution_settings.get("all_predecessors", False)
     if not isinstance(all_predecessors, bool):
         raise YAMLWorkflowError("execution.all_predecessors must be a boolean")
@@ -1590,10 +1624,18 @@ def load_workflow_from_dict(
 
         for marker in ("needs", "depends_on"):
             if marker in node_data:
-                raise YAMLWorkflowError(
-                    f"Unsupported node field {marker!r}. Set execution.all_predecessors "
-                    "to true and list this node in each predecessor's next list."
+                message = (
+                    f"Node {node_data['id']!r} in workflow '{name}' has unsupported field "
+                    f"{marker!r}. Set execution.all_predecessors to true and list this node "
+                    "in each predecessor's next list."
                 )
+                if all_predecessors:
+                    raise YAMLWorkflowError(message)
+                logger.warning(
+                    "%s The field is ignored and will become an error in the next release.",
+                    message,
+                )
+        _reject_misplaced_order_switch(node_data, f"node {node_data['id']!r}")
         if all_predecessors:
             node_id = node_data["id"]
             if not isinstance(node_id, str) or not node_id or node_id in nodes:
@@ -1601,6 +1643,11 @@ def load_workflow_from_dict(
             targets = node_data.get("next", [])
             if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
                 raise YAMLWorkflowError(f"Static node {node_id!r} requires a list of next IDs")
+            if node_data.get("continue_on_error") is True:
+                raise YAMLWorkflowError(
+                    f"Node {node_id!r} sets continue_on_error, but all_predecessors stops at "
+                    "any failure. Remove continue_on_error or set it to false."
+                )
         node = _parse_node(node_data, config)
         nodes[node.id] = node
 
@@ -1726,6 +1773,9 @@ def load_workflow_from_yaml(
 
     # Interpolate environment variables
     data = _interpolate_env_vars(data)
+
+    for value in (data, data.get("metadata"), data.get("execution")):
+        _reject_misplaced_order_switch(value, "the top level of the file")
 
     # Check for workflows key
     workflows_data = data.get("workflows", data)

@@ -22,7 +22,7 @@ raw ASGI authority + local fixture key → exact configured workspace / session
 | --- | --- |
 | Local credential and authority | Validate the configured literal loopback Host and ASGI peer, exactly one `Authorization: VictorKey …` in a fixture-only namespace, and a constant-time comparison using the standard library. No query, cookie, browser Origin, forwarded authority, Bearer, legacy key, or alternate auth path. The outer ASGI boundary authenticates before routing, target lookup, construction and dispatch. Refusal carries the configured challenge; automatic route redirects are disabled. This does not qualify provisioning, a real proxy, or hosted grants. |
 | Admission and isolation | `InMemorySessionStore` uses its existing lock, reservation accounting and turn-slot map for all five operations. It rejects stale intent and rotates revisions both on claim and hand-back. Busy takes precedence over stale for visible targets. Missing and foreign selectors share the response. Revisioned sessions cannot be used or retired through the old unguarded API. A failed reset that may have partially changed state is hidden before releasing its claim and then retired. The fixture receives an operator-selected read-only runtime factory, not a request-defined runtime. |
-| Handoff and streaming | Before adoption, the ASGI request owner releases an unstarted claim on cancellation. After adoption, `ChatSSEResponse` owns body pull and close. Failed first send does not invoke the runtime; revoke-during-send rechecks before dispatch. The test runtime observes a cooperative stop event while the sole sender keeps ownership through iterator cleanup, including a finalizer already running inside a pull or close. Cleanup failure quarantines the claim. Emit only bounded v2 `content` and `turn_end` records. A runtime must explicitly establish success; EOF of the runtime source does not establish it. Stopped delivery may end as a truncated HTTP body, without a protected terminal. |
+| Handoff and streaming | Before adoption, the ASGI request owner releases an unstarted claim on cancellation. After adoption, `ChatSSEResponse` owns body pull and close. Failed first send does not invoke the runtime; revoke-during-send rechecks before dispatch. The test runtime observes a cooperative stop event while the sole sender keeps ownership through iterator cleanup, including a finalizer already running inside a pull or close. Cleanup failure visible to the fixture quarantines the claim. Emit only bounded v2 `content` and `turn_end` records. A runtime must explicitly establish success; EOF of the runtime source does not establish it. Stopped delivery may end as a truncated HTTP body, without a protected terminal. |
 | Cleanup and capacity | Startup prepares but never publishes a session: only the still-authorized create request can publish. An observed disconnect or abandonment before handoff keeps cleanup with startup. Startup, reset, and close HTTP waiters have bounded waits independent of their admitted cleanup. Initialization and close failures never make unconfirmed capacity reusable. `DELETE` hides and signals a stop, then waits for the admitted owner; further requests see absence while capacity remains held. A close timeout returns `503 close_unconfirmed` without cancelling accepted retirement. Graceful ASGI shutdown atomically refuses reservations and late publication, retires remaining ready runtimes, and waits for accepted startups to clean up and retirements to finish. These tests use cooperative fixtures; a timeout is not a hard provider stop. |
 
 The fixture uses one configurable cooperative phase budget, limits of 256 KiB
@@ -31,9 +31,10 @@ record/response bytes. Empty request frames and empty source events both count
 against their work allowances. Empty observations use the same source-event allowance
 as emitted observations (1,024 examined events, with a cancellation checkpoint
 at least every 32). These are fixture settings, not deployed limits.
-The runtime interface assumes turns do not mutate session or external state and do not detach work. Reset is the only local mutation exercised. A
-bound filesystem read verifies one authorized dispatch without writes; no real
-model/provider, SDK consumer, Kanidm verifier, or external tool is qualified.
+The runtime interface grants only read-only tool execution, not external writes
+or detached work. A framework turn can update its own conversation under the
+claim, and reset is guarded by the same owner. No live model/provider, SDK
+consumer, Kanidm verifier, or external tool is qualified.
 The earlier incremental decoder is still a finite reference, not a production
 client. Server delivery cannot retract bytes already in an in-flight send. A
 lost `201` after publication is not replayable. A disconnect not yet observed
@@ -45,7 +46,37 @@ python -m pytest tests/unit/web/test_revisioned_session_store.py \
   tests/unit/web/test_native_session_fixture.py -q
 ```
 
-Before exposure, qualify real local provisioning, the supported ingress and
-clients, actual framework runtime outcome and quiescence, effect policy and
-bounded cleanup. Hosted identity, browser/WS, SDK generation/migration,
-durable admission/recovery, deployment, and release are separate decisions.
+## Scripted-provider framework qualification
+
+`tests/unit/web/test_native_session_framework.py` uses the real `VictorClient`,
+standard agentic loop, and local `read` tool. Only the provider replies and
+optional task intelligence are scripted. The fixture bridge checks the runtime's
+boolean `agentic_loop_success` metadata on the framework terminal after draining
+its iterator. A compatibility `stream_end` success flag alone is not evidence.
+A fault-injection case removes the runtime verdict but preserves the local file
+read and completion text: v2 reports `unknown`, not `succeeded`. Separate cases
+capture a real loop failure with partial content, and an explicit runtime
+`cancelled` outcome while delivery remains authorized. The bridge independently
+caps examined framework events at 1,024 (including filtered events), with a
+checkpoint every 32; reaching the cap or seeing anything after a framework
+terminal leaves the verdict unknown. Neither event bound limits work inside
+an upstream pull or cleanup.
+
+Disconnect tests pin both a quiet provider pull and an already-awaited provider
+finalizer. The adapter signals the existing cancellation flag, keeps the claim
+and framework turn lock held during drain, and publishes no disconnected terminal.
+A contender cannot reset or dispatch; after provider teardown and lock release a
+fresh revision allows reset and another real read. The scripted boundary releases
+its gates cooperatively. The test does not establish a maximum stop latency for
+silent providers, cleanup errors hidden by downstream adapters, or external
+effect status after a crash. The tested marker is an internal runtime
+seam, not a newly accepted public API field.
+
+```bash
+python -m pytest tests/unit/web/test_native_session_framework.py -q
+```
+
+Before exposure, qualify real local provisioning, supported ingress and clients,
+real-provider stop/reclamation, effect policy, and configured lifecycle limits.
+Hosted identity, browser/WS, SDK generation/migration, durable admission/recovery,
+deployment, and release are separate decisions.

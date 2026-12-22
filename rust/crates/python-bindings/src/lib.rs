@@ -65,7 +65,6 @@ mod streaming_filter;
 mod thinking;
 mod tokenizer;
 mod trace_scanner;
-mod workflow;
 mod yaml_loader;
 
 // FEP-0010 Phase 4: PyO3 wrappers around the shared `victor_protocol` crate so
@@ -275,7 +274,6 @@ fn victor_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(graph_algo::betweenness_centrality, m)?)?;
     m.add_function(wrap_pyfunction!(graph_algo::connected_components, m)?)?;
     m.add_function(wrap_pyfunction!(graph_algo::detect_cycles, m)?)?;
-    m.add_function(wrap_pyfunction!(workflow::workflow_order, m)?)?;
 
     // BPE tokenizer (token counting and encoding)
     m.add_class::<tokenizer::BpeTokenizer>()?;

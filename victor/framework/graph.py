@@ -142,6 +142,12 @@ from victor.framework.graph_runtime import (
     stream_graph_execution,
 )
 from victor.framework.graph_state import CopyOnWriteState
+from victor.framework.graph_static import (
+    MAX_STATIC_EDGES,
+    MAX_STATIC_NODES,
+    StaticPlan,
+    static_order,
+)
 from victor.framework.graph_validation import StateValidationError, StateValidator
 
 logger = logging.getLogger(__name__)
@@ -229,10 +235,8 @@ class CompiledGraph(Generic[StateType]):
         self._strict_edges = strict_edges
         if not isinstance(all_predecessors, bool):
             raise ValueError("all_predecessors must be a boolean")
-        self._static_successors: Optional[dict[str, str]] = None
-        self._static_order: Optional[str] = None
-        if all_predecessors:
-            self._compile_static_order()
+        self._static_plan = self._compile_static_plan() if all_predecessors else None
+        self._check_static_interrupts(self._config)
         self._sequential_fanout = not all_predecessors and any(
             len(edges) > 1 and all(edge.edge_type == EdgeType.NORMAL for edge in edges)
             for edges in self._edges.values()
@@ -269,15 +273,14 @@ class CompiledGraph(Generic[StateType]):
         else:
             self._validator = None
 
-    def _compile_static_order(self) -> None:
-        """Lower a bounded ordinary-edge DAG to one serial successor per node."""
-        import hashlib
-        import json
-
-        from victor.processing.native.workflow import workflow_order
-
-        if len(self._nodes) > 65536 or sum(map(len, self._edges.values())) > 1048576:
-            raise ValueError("Static workflow exceeds 65536 nodes or 1048576 edges")
+    def _compile_static_plan(self) -> StaticPlan:
+        """Validate a bounded ordinary-edge graph and derive its serial plan."""
+        if len(self._nodes) > MAX_STATIC_NODES or (
+            sum(map(len, self._edges.values())) > MAX_STATIC_EDGES
+        ):
+            raise ValueError(
+                f"Static workflow exceeds {MAX_STATIC_NODES} nodes or {MAX_STATIC_EDGES} edges"
+            )
         if any(isinstance(node, SubgraphNode) for node in self._nodes.values()):
             raise ValueError("Static workflows cannot resume nested subgraph interrupts")
         names = list(self._nodes)
@@ -295,32 +298,32 @@ class CompiledGraph(Generic[StateType]):
                     if edge.target not in ids:
                         raise ValueError(f"Unknown workflow node {edge.target!r}")
                     parents[ids[edge.target]].append(ids[source])
-        order = workflow_order(parents)
-        if [names[i] for i, row in enumerate(parents) if not row] != [self._entry_point]:
-            raise ValueError("Static workflow requires one entry point")
-        # Refuse a partial or invalid plan before running any effect, including
-        # when a separately installed wheel returns incompatible data.
-        if not isinstance(order, list) or len(order) != len(names):
-            raise ValueError("Planner returned an invalid workflow order")
-        positions = [-1] * len(names)
-        previous = (-1, -1)
-        for index, node in enumerate(order):
-            if type(node) is not int or not 0 <= node < len(names) or positions[node] != -1:
-                raise ValueError("Planner returned an invalid workflow order")
-            # FIFO orders nodes by the position of their last completed parent.
-            # Nodes released together must follow declaration order.
-            release = -1
-            for parent in parents[node]:
-                if positions[parent] == -1:
-                    raise ValueError("Planner returned an invalid workflow order")
-                release = max(release, positions[parent])
-            if (release, node) <= previous:
-                raise ValueError("Planner returned an invalid workflow order")
-            previous = (release, node)
-            positions[node] = index
-        ordered = [names[i] for i in order]
-        self._static_successors = dict(zip(ordered, ordered[1:] + [END]))
-        self._static_order = hashlib.sha256(json.dumps(ordered).encode()).hexdigest()
+        order = static_order(names, parents)
+        if order[0] != self._entry_point:
+            raise ValueError(f"Static workflow must start at {order[0]!r}")
+        return StaticPlan(order, END)
+
+    def _check_static_interrupts(self, config: GraphConfig) -> None:
+        """Reject a misspelled interrupt, which would silently skip an approval."""
+        if self._static_plan is None:
+            return
+        interrupts = config.interrupt
+        named = {*(interrupts.interrupt_before or ()), *(interrupts.interrupt_after or ())}
+        unknown = sorted(named - set(self._nodes))
+        if unknown:
+            raise ValueError(f"Static workflow has no node to interrupt at: {unknown}")
+
+    def _check_static_limits(self, config: GraphConfig, current_node: str) -> None:
+        """Reject a plan that cannot finish before any of its effects run."""
+        if self._static_plan is None:
+            return
+        remaining = self._static_plan.remaining(current_node)
+        limit = config.execution.max_iterations
+        if remaining > limit:
+            raise ValueError(
+                f"Static workflow has {remaining} nodes left to run but max_iterations is "
+                f"{limit}. Raise max_iterations to at least {remaining}."
+            )
 
     def set_debug_hook(self, hook: Optional[Any]) -> None:
         """Set debug hook for execution.
@@ -444,8 +447,7 @@ class CompiledGraph(Generic[StateType]):
         checkpoint_manager = GraphCheckpointManager(
             checkpointer=exec_config.checkpoint.checkpointer,
             after_nodes=exec_config.checkpoint.checkpoint_after_nodes,
-            static_order=self._static_order,
-            static_successors=self._static_successors,
+            static_plan=self._static_plan,
         )
         event_emitter = GraphEventEmitter(
             graph_id=graph_id,
@@ -493,8 +495,9 @@ class CompiledGraph(Generic[StateType]):
             use_copy_on_write=use_cow,
         )
 
-        if self._static_order is not None and start_node is not None:
+        if self._static_plan is not None and start_node is not None:
             raise ValueError("Cannot override start_node for a static workflow")
+        self._check_static_interrupts(exec_config)
 
         # Load initial state (from checkpoint or input). The successor resolver lets a
         # checkpoint taken after a completed node resume past it (FEP-0032); an explicit
@@ -514,6 +517,7 @@ class CompiledGraph(Generic[StateType]):
                     "resume without start_node to retain pending branches"
                 )
             current_node = start_node
+        self._check_static_limits(exec_config, current_node)
         runtime_outcome: GraphRuntimeOutcome = await run_graph_execution(
             state=state,
             current_node=current_node,
@@ -569,8 +573,8 @@ class CompiledGraph(Generic[StateType]):
         Returns:
             Next node ID, a tuple of sequential successors, Send directives, or END
         """
-        if self._static_successors is not None:
-            return self._static_successors[current_node]
+        if self._static_plan is not None:
+            return self._static_plan.successor(current_node)
         edges = self._edges.get(current_node, [])
         if not edges:
             return END
@@ -762,12 +766,14 @@ class CompiledGraph(Generic[StateType]):
             graph_id=graph_id,
             use_copy_on_write=use_cow,
         )
+        self._check_static_interrupts(exec_config)
         state, current_node = await checkpoint_manager.load_initial_state(
             thread_id=thread_id,
             input_state=input_state,
             entry_point=self._entry_point,
             resolve_successor=self._get_next_node,
         )
+        self._check_static_limits(exec_config, current_node)
 
         async with aclosing(
             stream_graph_execution(
@@ -910,7 +916,8 @@ class CompiledGraph(Generic[StateType]):
 
         if target is None:
             raise ValueError(f"Checkpoint '{checkpoint_id}' not found for thread '{thread_id}'.")
-        if "static_order" in target.metadata:
+        frontier = target.metadata.get("sequential_frontier")
+        if self._static_plan is not None or (frontier and "static_plan" in frontier):
             raise ValueError("Cannot replay a static workflow checkpoint by node")
         if "sequential_frontier" in target.metadata:
             raise ValueError(

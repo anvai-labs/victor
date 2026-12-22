@@ -1327,7 +1327,7 @@ class VictorFastAPIServer:
 
     async def _get_victor_client(self) -> Any:
         """Get the ready client for API conversation access."""
-        from victor.framework.client import VictorClient
+        from victor.framework.session_runner import is_victor_client
 
         self._require_runtime()
         client = self._victor_client
@@ -1339,7 +1339,7 @@ class VictorFastAPIServer:
                     self._session_config
                 )
                 await self._ready_agent(client, self._session_runner.initialize_client(client))
-        elif isinstance(client, VictorClient):
+        elif is_victor_client(client):
             await self._ready_agent(client, client.initialize())
         return client
 

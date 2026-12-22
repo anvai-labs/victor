@@ -468,7 +468,15 @@ class UnifiedWorkflowCompiler:
         self._definition_validator: Optional[Any] = None
         self._definition_graph_compiler: Optional[Any] = None
 
-        # Bounded cache of parsed definitions and their executable graphs.
+        # Compiled-graph cache: skips both parse AND compile/validate on a
+        # hit (co-design review item 13). Keyed on the existing definition
+        # cache key plus a content-hash of every $ref-expanded file, since
+        # mtime alone is unreliable across checkouts (see
+        # _generate_yaml_cache_key's docstring and the review's 72%
+        # false-stale reindex finding). Bounded LRU AND TTL-bounded (shares
+        # cache_ttl with the definition cache) — some staleness classes
+        # (e.g. a condition/transform function redefined under an unchanged
+        # registry name) have no content-based invalidation signal at all.
         self._graph_cache: "OrderedDict[str, Tuple[CompiledGraph, WorkflowDefinition, float]]" = (
             OrderedDict()
         )
@@ -573,6 +581,16 @@ class UnifiedWorkflowCompiler:
 
         return self._get_definition_graph_compiler().compile(parsed)
 
+    def _compute_config_hash(
+        self,
+        condition_registry: Optional[Dict[str, Callable[..., Any]]],
+        transform_registry: Optional[Dict[str, Callable[..., Any]]],
+    ) -> int:
+        """Compute hash for cache key based on registries."""
+        condition_names = tuple(sorted(condition_registry.keys())) if condition_registry else ()
+        transform_names = tuple(sorted(transform_registry.keys())) if transform_registry else ()
+        return hash((condition_names, transform_names))
+
     def _create_yaml_loader(
         self,
         *,
@@ -674,18 +692,10 @@ class UnifiedWorkflowCompiler:
             raise FileNotFoundError(f"YAML file not found: {path}")
 
         name = workflow_name or "default"
-        # Registry names cannot distinguish replacement callbacks. Skip both
-        # cache layers when the caller supplies behavior or the environment
-        # can change the parsed workflow without changing the file.
-        cacheable = self._config.enable_caching and not (condition_registry or transform_registry)
-        text = path.read_text() if cacheable else ""
-        cacheable = cacheable and "$env." not in text and "${" not in text
-        # Skip caching unusual YAML spellings rather than guess at reference
-        # paths (quoted keys, anchors, escapes, block scalars or flow maps).
-        refs = self._REF_PATTERN.findall(text) if "$ref" in text else []
-        cacheable = cacheable and "\\" not in text and len(refs) == text.count("$ref")
-        cache_key = self._generate_yaml_cache_key(path, workflow_name, text)
-        config_hash = int(cache_key, 16)
+        config_hash = self._compute_config_hash(condition_registry, transform_registry)
+
+        # Generate cache key
+        cache_key = self._generate_yaml_cache_key(path, workflow_name)
 
         # Get source file mtime for cache validation
         try:
@@ -694,9 +704,11 @@ class UnifiedWorkflowCompiler:
             source_mtime = None
 
         graph_cache_key: Optional[str] = None
-        ref_files_hash = self._hash_ref_files(path, refs) if cacheable else None
-        if ref_files_hash is not None:
-            graph_cache_key = f"yaml:{cache_key}:{ref_files_hash}"
+        has_refs = False
+        if self._config.enable_caching:
+            ref_files_hash = self._hash_ref_files(path)
+            has_refs = bool(ref_files_hash)
+            graph_cache_key = f"yaml:{cache_key}:{config_hash}:{ref_files_hash}"
             cached_graph = self._get_cached_graph(graph_cache_key)
             if cached_graph is not None:
                 compiled, workflow_def = cached_graph
@@ -713,8 +725,13 @@ class UnifiedWorkflowCompiler:
                     max_retries=workflow_def.max_retries,
                 )
 
-        # Only the graph cache covers the contents of referenced files.
-        if ref_files_hash == "":
+        # Check definition cache. Skipped for $ref-using files: this cache's
+        # key is mtime-only on the main file, with no visibility into
+        # referenced-file content, so it would serve a stale parsed
+        # definition after only a referenced file changes. The graph cache
+        # above (whose key does hash referenced files) is the sole cache
+        # layer for $ref-using workflows.
+        if self._config.enable_caching and not has_refs:
             cache = self._get_definition_cache()
             cached_def = cache.get(path, name, config_hash)
             if cached_def is not None:
@@ -751,7 +768,7 @@ class UnifiedWorkflowCompiler:
 
         # Cache the definition if enabled (skipped for $ref-using files —
         # see the read-side comment above).
-        if ref_files_hash == "":
+        if self._config.enable_caching and not has_refs:
             cache = self._get_definition_cache()
             cache.put(path, name, config_hash, workflow_def)
             logger.debug(f"Cached workflow definition: {name} from {path}")
@@ -851,9 +868,7 @@ class UnifiedWorkflowCompiler:
         Raises:
             ValueError: If workflow validation fails
         """
-        # Check before a cache hit can bypass StateGraph.compile validation.
-        if not isinstance(definition.all_predecessors, bool):
-            raise ValueError("all_predecessors must be a boolean")
+        # Generate cache key if not provided
         if not cache_key:
             cache_key = self._generate_definition_cache_key(definition)
 
@@ -1071,15 +1086,32 @@ class UnifiedWorkflowCompiler:
         self,
         yaml_path: Path,
         workflow_name: Optional[str],
-        text: str,
     ) -> str:
-        """Bind both YAML cache layers to root content, even across restored mtimes."""
-        key_data = json.dumps(
-            [str(yaml_path.resolve()), workflow_name, yaml_path.stat().st_mtime_ns]
-        )
-        digest = hashlib.sha256(key_data.encode())
-        digest.update(text.encode())
-        return digest.hexdigest()
+        """Generate cache key for YAML file compilation.
+
+        .. note::
+            The cache key currently includes only the main YAML file's
+            mtime.  Workflows that use ``$ref`` to include external node
+            definitions (resolved in ``yaml_loader._expand_refs``) will
+            **not** be invalidated when those referenced files change.
+            Incorporating ``$ref`` mtimes would require pre-parsing the
+            YAML before generating the cache key, creating a circular
+            dependency with the compilation cache.
+
+        TODO: To support ``$ref`` cache invalidation, consider a
+        two-phase approach: (1) quick-scan the raw YAML text for
+        ``$ref:`` patterns, resolve file paths, and collect their
+        mtimes before hashing; or (2) store the set of referenced file
+        paths after first compilation and verify their mtimes on
+        subsequent cache lookups.
+        """
+        try:
+            mtime = yaml_path.stat().st_mtime
+        except OSError:
+            mtime = 0
+
+        key_data = f"{yaml_path.resolve()}:{workflow_name or ''}:{mtime}"
+        return hashlib.sha256(key_data.encode()).hexdigest()
 
     def _generate_content_cache_key(
         self,
@@ -1096,10 +1128,7 @@ class UnifiedWorkflowCompiler:
     ) -> str:
         """Generate cache key for definition compilation."""
         # Use definition's serialized form for key
-        # Node declaration order breaks ties in a static plan.
-        key_data = json.dumps(
-            definition.to_dict(), sort_keys=not definition.all_predecessors, default=str
-        )
+        key_data = json.dumps(definition.to_dict(), sort_keys=True, default=str)
         return hashlib.sha256(key_data.encode()).hexdigest()
 
     def _definition_callable_fingerprint(self, definition: "WorkflowDefinition") -> str:
@@ -1132,29 +1161,42 @@ class UnifiedWorkflowCompiler:
         key_data = ":".join(key_parts)
         return hashlib.sha256(key_data.encode()).hexdigest()
 
-    _REF_PATTERN = re.compile(
-        r"""^[ \t]*(?:-[ \t]+)?\$ref:[ \t]*["']?([\w./-]+)(?:#[\w-]+)?["']?[ \t]*$""", re.MULTILINE
-    )
+    _REF_PATTERN = re.compile(r"\$ref:\s*['\"]?([^'\"\s#]+)")
 
-    def _hash_ref_files(self, yaml_path: Path, refs: list[str]) -> Optional[str]:
-        """Fingerprint simple file references without reading outside the loader root."""
-        if not refs:
+    def _hash_ref_files(self, yaml_path: Path) -> str:
+        """Content-hash every ``$ref``-expanded file a YAML workflow points at.
+
+        Quick-scans the raw text for ``$ref:`` targets (single level — the
+        loader's ``_resolve_ref`` doesn't itself recursively expand refs
+        inside a referenced file, so one scan of the root file is enough)
+        instead of parsing, so this stays cheap enough to run on every
+        compiled-graph cache lookup. Content, not mtime: mtime is unreliable
+        across checkouts/clones (co-design review's 72% false-stale finding).
+        """
+        try:
+            text = yaml_path.read_text()
+        except OSError:
             return ""
 
-        root = yaml_path.parent.resolve()
+        refs = sorted(set(self._REF_PATTERN.findall(text)))
+        if not refs:
+            # No $ref present: an empty string, distinct from any real
+            # digest (including hashlib.sha256().hexdigest() on zero
+            # updates), so callers can cheaply test "has refs at all".
+            return ""
+
         hasher = hashlib.sha256()
-        for ref in sorted(set(refs)):
-            # The loader decides whether the selected workflow needs this
-            # reference. A failed scan must never read or populate the cache.
+        for ref in refs:
+            candidate = Path(ref)
+            if not candidate.is_absolute():
+                candidate = yaml_path.parent / candidate
             try:
-                resolved = (root / ref).resolve()
-                if not resolved.is_relative_to(root) or not resolved.is_file():
-                    return None
+                resolved = candidate.resolve()
                 content = resolved.read_bytes()
             except OSError:
-                return None
-            hasher.update(json.dumps(str(resolved)).encode())
-            hasher.update(hashlib.sha256(content).digest())
+                continue
+            hasher.update(str(resolved).encode())
+            hasher.update(content)
         return hasher.hexdigest()
 
     def _get_cached_graph(self, key: str) -> Optional[Tuple["CompiledGraph", "WorkflowDefinition"]]:
