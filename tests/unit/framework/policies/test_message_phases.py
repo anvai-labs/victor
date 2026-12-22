@@ -255,3 +255,51 @@ async def test_gate_context_provider_failure_blocks():
     assert result.allowed is False
     assert result.content == ""
     assert result.blocked_by == "policy_context"
+
+
+class TestReplyHold:
+    """Which configured rules require a reply to be complete before it is shown."""
+
+    @staticmethod
+    def _holds(*policies):
+        from victor.agent.services.chat_runtime_services import ChatGovernance
+
+        return ChatGovernance(gate=MessagePolicyGate(PolicyEngine(list(policies)))).holds_response()
+
+    def test_reply_rules_hold_and_message_only_rules_do_not(self):
+        assert self._holds(RedactContentPolicy(["secret"]))
+        assert self._holds(BlockPatternPolicy(["x"], phases={Phase.RESPONSE}))
+        assert not self._holds(BlockPatternPolicy(["x"], phases={Phase.REQUEST}))
+        assert not self._holds()
+
+    def test_one_reply_rule_among_others_holds(self):
+        assert self._holds(
+            BlockPatternPolicy(["x"], phases={Phase.REQUEST}), RedactContentPolicy(["secret"])
+        )
+
+    @pytest.mark.parametrize("phases", [None, ["response"], {"response"}])
+    def test_unreadable_phases_hold(self, phases):
+        policy = BlockPatternPolicy(["x"], phases={Phase.REQUEST})
+        policy.phases = lambda: phases
+        assert self._holds(policy)
+
+    def test_failing_phases_hold(self):
+        policy = BlockPatternPolicy(["x"], phases={Phase.REQUEST})
+
+        def fail():
+            raise RuntimeError("unavailable")
+
+        policy.phases = fail
+        assert self._holds(policy)
+
+    def test_only_an_explicit_no_releases_the_hold(self):
+        from types import SimpleNamespace
+
+        from victor.agent.services.chat_runtime_services import ChatGovernance
+
+        assert not ChatGovernance().holds_response()
+        assert ChatGovernance(gate=SimpleNamespace()).holds_response()
+        assert ChatGovernance(gate=SimpleNamespace(inspects_response=lambda: None)).holds_response()
+        assert not ChatGovernance(
+            gate=SimpleNamespace(inspects_response=lambda: False)
+        ).holds_response()
