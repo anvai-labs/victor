@@ -151,6 +151,9 @@ coding-compaction = "victor_coding.protocols:CodingCompactionProvider"
 include = ["victor_coding*"]
 exclude = ["tests*", "docs*", "native*"]
 
+[tool.setuptools.package-data]
+"victor_coding.workflows" = ["*.yaml"]
+
 [tool.black]
 line-length = 100
 target-version = [

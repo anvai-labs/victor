@@ -116,6 +116,9 @@ packages = [
     "victor_devops.workflows",
 ]
 
+[tool.setuptools.package-data]
+"victor_devops.workflows" = ["*.yaml"]
+
 [tool.black]
 line-length = 100
 target-version = [

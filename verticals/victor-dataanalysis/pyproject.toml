@@ -85,6 +85,9 @@ packages = [
     "victor_dataanalysis.workflows",
 ]
 
+[tool.setuptools.package-data]
+"victor_dataanalysis.workflows" = ["*.yaml"]
+
 [tool.black]
 line-length = 100
 target-version = [
