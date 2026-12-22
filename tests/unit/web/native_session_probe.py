@@ -123,7 +123,7 @@ async def wire_system(
 
 
 @dataclass(frozen=True)
-class Observation:
+class ObservedStream:
     outcome: str
     transport: str
     data: bytes
@@ -131,7 +131,7 @@ class Observation:
 
 async def observe_body(
     response: httpx.Response, *, seconds: float = 10, max_bytes: int = 256 * 1024
-) -> Observation:
+) -> ObservedStream:
     """Read one open response. The caller owns its HTTP context and any next action."""
     assert response.status_code == 200
     assert response.headers["content-type"].partition(";")[0] == "text/event-stream"
@@ -163,7 +163,7 @@ async def observe_body(
         )
     except httpx.TransportError:
         transport = "transport_error"
-    return Observation(receiver.finish(), transport, bytes(data))
+    return ObservedStream(receiver.finish(), transport, bytes(data))
 
 
 async def open_session(client: httpx.AsyncClient) -> tuple[str, str]:

@@ -201,7 +201,7 @@ class Agent:
         model: Optional[str] = None,
         *,
         temperature: float = 0.7,
-        max_tokens: int = 4096,
+        max_tokens: Optional[int] = None,
         tools: ToolsInput = None,
         thinking: bool = False,
         airgapped: bool = False,
@@ -224,7 +224,9 @@ class Agent:
                 If omitted, uses the active profile/default settings.
             model: Model identifier. If None, uses provider/profile default.
             temperature: Sampling temperature (0.0 to 1.0)
-            max_tokens: Maximum tokens to generate
+            max_tokens: Maximum tokens to generate. None (the default) uses the selected
+                profile's ``max_tokens``, or 4096 when the profile sets none. An explicit
+                value always wins.
             tools: ToolSet, list of tool names, or None to retain runtime defaults.
                 Use ToolSet.from_categories() for categories. Explicit scopes
                 must leave at least one registered tool; empty scopes fail closed.
