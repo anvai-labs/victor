@@ -53,6 +53,7 @@ import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Type
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
@@ -401,6 +402,32 @@ class ZAIConfig(ProviderConfigStrategy):
 # =============================================================================
 
 
+def _report_route(
+    provider: str,
+    gateway: Optional[Dict[str, Any]],
+    base_url: Any,
+    profile_overrides: Optional[Dict[str, Any]],
+    configured_gateway: bool,
+) -> None:
+    """Log one secret-free line naming the route, its host and the rung that decided it.
+
+    Route resolution ladder (lowest wins last): absent configuration (lib mode) <
+    ``~/.victor/profiles.d`` < ``profiles.yaml`` ``providers:`` < profile extras < session
+    overrides. Only host names are logged; gateway blocks and keys never are.
+    """
+    explicit = bool(profile_overrides) and "gateway" in profile_overrides
+    if gateway:
+        mode, host = "gateway", urlsplit(str(gateway.get("url") or "")).netloc
+        source = "profile or session override" if explicit else "configuration"
+    else:
+        mode, host = "lib", urlsplit(str(base_url or "")).netloc
+        if explicit and configured_gateway:
+            source = "session override (configured gateway ignored)"
+        else:
+            source = "session override" if explicit else "default"
+    logger.info("route: %s -> %s (provider=%s; decided by %s)", mode, host or "?", provider, source)
+
+
 def _normalize_gateway_root(url: str) -> str:
     """Canonicalize a configured gateway URL to its ROOT (no /v1, no /v1beta).
 
@@ -597,6 +624,7 @@ class ProviderConfigRegistry:
             provider_config = settings.load_provider_config(resolved)
             if provider_config:
                 base_settings.update(unwrap_secrets(provider_config.model_dump(exclude_none=True)))
+            configured_gateway = base_settings.get("gateway") is not None
 
             # A gateway is complete before any direct account, endpoint strategy,
             # secret backend or discovery probe. Retain the profile's existing
@@ -614,6 +642,13 @@ class ProviderConfigRegistry:
                 from victor.providers.gateway_contract import validate_gateway_auth
 
                 validate_gateway_auth(gateway_settings["gateway"], resolved)
+                _report_route(
+                    resolved,
+                    gateway_settings["gateway"],
+                    None,
+                    profile_overrides,
+                    configured_gateway,
+                )
                 return gateway_settings
 
             # Settings supplies a lazy resolver so an unrelated named upstream
@@ -647,16 +682,18 @@ class ProviderConfigRegistry:
             # Get strategy
             strategy = self._strategies.get(resolved)
             if strategy:
-                return strategy.get_settings(settings, base_settings)
-
-            # Fallback to DefaultProviderConfig for simple API key providers
-            if provider in DEFAULT_PROVIDER_ENDPOINTS:
+                result = strategy.get_settings(settings, base_settings)
+            elif provider in DEFAULT_PROVIDER_ENDPOINTS:
                 logger.debug(f"Using default config strategy for provider '{provider}'")
-                return DefaultProviderConfig(provider).get_settings(settings, base_settings)
-
-            # Last resort: return base settings if no strategy
-            logger.debug(f"No config strategy for provider '{provider}', using base settings")
-            return base_settings
+                result = DefaultProviderConfig(provider).get_settings(settings, base_settings)
+            else:
+                # Last resort: base settings if no strategy
+                logger.debug(f"No config strategy for provider '{provider}', using base settings")
+                result = base_settings
+            _report_route(
+                resolved, None, result.get("base_url"), profile_overrides, configured_gateway
+            )
+            return result
 
     def list_providers(self) -> List[str]:
         """List all registered provider names."""

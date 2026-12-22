@@ -142,6 +142,9 @@ class ProviderOverrideConfig:
     timeout: Optional[int] = None
     coding_plan: bool = False
     reasoning_effort: Optional[ReasoningEffort] = None
+    # Connect directly (in-process Sandhi, "lib mode") even when a gateway is configured
+    # in profiles.yaml or ~/.victor/profiles.d. Expressed to the resolver as ``gateway: None``.
+    lib_mode: bool = False
 
     def __post_init__(self) -> None:
         validate_reasoning_effort(self.reasoning_effort)
@@ -158,6 +161,7 @@ class ProviderOverrideConfig:
                 self.timeout is not None,
                 self.coding_plan,
                 self.reasoning_effort is not None,
+                self.lib_mode,
             )
         )
 
@@ -172,6 +176,7 @@ class ProviderOverrideConfig:
         timeout: Optional[int] = None,
         coding_plan: bool = False,
         reasoning_effort: Optional[ReasoningEffort] = None,
+        lib_mode: bool = False,
     ) -> "ProviderOverrideConfig":
         """Normalize provider override flags from CLI-friendly inputs."""
         normalized_provider = provider.lower() if provider else None
@@ -200,6 +205,7 @@ class ProviderOverrideConfig:
         if not has_selection:
             normalized_auth_mode = None
             coding_plan = False
+            lib_mode = False
 
         return cls(
             provider=normalized_provider,
@@ -209,6 +215,7 @@ class ProviderOverrideConfig:
             timeout=timeout,
             coding_plan=coding_plan,
             reasoning_effort=reasoning_effort,
+            lib_mode=lib_mode,
         )
 
     def to_profile_overrides(self) -> dict[str, object]:
@@ -224,6 +231,10 @@ class ProviderOverrideConfig:
             overrides["timeout"] = self.timeout
         if self.coding_plan:
             overrides["coding_plan"] = True
+        if self.lib_mode:
+            # The rung above every configured gateway. The registry already treats an
+            # explicit null as lib mode, and the synthesized profile carries it unchanged.
+            overrides["gateway"] = None
         return overrides
 
 
@@ -443,6 +454,7 @@ class SessionConfig:
         provider_timeout: Optional[int] = None,
         coding_plan: bool = False,
         reasoning_effort: Optional[ReasoningEffort] = None,
+        lib_mode: bool = False,
         # Bayesian orchestration flags
         enable_bayesian: bool = True,
         force_bayesian: bool = False,
@@ -492,6 +504,7 @@ class SessionConfig:
             auth_mode: Override provider auth mode.
             provider_timeout: Override provider request timeout in seconds.
             coding_plan: Enable provider-specific coding-plan endpoint mode.
+            lib_mode: Connect directly instead of through a configured gateway.
 
         Returns:
             Immutable ``SessionConfig`` instance.
@@ -544,6 +557,7 @@ class SessionConfig:
                 timeout=provider_timeout,
                 coding_plan=coding_plan,
                 reasoning_effort=reasoning_effort,
+                lib_mode=lib_mode,
             ),
             bayesian=BayesianConfig.from_cli_flags(
                 enable_bayesian=enable_bayesian,

@@ -227,6 +227,7 @@ def _build_session_config(
     endpoint: Optional[str] = None,
     auth_mode: Optional[str] = None,
     coding_plan: bool = False,
+    lib_mode: bool = False,
     # Bayesian orchestration parameters
     enable_bayesian: bool = True,
     force_bayesian: bool = False,
@@ -264,6 +265,7 @@ def _build_session_config(
         endpoint=endpoint,
         auth_mode=auth_mode,
         coding_plan=coding_plan,
+        lib_mode=lib_mode,
         enable_bayesian=enable_bayesian,
         force_bayesian=force_bayesian,
         simple_threshold=simple_threshold,
@@ -1028,7 +1030,19 @@ def chat(
     coding_plan: bool = typer.Option(
         False,
         "--coding-plan",
-        help="Use coding plan endpoint (Z.AI). Routes to api.z.ai/api/coding/paas/v4/.",
+        help=(
+            "Use the Z.AI coding-plan endpoint (api.z.ai/api/coding/paas/v4/). A configured "
+            "gateway still routes the request; add --lib-mode to connect directly."
+        ),
+        rich_help_panel="Expert Auth & Compatibility",
+    ),
+    lib_mode: bool = typer.Option(
+        False,
+        "--lib-mode",
+        help=(
+            "Connect to the provider directly (in-process Sandhi) even if a gateway is "
+            "configured in profiles.yaml or ~/.victor/profiles.d. Needs --provider."
+        ),
         rich_help_panel="Expert Auth & Compatibility",
     ),
     # Smart Routing options (Phase 11 - Intelligent Provider Selection)
@@ -1195,7 +1209,7 @@ Use `victor sessions` command instead for session management.
 Advanced debugging and compatibility options:
 - **Logging**: `--observability`, `--log-events`
 - **Output**: `--show-reasoning`, `--renderer`
-- **Auth**: `--endpoint`, `--auth-mode`, `--coding-plan`
+- **Auth**: `--endpoint`, `--auth-mode`, `--coding-plan`, `--lib-mode`
 
 ## Examples
 
@@ -1402,6 +1416,7 @@ victor chat --sessionid abc123            # Resume session
                 endpoint=endpoint,
                 auth_mode=auth_mode,
                 coding_plan=coding_plan,
+                lib_mode=lib_mode,
                 enable_bayesian=enable_bayesian,
                 force_bayesian=force_bayesian,
                 simple_threshold=simple_threshold,
