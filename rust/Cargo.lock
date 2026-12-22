@@ -264,6 +264,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctrlstep-graph"
+version = "0.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ba95a859edbead56f9d3a968558954111f888e15af2f4fab9f66c510cea08b0"
+
+[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1827,6 +1833,7 @@ version = "0.35.1"
 dependencies = [
  "ahash",
  "aho-corasick",
+ "ctrlstep-graph",
  "flate2",
  "lru",
  "memchr",

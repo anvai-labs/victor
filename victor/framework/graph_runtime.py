@@ -250,11 +250,15 @@ async def _run_graph_execution_loop(
     pending_nodes = deque(routing_state["pending_nodes"][1:]) if routing_state else deque()
     visited_nodes = set(routing_state["visited_nodes"]) if routing_state else set()
 
-    def save_frontier(next_nodes: List[str]) -> None:
-        checkpoint_manager.routing_state = {
-            "pending_nodes": list(next_nodes),
-            "visited_nodes": sorted(visited_nodes),
-        }
+    # Index queued siblings without changing FIFO order. Materialize a fresh
+    # snapshot only after the checkpoint manager accepts a write.
+    if sequential_fanout:
+        queued = set(pending_nodes)
+
+        def snapshot_frontier() -> dict[str, list[str]]:
+            return {"pending_nodes": list(pending_nodes), "visited_nodes": sorted(visited_nodes)}
+
+        checkpoint_manager.snapshot_frontier = snapshot_frontier
 
     active_node: Optional[str] = None
     node_start_time = time.time()
@@ -295,7 +299,7 @@ async def _run_graph_execution_loop(
             if interrupt_handler.should_interrupt_before(current_node) and not bypass_interrupt:
                 logger.info("Interrupt before node: %s", current_node)
                 if sequential_fanout:
-                    save_frontier([current_node, *pending_nodes])
+                    pending_nodes.appendleft(current_node)
                 await checkpoint_manager.save_checkpoint(
                     thread_id, current_node, state, next_node=current_node, paused_before=True
                 )
@@ -374,10 +378,10 @@ async def _run_graph_execution_loop(
                     if (
                         target != end_node_token
                         and target not in visited_nodes
-                        and target not in pending_nodes
+                        and target not in queued
                     ):
                         pending_nodes.append(target)
-                save_frontier(pending_nodes)
+                        queued.add(target)
             interrupt_after = interrupt_handler.should_interrupt_after(current_node)
             resume_target: Optional[str] = None
             if interrupt_after:
@@ -433,6 +437,7 @@ async def _run_graph_execution_loop(
             if sequential_fanout:
                 # PERF-2: Use deque.popleft() for O(1) instead of list.pop(0) for O(n)
                 current_node = pending_nodes.popleft() if pending_nodes else end_node_token
+                queued.discard(current_node)
                 continue
 
             next_target = get_next_node(current_node, state)

@@ -269,7 +269,12 @@ class GraphCheckpointManager:
         checkpointer: Optional[CheckpointerProtocol],
         *,
         after_nodes: Optional[set[str]] = None,
+        static_order: Optional[str] = None,
+        static_successors: Optional[dict[str, str]] = None,
     ):
+        self.static_order = static_order
+        self.static_successors = static_successors
+        self.snapshot_frontier: Optional[Callable[[], dict[str, list[str]]]] = None
         self.checkpointer = checkpointer
         self.after_nodes = frozenset(after_nodes) if after_nodes is not None else None
         self.routing_state: Optional[Dict[str, Any]] = None
@@ -287,6 +292,8 @@ class GraphCheckpointManager:
         if self.checkpointer:
             checkpoint = await self.checkpointer.load(thread_id)
             if checkpoint:
+                if checkpoint.metadata.get("static_order") != self.static_order:
+                    raise ValueError("Checkpoint belongs to a different workflow order")
                 if input_state is not None and resolve_successor is not None:
                     # FEP-0032 phase 2: this input used to be silently
                     # discarded; make the discard loud and name the remedies.
@@ -300,6 +307,8 @@ class GraphCheckpointManager:
                         "position override, or use a new thread_id for a "
                         "fresh run."
                     )
+                if self.static_successors is not None:
+                    return self._resume_static(checkpoint)
                 if checkpoint.metadata.get("checkpoint_boundary") == "before":
                     self.resume_past_interrupt = checkpoint.next_node
                 self.routing_state = copy.deepcopy(checkpoint.metadata.get("sequential_frontier"))
@@ -332,6 +341,25 @@ class GraphCheckpointManager:
         if isinstance(input_state, BaseModel):
             return input_state.model_copy(deep=False), entry_point
         return deepcopy_preserving_runtime_handles(input_state), entry_point
+
+    def _resume_static(self, checkpoint: WorkflowCheckpoint) -> tuple[Any, str]:
+        """Resume only at a boundary consistent with the compiled plan."""
+        node = checkpoint.node_id
+        metadata = checkpoint.metadata
+        boundary = metadata.get("checkpoint_boundary")
+        if (
+            self.static_successors is None
+            or node not in self.static_successors
+            or "sequential_frontier" in metadata
+            or boundary not in ("before", "after")
+        ):
+            raise ValueError("Invalid static workflow checkpoint")
+        target = node if boundary == "before" else self.static_successors[node]
+        if metadata.get("next_node", target) != target:
+            raise ValueError("Invalid static workflow checkpoint successor")
+        if boundary == "before":
+            self.resume_past_interrupt = node
+        return copy.deepcopy(checkpoint.state), target
 
     @staticmethod
     def _copy_loaded_state(state: StateType) -> StateType:
@@ -423,8 +451,10 @@ class GraphCheckpointManager:
             checkpoint.metadata["checkpoint_boundary"] = "before"
         if next_node is not None:
             checkpoint.metadata["next_node"] = next_node
-        if self.routing_state is not None:
-            checkpoint.metadata["sequential_frontier"] = copy.deepcopy(self.routing_state)
+        if self.static_order is not None:
+            checkpoint.metadata["static_order"] = self.static_order
+        if self.snapshot_frontier is not None:
+            checkpoint.metadata["sequential_frontier"] = self.snapshot_frontier()
         await self.checkpointer.save(checkpoint)
         return True
 

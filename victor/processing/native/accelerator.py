@@ -398,6 +398,14 @@ class AcceleratorBenchmark:
 
 # Benchmark-based defaults (measured on Apple M-series, 2025-01)
 ACCELERATOR_BENCHMARKS: Dict[str, AcceleratorBenchmark] = {
+    # Linux x86-64, CPython 3.12. Warm compile + invoke on a 12-node join.
+    "workflow_order": AcceleratorBenchmark(
+        "workflow_order",
+        0.090,
+        0.089,
+        "python",
+        "Small static workflows (benchmark_workflow_order)",
+    ),
     # Text processing - Rust wins
     "normalize_block": AcceleratorBenchmark(
         "normalize_block", 0.21, 1.37, "rust", "Whitespace/punctuation normalization"

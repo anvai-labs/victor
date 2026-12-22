@@ -258,6 +258,11 @@ class NativeWorkflowGraphCompiler:
 
         workflow = parsed.workflow
         graph = StateGraph(WorkflowState)
+        if workflow.all_predecessors:
+            # Never drop malformed dependency edges when general validation is disabled.
+            errors = workflow.validate()
+            if errors:
+                raise ValueError("; ".join(errors))
         parallel_children = self._collect_parallel_children(workflow)
 
         for node_id, node in workflow.nodes.items():
@@ -268,7 +273,17 @@ class NativeWorkflowGraphCompiler:
                 self._add_parallel_node_group(graph, workflow, node)
                 continue
 
-            graph.add_node(node_id, self._node_executor_factory.create_executor(node))
+            executor = self._node_executor_factory.create_executor(node)
+            if workflow.all_predecessors:
+                # Some compiler factories return _error instead of raising.
+                from victor.workflows.executors.compatibility import (
+                    CompatibilityNodeExecutorFactory,
+                )
+
+                executor = CompatibilityNodeExecutorFactory.with_failure_propagation(
+                    executor, node_id=node_id
+                )
+            graph.add_node(node_id, executor)
 
         for node_id, node in workflow.nodes.items():
             if node_id in parallel_children:
@@ -312,6 +327,7 @@ class NativeWorkflowGraphCompiler:
         )
         return graph.compile(
             checkpointer=self._build_checkpointer(),
+            all_predecessors=workflow.all_predecessors,
             max_iterations=workflow.max_iterations,
             timeout=workflow.max_execution_timeout_seconds,
             interrupt_before=interrupt_before,

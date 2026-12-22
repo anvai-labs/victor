@@ -283,7 +283,7 @@ class CompiledGraphCache:
         Returns:
             True if successfully cached
         """
-        if not self._config.enabled or self._cache is None:
+        if not self._config.enabled or self._cache is None or compiled._static_order is not None:
             return False
 
         graph_hash = self._compute_graph_hash(graph)
@@ -322,6 +322,9 @@ class CompiledGraphCache:
         Returns:
             CompiledGraph (from cache or freshly compiled)
         """
+        # The structural cache key ignores declaration order and execution policy.
+        if "all_predecessors" in config_kwargs:
+            return graph.compile(checkpointer=checkpointer, **config_kwargs)
         # Try cache first
         cached = self.get(graph)
         if cached is not None:

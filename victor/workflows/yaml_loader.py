@@ -1577,27 +1577,40 @@ def load_workflow_from_dict(
     if config.base_dir:
         node_list = _expand_refs(node_list, config.base_dir)
 
+    execution_settings = data.get("execution", {}) or {}
+    all_predecessors = execution_settings.get("all_predecessors", False)
+    if not isinstance(all_predecessors, bool):
+        raise YAMLWorkflowError("execution.all_predecessors must be a boolean")
+
     # Parse nodes
     nodes: Dict[str, WorkflowNode] = {}
     for node_data in node_list:
         if "id" not in node_data:
             raise YAMLWorkflowError("Node missing required 'id' field")
 
+        for marker in ("needs", "depends_on"):
+            if marker in node_data:
+                raise YAMLWorkflowError(
+                    f"Unsupported node field {marker!r}. Set execution.all_predecessors "
+                    "to true and list this node in each predecessor's next list."
+                )
+        if all_predecessors:
+            node_id = node_data["id"]
+            if not isinstance(node_id, str) or not node_id or node_id in nodes:
+                raise YAMLWorkflowError(f"Invalid or duplicate static node ID {node_id!r}")
+            targets = node_data.get("next", [])
+            if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
+                raise YAMLWorkflowError(f"Static node {node_id!r} requires a list of next IDs")
         node = _parse_node(node_data, config)
         nodes[node.id] = node
 
-    # Auto-chain sequential nodes (like WorkflowBuilder)
-    # Connect nodes that don't have explicit "next" to the following node
-    for i, node_data in enumerate(node_list[:-1]):
-        node_id = node_data["id"]
-        node = nodes[node_id]
-        # Skip condition nodes (they use branches)
-        if isinstance(node, ConditionNode):
-            continue
-        # Auto-chain if no explicit next_nodes
-        if not node.next_nodes:
-            next_node_id = node_list[i + 1]["id"]
-            node.next_nodes.append(next_node_id)
+    # Automatic chaining is a routing convenience. Static dependencies
+    # must be explicit, including when an intermediate node is a leaf.
+    if not all_predecessors:
+        for current, following in zip(node_list, node_list[1:]):
+            node = nodes[current["id"]]
+            if not isinstance(node, ConditionNode) and not node.next_nodes:
+                node.next_nodes.append(following["id"])
 
     # Determine start node
     start_node = data.get("start_node")
@@ -1633,7 +1646,6 @@ def load_workflow_from_dict(
 
     # Parse workflow-level execution settings
     # These can be specified at workflow level or in metadata
-    execution_settings = data.get("execution", {}) or {}
     max_execution_timeout = (
         execution_settings.get("timeout")
         or execution_settings.get("max_execution_timeout_seconds")
@@ -1677,6 +1689,7 @@ def load_workflow_from_dict(
         default_node_timeout_seconds=default_node_timeout,
         max_iterations=max_iterations,
         max_retries=max_retries,
+        all_predecessors=all_predecessors,
     )
 
     # Validate

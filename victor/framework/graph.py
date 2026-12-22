@@ -208,6 +208,7 @@ class CompiledGraph(Generic[StateType]):
         state_schema: Optional[Type[StateType]] = None,
         config: Optional[GraphConfig] = None,
         strict_edges: bool = False,
+        all_predecessors: bool = False,
     ):
         """Initialize compiled graph.
 
@@ -226,7 +227,13 @@ class CompiledGraph(Generic[StateType]):
         self._state_schema = state_schema
         self._config = config or GraphConfig()
         self._strict_edges = strict_edges
-        self._sequential_fanout = any(
+        if not isinstance(all_predecessors, bool):
+            raise ValueError("all_predecessors must be a boolean")
+        self._static_successors: Optional[dict[str, str]] = None
+        self._static_order: Optional[str] = None
+        if all_predecessors:
+            self._compile_static_order()
+        self._sequential_fanout = not all_predecessors and any(
             len(edges) > 1 and all(edge.edge_type == EdgeType.NORMAL for edge in edges)
             for edges in self._edges.values()
         )
@@ -261,6 +268,59 @@ class CompiledGraph(Generic[StateType]):
             self._validator = StateValidator(schema=state_schema, strict=validation_config.strict)
         else:
             self._validator = None
+
+    def _compile_static_order(self) -> None:
+        """Lower a bounded ordinary-edge DAG to one serial successor per node."""
+        import hashlib
+        import json
+
+        from victor.processing.native.workflow import workflow_order
+
+        if len(self._nodes) > 65536 or sum(map(len, self._edges.values())) > 1048576:
+            raise ValueError("Static workflow exceeds 65536 nodes or 1048576 edges")
+        if any(isinstance(node, SubgraphNode) for node in self._nodes.values()):
+            raise ValueError("Static workflows cannot resume nested subgraph interrupts")
+        names = list(self._nodes)
+        if END in names or any(not isinstance(name, str) or not name for name in names):
+            raise ValueError("Static workflow requires nonempty node names distinct from END")
+        ids = {name: i for i, name in enumerate(names)}
+        parents: list[list[int]] = [[] for _ in names]
+        for source, edges in self._edges.items():
+            if source not in ids:
+                raise ValueError(f"Unknown workflow node {source!r}")
+            for edge in edges:
+                if edge.edge_type != EdgeType.NORMAL or not isinstance(edge.target, str):
+                    raise ValueError("all_predecessors requires ordinary edges")
+                if edge.target != END:
+                    if edge.target not in ids:
+                        raise ValueError(f"Unknown workflow node {edge.target!r}")
+                    parents[ids[edge.target]].append(ids[source])
+        order = workflow_order(parents)
+        if [names[i] for i, row in enumerate(parents) if not row] != [self._entry_point]:
+            raise ValueError("Static workflow requires one entry point")
+        # Refuse a partial or invalid plan before running any effect, including
+        # when a separately installed wheel returns incompatible data.
+        if not isinstance(order, list) or len(order) != len(names):
+            raise ValueError("Planner returned an invalid workflow order")
+        positions = [-1] * len(names)
+        previous = (-1, -1)
+        for index, node in enumerate(order):
+            if type(node) is not int or not 0 <= node < len(names) or positions[node] != -1:
+                raise ValueError("Planner returned an invalid workflow order")
+            # FIFO orders nodes by the position of their last completed parent.
+            # Nodes released together must follow declaration order.
+            release = -1
+            for parent in parents[node]:
+                if positions[parent] == -1:
+                    raise ValueError("Planner returned an invalid workflow order")
+                release = max(release, positions[parent])
+            if (release, node) <= previous:
+                raise ValueError("Planner returned an invalid workflow order")
+            previous = (release, node)
+            positions[node] = index
+        ordered = [names[i] for i in order]
+        self._static_successors = dict(zip(ordered, ordered[1:] + [END]))
+        self._static_order = hashlib.sha256(json.dumps(ordered).encode()).hexdigest()
 
     def set_debug_hook(self, hook: Optional[Any]) -> None:
         """Set debug hook for execution.
@@ -384,6 +444,8 @@ class CompiledGraph(Generic[StateType]):
         checkpoint_manager = GraphCheckpointManager(
             checkpointer=exec_config.checkpoint.checkpointer,
             after_nodes=exec_config.checkpoint.checkpoint_after_nodes,
+            static_order=self._static_order,
+            static_successors=self._static_successors,
         )
         event_emitter = GraphEventEmitter(
             graph_id=graph_id,
@@ -430,6 +492,9 @@ class CompiledGraph(Generic[StateType]):
             graph_id=graph_id,
             use_copy_on_write=use_cow,
         )
+
+        if self._static_order is not None and start_node is not None:
+            raise ValueError("Cannot override start_node for a static workflow")
 
         # Load initial state (from checkpoint or input). The successor resolver lets a
         # checkpoint taken after a completed node resume past it (FEP-0032); an explicit
@@ -504,6 +569,8 @@ class CompiledGraph(Generic[StateType]):
         Returns:
             Next node ID, a tuple of sequential successors, Send directives, or END
         """
+        if self._static_successors is not None:
+            return self._static_successors[current_node]
         edges = self._edges.get(current_node, [])
         if not edges:
             return END
@@ -843,6 +910,8 @@ class CompiledGraph(Generic[StateType]):
 
         if target is None:
             raise ValueError(f"Checkpoint '{checkpoint_id}' not found for thread '{thread_id}'.")
+        if "static_order" in target.metadata:
+            raise ValueError("Cannot replay a static workflow checkpoint by node")
         if "sequential_frontier" in target.metadata:
             raise ValueError(
                 "Cannot replay a sequential fan-out checkpoint by node; "
@@ -1075,6 +1144,8 @@ class StateGraph(Generic[StateType]):
         self,
         checkpointer: Optional[CheckpointerProtocol] = None,
         strict_edges: bool = False,
+        *,
+        all_predecessors: bool = False,
         **config_kwargs: Any,
     ) -> CompiledGraph[StateType]:
         """Compile the graph for execution.
@@ -1085,6 +1156,8 @@ class StateGraph(Generic[StateType]):
             checkpointer: Optional checkpointer for persistence
             strict_edges: If True, raise EdgeResolutionError when a conditional
                 edge doesn't match any case instead of falling through to END.
+            all_predecessors: Require each ordinary-edge prerequisite to finish
+                before its dependent runs. Static acyclic graphs only.
             **config_kwargs: Additional config options
 
         Returns:
@@ -1114,6 +1187,7 @@ class StateGraph(Generic[StateType]):
             state_schema=self._state_schema,
             config=config,
             strict_edges=strict_edges,
+            all_predecessors=all_predecessors,
         )
         if self._state_merger is not None:
             compiled._state_merger = self._state_merger
