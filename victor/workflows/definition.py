@@ -280,7 +280,8 @@ class TeamStepWorkflow(WorkflowNode):
         merge_strategy: How to merge team state ("dict", "list", "custom")
         merge_mode: Conflict resolution mode ("team_wins", "graph_wins", etc.)
         output_key: Key to store team result
-        continue_on_error: Whether to continue if team fails
+        continue_on_error: Whether to continue if team fails. Ignored when the
+            workflow sets all_predecessors, which stops on any failure.
         shared_context: Initial context for team
         max_iterations: Maximum team iterations
         total_tool_budget: Total tool calls across all members

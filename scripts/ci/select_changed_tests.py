@@ -561,6 +561,7 @@ RELATED_TESTS = {
     ),
     # Graph primitives: Send/edge dataclasses and the typed fan-out budget
     # error are pinned by the graph execution owners (no primitives mirror).
+    "victor/framework/graph_static.py": ("tests/unit/framework/test_static_workflow_order.py",),
     "victor/framework/graph_primitives.py": (
         "tests/unit/framework/test_graph.py",
         "tests/unit/framework/test_graph_execution.py",
