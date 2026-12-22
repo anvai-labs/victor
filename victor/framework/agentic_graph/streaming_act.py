@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 from types import SimpleNamespace
-from typing import Any, AsyncIterator, Literal, Optional, Tuple
+from typing import Any, AsyncIterator, Coroutine, Literal, Optional, Tuple
 
 from victor.core.async_utils import aclosing_if_supported
 from victor.framework.loop.guards import LoopGuards
@@ -22,6 +22,17 @@ from victor.framework.loop.guards import LoopGuards
 BridgeItem = Tuple[Literal["chunk", "event"], Any]
 
 _END: Any = object()
+
+
+def _task_in_context(
+    work: Coroutine[Any, Any, Any], context: Optional[contextvars.Context]
+) -> asyncio.Task[Any]:
+    """Start ``work`` in ``context`` once the caller waits.
+
+    The loop's task factory is not used: an eager one, as Textual installs, starts the
+    task at once, inside a context that is still in use, and the task never finishes.
+    """
+    return asyncio.Task(work, loop=asyncio.get_running_loop(), context=context)
 
 
 class StreamingActBridge:
@@ -41,7 +52,7 @@ class StreamingActBridge:
         consumer's, as a plain async generator would, so the turn id it sets and the
         run guards are visible on both sides.
         """
-        turn = asyncio.get_running_loop().create_task(self._run_turn(state), context=self._context)
+        turn = _task_in_context(self._run_turn(state), self._context)
         return await turn
 
     async def _run_turn(self, state: Any) -> Any:
@@ -83,7 +94,7 @@ class StreamingActBridge:
 
         current = asyncio.current_task()
         self._context = current.get_context() if current is not None else None
-        task = asyncio.get_running_loop().create_task(pump(), context=self._context)
+        task = _task_in_context(pump(), self._context)
         task.add_done_callback(lambda _task: self._items.put_nowait((_END, None)))
         try:
             while True:

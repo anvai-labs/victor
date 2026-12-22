@@ -6,6 +6,7 @@
 
 import asyncio
 import contextvars
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -185,3 +186,28 @@ async def test_context_is_shared_with_the_consumer():
     assert turn_id.get() == "t1"
     assert seen == [guards]
     assert current_guards() is None
+
+
+def test_a_loop_that_starts_tasks_at_once_does_not_hang_the_turn():
+    """Textual sets such a task factory; its app then never showed an answer."""
+    turn_id = contextvars.ContextVar("turn_id", default=None)
+    results = []
+
+    class Port(_Port):
+        async def stream_turn_act(self, **kwargs):
+            turn_id.set("t1")
+            async for chunk in super().stream_turn_act(**kwargs):
+                yield chunk
+
+    async def turns():
+        asyncio.get_running_loop().set_task_factory(asyncio.eager_task_factory)
+        bridge = StreamingActBridge(Port())
+        items = await _collect(bridge, _graph(bridge, turns=2))
+        results.append(([kind for kind, _ in items], turn_id.get()))
+
+    # In a thread of its own, because the old behaviour never ended.
+    thread = threading.Thread(target=lambda: asyncio.run(turns()), daemon=True)
+    thread.start()
+    thread.join(timeout=10)
+
+    assert results == [(["chunk", "chunk", "event"] * 2, "t1")]
