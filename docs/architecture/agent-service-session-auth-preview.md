@@ -90,6 +90,13 @@ no anonymous/auth-query alternative. They do not verify keys, claims, grants,
 reverse proxies or Kanidm. Reported status precedence is a design requirement,
 not tested hosted authorization.
 
+The [isolated nginx trace](agent-service-session-conformance.md) shows why the
+application must still inspect a single combined field: that image rejected
+duplicate fields before ASGI, forwarded the comma-combined field, and preserved
+two response challenges. Early ingress refusal is not an application-owned
+Problem and must not trigger credential fallback. This evidence covers only
+that pinned loopback HTTP hop, not a supported proxy or TLS topology.
+
 Before exposure, qualify raw/combined headers through the supported proxy and
 both credential paths; check the same absent/foreign result even if a real
 foreign target is busy, and no constructor, model or tool dispatch on denial.

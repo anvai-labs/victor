@@ -398,8 +398,8 @@ edit. A mock test is not live provider or C5 evidence.
   pin authenticated client profiles (VAS-05a) and the terminal/claim handoff contract
   (VAS-04/06/10) against real boundaries before approving any public binding.
   No route registration, SDK generation, hosted or recovery acceptance.
-- **VAS-05/06-session-boundary-preview — LOCAL_PASS** (owner: coding agent,
-  `docs/session-auth-stream-preview`, baseline `d34f1842d`): one unmounted packet
+- **VAS-05/06-session-boundary-preview — PREVIEW PUBLISHED** ([#2119](https://github.com/anvai-labs/victor/pull/2119),
+  `b0360ea60`, 2026-12-22; no binding approval): one unmounted packet
   for [native credential selection](agent-service-session-auth-preview.md) before
   admission and [SSE outcomes](agent-service-session-stream-preview.md) after it.
   ASGI duplicate/coalesced header and challenge probes, legacy EOF/UTF-8 and
@@ -407,8 +407,25 @@ edit. A mock test is not live provider or C5 evidence.
   oracle. Adversarial review tightened verifier outage/scope ordering,
   credential namespace isolation, and additive unknown-frame handling.
   187 preview/legacy boundary/dispatch, 264 selected/guard checks; FEP, OpenAPI
-  and docs/link validation passed. Next: exact review, one hosted cycle and separate approval
-  of concrete bindings. No routes, SDK, or browser/WS/recovery acceptance.
+  and docs/link validation passed. Three scoped commits shared one hosted cycle.
+  GLM-5.4 auth/stream lenses and final exact review covered `72af90e6f` against
+  `d34f1842d` (same model). [CI/changed-file/FEP](https://github.com/anvai-labs/victor/actions/runs/50941897963)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50941897973)
+  passed, and [post-merge verification](https://github.com/anvai-labs/victor/pull/2119#issuecomment-7932895642)
+  confirmed identical trees. Next: review the proposed `VictorKey` binding and
+  v2 SSE terminal contract, then qualify profile/proxy freshness, the unadopted
+  claim, and real client framing separately. No routes, SDK, or browser/WS/recovery
+  acceptance.
+- **VAS-05/06-session-conformance — LOCAL_PASS** (owner: coding agent,
+  `test/session-boundary-conformance`, baseline `b0360ea60`): [one conformance
+  packet](agent-service-session-conformance.md) for loopback nginx, pre-adoption
+  claim cancellation and actual Node fetch bytes. Review-only oracles show
+  response-only cleanup misses the pre-adoption gap, and lenient terminal
+  inference fails on unframed tails, duplicate decoded names, later terminals,
+  and late bad UTF-8. 193 boundary/dispatch tests passed including opt-in nginx;
+  239 selected/guard tests passed with the opt-in image absent (one skip).
+  FEP/doc/link/hygiene gates passed. Next: exact review, one hosted cycle, and
+  scope binding review separately. No new runtime routes, verifier, or SDK.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
