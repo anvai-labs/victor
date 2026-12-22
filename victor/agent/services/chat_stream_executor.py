@@ -23,7 +23,17 @@ from victor.agent.services.tool_selection_runtime import (
 import re
 from dataclasses import dataclass
 import asyncio
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Protocol
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Protocol,
+)
 
 from victor.agent.services.chat_runtime_services import (
     ChatRuntimeServices,
@@ -48,7 +58,10 @@ from victor.agent.services.tool_progress import batch_all_rejected
 from victor.providers.usage_accounting import accumulate_usage
 from victor.core.provider_messages import CompletionResponse, StreamChunk
 from victor.agent.services.turn_execution_runtime import TurnDisposition, TurnResult
-from victor.agent.streaming.tool_execution import ToolExecutionResult
+
+if TYPE_CHECKING:
+    # The streaming package imports the services package, so this stays type-only.
+    from victor.agent.streaming.tool_execution import ToolExecutionResult
 
 logger = logging.getLogger(__name__)
 

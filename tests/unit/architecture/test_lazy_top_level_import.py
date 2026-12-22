@@ -123,11 +123,20 @@ assert victor.agent is agent_pkg  # mock.patch("victor.agent...") depends on thi
 # - victor.core.verticals.package_schema: vertical-validation CI entry
 # - victor.classification: cycle via framework.task.complexity
 # - victor.protocols: cycle via agent.runtime_intelligence_pipeline
+# The lazy victor.agent facade no longer enters through the orchestrator either:
+# - response_completer and planning: cycle via the agent services package
+# - streaming: cycle via services.chat_stream_executor
 _DIRECT_ENTRY_MODULES = [
     "victor.core.verticals.package_schema",
     "victor.core.verticals",
     "victor.classification",
     "victor.protocols",
+    "victor.agent.response_completer",
+    "victor.agent.planning.base",
+    "victor.agent.streaming",
+    "victor.agent.services.chat_stream_executor",
+    "victor.agent.services.turn_execution_runtime",
+    "victor.ui.slash.commands.status",
 ]
 
 
