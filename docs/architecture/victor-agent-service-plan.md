@@ -434,15 +434,40 @@ edit. A mock test is not live provider or C5 evidence.
   members and pre-adoption claim ownership. A live scoped owner, production
   verifier/ingress qualification and incremental SDK/IDE decoder remain
   separate. No new runtime routes, verifier, or SDK.
-- **VAS-05/06-native-binding-readiness — LOCAL_PASS** (owner: coding agent,
-  `test/session-binding-readiness`, baseline `47b1193fa`): [B1–B4 decision
-  request](agent-service-session-native-binding-review.md) limits the first
-  candidate to native authenticated loopback. Actual FastAPI routing with an
-  injected barrier reproduced the uninvoked response gap; a finite incremental
-  reference classified all splits in fifteen fixtures, with RED/GREEN corrections
-  at the exact record-buffer limit and on version rounding. Next: requalify the
-  exact patch in one hosted cycle, then ask for a recorded B1–B4 decision. No approved binding or
-  production runtime change.
+- **VAS-05/06-native-binding-readiness — FIXTURE ONLY APPROVED**
+  ([#2121](https://github.com/anvai-labs/victor/pull/2121), `a017c28e5`,
+  2026-12-22): [B1–B4 decision packet](agent-service-session-native-binding-review.md)
+  scopes a native authenticated loopback fixture. Actual FastAPI routing with
+  an injected barrier reproduced the uninvoked response gap; the finite
+  incremental reference classified all splits in fifteen fixtures, with
+  RED/GREEN fixes at the exact buffer limit and for numeric version rounding.
+  Local: 212 affected (opt-in nginx included), 253 selected/guards, 43,308
+  collected; formatting, FEP/docs/links/hygiene passed. GLM-5.4 quota-blocked;
+  authorized fresh GPT-6.2 Sol same-model final review passed `a0679baa6`
+  against `47b1193fa`. One hosted cycle: [CI](https://github.com/anvai-labs/victor/actions/runs/50962606879),
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50962606893),
+  and [tree verification](https://github.com/anvai-labs/victor/pull/2121#issuecomment-7935917116).
+  The [recorded B1–B4 decision](https://github.com/anvai-labs/victor/discussions/2116#discussioncomment-20612887)
+  authorizes implementation and qualification in an unexposed fixture only.
+  No approval to mount, deploy, release, or generate SDKs.
+- **VAS-05/06-native-fixture — LOCAL_PASS** (owner: coding agent,
+  `test/native-session-fixture`, baseline `a017c28e5`): [unexposed fixture](agent-service-session-native-fixture.md)
+  uses the real revisioned store and SSE response owner with a scripted
+  read-only runtime. RED/GREEN for owned reservation/claim, legacy exclusion,
+  revocation during first send and retirement at ASGI shutdown. Fresh-context
+  review found late startup publication and a split shutdown cutoff; barrier-driven
+  RED/GREEN tests now pin one reservation/publication/refusal fence. Partial
+  reset failure retires the runtime rather than returning false readiness;
+  empty observations count against the stream work allowance, and authority
+  checks cover router-generated paths. Cancelled startup cannot publish late,
+  and cancelled close retains capacity and reports uncertainty. A cooperative
+  stop preserves already-running iterator cleanup; unconfirmed cleanup
+  quarantines the claim. Startup and reset HTTP deadlines do not abandon their
+  cleanup owner or return its capacity. The live create request alone publishes
+  the prepared runtime; cancellation or observed disconnect before handoff leaves
+  startup cleanup responsible. 141 focused store/web/SSE tests passed.
+  Next: final exact review and one hosted cycle.
+  No product routes, real-provider qualification or deployment.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
