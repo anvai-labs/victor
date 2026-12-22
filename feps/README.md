@@ -62,6 +62,7 @@ The older `docs/feps/` 0001/0002 documents form a separate historical series.
 | [FEP-0050](fep-0050-durable-turn-records-and-single-turn-evaluation.md) | Durable ACT records, shared turn evaluation, and project-scoped workflow checkpoints | Draft |
 | [FEP-0051](fep-0051-static-workflow-order.md) | Static workflow prerequisite order | Accepted |
 | [FEP-0052](fep-0052-shared-rust-core.md) | Shared Rust core with thin hosts | Accepted |
+| [FEP-0053](fep-0053-typed-reply-stream.md) | Typed reply stream | Accepted |
 
 ## Submit or Update a Proposal
 
