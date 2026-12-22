@@ -59,6 +59,7 @@ Status is the governance state of the *decision*. Implementation is the observed
 | [ADR-035](035-fail-closed-sandbox-posture.md) | Fail-closed sandbox posture by default — `required` derivation, explicit escape hatch, bwrap seccomp/egress hardening, Seatbelt deny-default allowlist, container quality bar promoted to core | Proposed | FOU-S1a/S1b/S2 pending (FOU ledger) | 2026-11-16 |
 | [ADR-036](036-flag-graduation-defaults-policy.md) | Flag graduation to defaults — evidence-gated promotion/demotion via the EVR-5 acceptance harness, opt-out + negative test per flip, executor-parity exception; current queue table | Proposed | FOU-S4 pending (FOU ledger) | 2026-11-16 |
 | [ADR-037](037-untrusted-content-containment.md) | Untrusted-content containment at the context boundary — provenance envelopes with canary tokens, deterministic canary blocking as fail-closed floor, classifier screen, verdicts feed tool reputation | Proposed | FOU-S3a–d pending (FOU ledger) | 2026-11-16 |
+| [ADR-038](038-workflow-execution-boundaries.md) | Workflow authoring, execution, batching and durability boundaries | Proposed | TD-30 | 2026-12-22 |
 
 ## External ADR series (cross-repo)
 
@@ -99,7 +100,7 @@ When making a significant architectural decision:
 
 1. Copy the [template](000-template.md)
 2. Fill in all sections
-3. Use the next sequential number (next free: **ADR-035**)
+3. Use the next sequential number (next free: **ADR-039**)
 4. Update this index (both tables if cross-repo)
 5. Submit for review
 
