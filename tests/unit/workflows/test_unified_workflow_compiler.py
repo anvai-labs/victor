@@ -974,6 +974,8 @@ workflows:
         class Forwarding:
             """Forwards attributes from the method it wraps, as decorators can."""
 
+            __class__ = property(lambda self: type(self._wrapped))
+
             def __init__(self, wrapped):
                 self._wrapped = wrapped
 
