@@ -243,8 +243,13 @@ def test_a_turn_that_handled_a_credential_stores_no_tool_data(echo, where):
     assert "hunter2pw" not in record.model_dump_json()
     assert "password" not in record.model_dump_json()  # the checkpoint refuses the name too
     assert record.tool_results == [
-        {"name": "login", "success": False, "result": "[not stored]"},
-        {"name": "read", "success": True, "result": "[not stored]"},
+        {
+            "name": "login",
+            "success": False,
+            "result": "[not stored]",
+            "arguments_unavailable": True,
+        },
+        {"name": "read", "success": True, "result": "[not stored]", "arguments_unavailable": True},
     ]
     assert record.response.tool_calls == [{"id": "c1", "name": "login"}]
     assert record.content == "ok"  # callers show the answer from this record
@@ -257,7 +262,7 @@ def test_a_strict_projection_still_refuses_a_credential():
 
 
 @pytest.mark.parametrize(
-    "field", [{"password": ""}, {"password": None}, {"credentials": False}, {"raw_response": "x"}]
+    "field", [{"password": ""}, {"password": None}, {"credentials": 0}, {"raw_response": "x"}]
 )
 def test_an_empty_credential_or_raw_response_does_not_withhold_the_result(field):
     record = TurnRecord.from_turn_result(
@@ -275,4 +280,86 @@ def test_a_result_that_cannot_be_read_is_stored_as_facts():
         _running_turn({"name": "read", "success": True, "result": loop}), omit=True
     )
 
-    assert record.tool_results == [{"name": "read", "success": True, "result": "[not stored]"}]
+    assert record.tool_results == [
+        {"name": "read", "success": True, "result": "[not stored]", "arguments_unavailable": True}
+    ]
+
+
+def _credential_object():
+    from dataclasses import make_dataclass
+
+    return make_dataclass("Login", ["user", "password"])("bob", "hunter2pw")
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        pytest.param(_credential_object(), id="dataclass"),
+        pytest.param(__import__("types").MappingProxyType({"password": "hunter2pw"}), id="proxy"),
+        pytest.param({"password": "hunter2pw"}.values(), id="dict view"),
+    ],
+)
+def test_an_object_that_cannot_be_checked_withholds_the_tool_text(held):
+    """The object became a harmless marker while its text beside it was kept."""
+    record = TurnRecord.from_turn_result(
+        _running_turn({"raw_output": {"login": held}, "result": str(held)}), omit=True
+    )
+
+    assert "hunter2pw" not in record.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        '{"password": "hunter2pw"',
+        "{'password': 'hunter2pw'}",
+        '"{\\"password\\": \\"hunter2pw\\"}"',
+    ],
+)
+def test_arguments_that_cannot_be_read_are_not_stored(arguments):
+    turn = _running_turn(tool_calls=[{"id": "c1", "name": "login", "arguments": arguments}])
+
+    assert "hunter2pw" not in TurnRecord.from_turn_result(turn, omit=True).model_dump_json()
+
+
+@pytest.mark.parametrize("arguments", [{1: "a", "b": "c"}, {"x": ["deep"]}])
+def test_odd_arguments_do_not_end_the_run(arguments):
+    nested = arguments.get("x")
+    for _ in range(3000 if nested else 0):
+        nested = [nested]
+    if nested:
+        arguments["x"] = nested
+
+    record = TurnRecord.from_turn_result(
+        _running_turn(tool_calls=[{"id": "c1", "name": "read", "arguments": arguments}]), omit=True
+    )
+
+    assert record.response.tool_calls[0]["name"] == "read"
+
+
+def test_a_deterministic_answer_keeps_only_its_heading():
+    turn = _running_turn({"args": {"password": "hunter2pw"}}, content="Ran a command\n\nhunter2pw")
+    turn.response.metadata = {"deterministic_tool_execution": True}
+
+    assert TurnRecord.from_turn_result(turn, omit=True).content == "Ran a command"
+
+
+def test_a_receipt_says_when_its_arguments_were_withheld():
+    """A caller must not read a withheld call as a call without arguments."""
+    from types import SimpleNamespace
+
+    from victor.agent.services.post_loop_recovery import response_metadata
+
+    turn = _running_turn(
+        {"name": "write", "success": False, "skipped": True, "outcome_kind": "blocked"}
+        | {"args": {"password": "hunter2pw"}}
+    )
+    action = TurnRecord.from_turn_result(turn, omit=True).to_turn_result()
+    steps = [SimpleNamespace(action_result=action)]
+    loop = SimpleNamespace(iterations=steps, final_state={}, success=False)
+
+    metadata = response_metadata(None, loop, iterations=1, error=None)
+
+    (receipt,) = metadata["agentic_loop_tool_calls"]
+    assert receipt["arguments_unavailable"] is True and receipt["arguments"] == {}
+    assert receipt["outcome_kind"] == "blocked"

@@ -126,7 +126,7 @@ def response_metadata(
                 "arguments": snapshot,
                 "success": result.get("success") is True,
             }
-            if snapshot_error:
+            if snapshot_error or result.get("arguments_unavailable"):
                 fact["arguments_unavailable"] = True
             for key in ("error", "skipped", "outcome_kind", "block_source", "retryable"):
                 if key in result:
