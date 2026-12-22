@@ -2132,7 +2132,10 @@ class AgenticLoop(TopologyPlanningMixin):
             success=success,
             response=getattr(action_result, "response", None),
             has_tool_evidence=has_tool_evidence,
+            tools_refused=bool(getattr(action_result, "all_tools_blocked", False)),
         )
+        if kind == "report":
+            return {"kind": kind, "reason": reason, "refused": action_result}
         if kind not in ("synthesize", "complete"):
             return None
         return {"kind": kind, "reason": reason}

@@ -53,6 +53,7 @@ from victor.providers.base import (
 )
 from victor.providers.logging import ProviderLogger
 from victor.providers.openai_compat import iter_provider_sse_chunks
+from victor.providers.tool_call_reader import finish_tool_calls
 
 # Vertex AI models available
 VERTEX_MODELS = {
@@ -514,7 +515,7 @@ class VertexAIProvider(BaseProvider):
         return CompletionResponse(
             content=text_content,
             role="assistant",
-            tool_calls=tool_calls if tool_calls else None,
+            tool_calls=finish_tool_calls(tool_calls, candidate.get("finishReason")),
             stop_reason=candidate.get("finishReason", "").lower(),
             usage=usage,
             model=model,
@@ -548,9 +549,9 @@ class VertexAIProvider(BaseProvider):
                     }
                 )
 
-        final_tool_calls = None
-        if finish_reason and accumulated_tool_calls:
-            final_tool_calls = accumulated_tool_calls.copy()
+        final_tool_calls = (
+            finish_tool_calls(accumulated_tool_calls, finish_reason) if finish_reason else None
+        )
 
         return StreamChunk(
             content=text_content,

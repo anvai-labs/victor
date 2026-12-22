@@ -37,6 +37,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from victor.providers.tool_call_reader import without_marks
+
 TURN_RECORD_SCHEMA_VERSION = "victor.turn.record.v1"
 
 # Exact lowercase field names that must never enter durable turn state.  This is
@@ -243,7 +245,7 @@ class TurnResponseRecord(BaseModel):
 
     @classmethod
     def from_response(cls, response: Any, *, omit: bool = False) -> "TurnResponseRecord":
-        tool_calls = getattr(response, "tool_calls", None)
+        tool_calls = without_marks(getattr(response, "tool_calls", None))
         stop_reason = getattr(response, "stop_reason", None)
         usage = getattr(response, "usage", None)
         model = getattr(response, "model", None)

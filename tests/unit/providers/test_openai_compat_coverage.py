@@ -687,16 +687,16 @@ def test_normalize_provider_tool_calls_branches():
     assert normalize_provider_tool_calls([]) is None
     # Non-function entries dropped -> None when nothing survives
     assert normalize_provider_tool_calls([{"id": "1"}]) is None
-    # String arguments parsed; bad JSON -> {}
+    # String arguments parsed; one bad call stops the others too
     out = normalize_provider_tool_calls(
         [
             {"id": "a", "function": {"name": "f", "arguments": '{"k": 1}'}},
             {"id": "b", "function": {"name": "g", "arguments": "{not json"}},
         ]
     )
-    assert out == [
-        {"id": "a", "name": "f", "arguments": {"k": 1}},
-        {"id": "b", "name": "g", "arguments": {}},
+    assert [(call["name"], call["arguments"], call["_invalid"]) for call in out] == [
+        ("f", {"k": 1}, True),
+        ("g", {}, True),
     ]
     # Non-string arguments pass through untouched
     out = normalize_provider_tool_calls(
@@ -740,12 +740,12 @@ def test_parse_provider_stream_chunk_branches():
     assert final["is_final"] is True
     assert final["tool_calls"] == [{"id": "call_1", "name": "sea", "arguments": {"q": 1}}]
 
-    # Final chunk with malformed accumulated JSON -> {}
+    # Final chunk with malformed accumulated JSON -> marked, never run as {}
     accumulated[0]["arguments"] = "{broken"
     final = parse_provider_stream_chunk(
         {"choices": [{"delta": {}, "finish_reason": "stop"}]}, accumulated, factory
     )
-    assert final["tool_calls"][0]["arguments"] == {}
+    assert final["tool_calls"][0]["_invalid"] is True
 
     # finish with a nameless accumulated entry -> filtered out
     accumulated.append({"id": "", "name": "", "arguments": ""})

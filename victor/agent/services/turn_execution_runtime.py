@@ -1274,17 +1274,7 @@ class TurnExecutor:
         # Iterations exclude unfinished evaluation and recovery sub-calls.
         loop_iterations = len(loop_result.iterations)
         last = loop_result.iterations[-1] if loop_result.iterations else None
-        loop_error = None
-        if not loop_success:
-            loop_error = (
-                (
-                    loop_result.metadata.get("error")
-                    if loop_result.metadata.get("terminated_by") == "loop_spin_guard"
-                    else None
-                )
-                or (last.evaluation.reason if last and last.evaluation else None)
-                or "Agentic loop ended before satisfying the task"
-            )
+        loop_error = None if loop_success else post_loop_recovery.failure_reason(loop_result)
 
         # ACT commits to state before EVALUATE finishes; preserve it if a guard
         # interrupts evaluation.
@@ -1303,11 +1293,14 @@ class TurnExecutor:
             success=loop_success,
             response=response,
             has_tool_evidence=self._loop_has_successful_tool_evidence(loop_result),
+            tools_refused=bool(getattr(response_source, "all_tools_blocked", False)),
         )
         if recovery == "synthesize":
             # Recover presentation without changing the verifier's verdict.
             synthesized = await self.synthesize_from_tool_evidence(recovery_reason=loop_error)
             response = synthesized.response
+        elif recovery == "report":
+            response = await self.publish_refusals(response_source)
         elif recovery == "complete":
             response = await self._ensure_complete_response(None, ToolFailureContext())
         elif response is None:
@@ -1338,6 +1331,7 @@ class TurnExecutor:
     # The shared post-loop recovery rule (buffered epilogue + run_streaming).
     post_loop_recovery_allowed = staticmethod(post_loop_recovery.recovery_allowed)
     post_loop_recovery_kind = staticmethod(post_loop_recovery.recovery_kind)
+    publish_refusals = post_loop_recovery.publish_refusals
 
     async def synthesize_from_tool_evidence(
         self,

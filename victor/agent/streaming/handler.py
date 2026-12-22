@@ -18,6 +18,7 @@ Main handler for streaming chat iterations, extracted from AgentOrchestrator
 for better testability and separation of concerns.
 """
 
+import json
 import logging
 from typing import (
     Any,
@@ -54,6 +55,16 @@ if TYPE_CHECKING:
     from victor.config.settings import Settings
 
 logger = logging.getLogger(__name__)
+
+
+def _preview_text(value: Any) -> str:
+    """Text to preview. Models sometimes send the content of a JSON file as an object."""
+    if value is None or isinstance(value, str):
+        return value or ""
+    try:
+        return json.dumps(value, indent=2, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return str(value)
 
 
 class MessageAdder(Protocol):
@@ -1182,6 +1193,7 @@ class StreamingChatHandler:
         if not content:
             return None
 
+        content = _preview_text(content)
         lines = content.split("\n")
         if len(lines) > preview_lines:
             preview = "\n".join(lines[:preview_lines])
@@ -1222,6 +1234,7 @@ class StreamingChatHandler:
 
         import difflib
 
+        old_string, new_string = _preview_text(old_string), _preview_text(new_string)
         old_lines = old_string.splitlines(keepends=False) if old_string else []
         new_lines = new_string.splitlines(keepends=False) if new_string else []
 

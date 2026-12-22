@@ -85,6 +85,7 @@ from victor.tools.core_tool_aliases import (
 )
 from victor.agent.safety import get_write_tool_names
 from victor.agent.approval_pause import ApprovalPause, mark_batch_publication_incomplete
+from victor.providers.tool_call_reader import MALFORMED_TOOL_CALL
 
 # Import native compute_signature for 10-20x faster signature generation
 try:
@@ -2150,7 +2151,7 @@ class ToolPipeline:
         """Compute the ToolCallResult for one already-deduplicated call.
 
         Matches the pre-parallel-dispatch inline logic exactly: a
-        coordinator-marked ``_invalid`` (hallucinated name) call short-
+        ``_invalid`` (malformed or hallucinated name) call short-
         circuits to a skip result without reaching ``_execute_single_call``,
         with a tool_call_id generated up front when the provider gave none
         — unlike other skip paths, this one always gets an id even though
@@ -2161,15 +2162,17 @@ class ToolPipeline:
             tc_id = tool_call.get("id")
             if tc_id is None:
                 tc_id = self._generate_tool_call_id(tool_name)
+            outcome_kind = tool_call.get("_outcome", "invalid_tool_name")
             return _build_skip_result(
                 tool_name=tool_name,
                 arguments={},
                 success=False,
                 error=tool_call.get("_error", "Unknown tool"),
                 skip_reason=tool_call.get("_error"),
-                outcome_kind="invalid_tool_name",
+                outcome_kind=outcome_kind,
                 block_source="tool_validation",
-                retryable=False,
+                # The model can send a malformed call again; an unknown tool stays unknown.
+                retryable=outcome_kind == MALFORMED_TOOL_CALL,
                 tool_call_id=tc_id,
             )
         return await self._execute_single_call(tool_call, context)

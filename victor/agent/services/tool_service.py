@@ -2022,6 +2022,8 @@ class ToolService:
         self, tool_calls: Optional[List[Dict[str, Any]]]
     ) -> bool:
         """True if every tool call's name is a harmony/role channel artifact."""
+        if any(isinstance(tc, dict) and tc.get("_invalid") for tc in tool_calls or []):
+            return False  # A refused reply must not be searched for a call to run instead.
         names = [
             str(tc.get("name", "")).strip().lower()
             for tc in (tool_calls or [])
@@ -2103,6 +2105,9 @@ class ToolService:
                 if resolved_name != name:
                     tc["name"] = resolved_name
                     name = resolved_name
+                if tc.get("_invalid"):
+                    valid_tool_calls.append(tc)  # Already refused, with its own reason.
+                    continue
                 is_enabled = self.is_tool_enabled(name)
                 self._logger.debug("Tool '%s' enabled=%s", name, is_enabled)
                 if is_enabled:

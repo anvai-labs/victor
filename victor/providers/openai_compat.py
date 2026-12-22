@@ -32,6 +32,7 @@ from typing import Any, Dict, FrozenSet, List, Literal, Mapping, Optional, Tuple
 import httpx
 
 from victor.providers.base import Message, ToolDefinition
+from victor.providers.tool_call_reader import finish_tool_calls, refuse_tool_calls
 
 logger = logging.getLogger(__name__)
 
@@ -246,70 +247,34 @@ def convert_messages_to_openai_format(messages: List[Message]) -> List[Dict[str,
 
 def parse_openai_tool_calls(
     tool_calls_data: Optional[List[Dict[str, Any]]],
+    finish_reason: Optional[str] = None,
 ) -> Optional[List[Dict[str, Any]]]:
-    """Parse OpenAI-format tool calls into standard dictionaries.
+    """Read the tool calls of a complete OpenAI-format reply.
 
-    Args:
-        tool_calls_data: Raw tool calls from OpenAI-compatible API
-
-    Returns:
-        List of tool call dictionaries, or None if no tool calls
+    Malformed calls, and calls in a reply that was cut off, come back marked invalid.
+    See :func:`victor.providers.tool_call_reader.finish_tool_calls`.
     """
-    if not tool_calls_data:
-        return None
-
-    tool_calls = []
-    for tc in tool_calls_data:
-        func = tc.get("function", {})
-        args_str = func.get("arguments", "{}")
-
-        # Parse arguments
-        try:
-            arguments = json_loads(args_str) if isinstance(args_str, str) else args_str
-        except JSONDecodeError:
-            arguments = {"raw": args_str}
-
-        tool_calls.append(
+    calls = []
+    for call in tool_calls_data or ():
+        function = call.get("function") or {}
+        calls.append(
             {
-                "id": tc.get("id", ""),
-                "name": func.get("name", ""),
-                "arguments": arguments,
+                "id": call.get("id", ""),
+                "name": function.get("name", ""),
+                "arguments": function.get("arguments"),
             }
         )
-
-    return tool_calls if tool_calls else None
+    return finish_tool_calls(calls, finish_reason)
 
 
 def normalize_provider_tool_calls(
     tool_calls: Optional[List[Dict[str, Any]]],
+    finish_reason: Optional[str] = None,
 ) -> Optional[List[Dict[str, Any]]]:
-    """Normalize OpenAI-format tool calls to Victor format (provider pair).
-
-    Extracted from AzureOpenAIProvider/HuggingFaceProvider._normalize_tool_calls
-    (jscpd exact-duplicate extraction). Unlike :func:`parse_openai_tool_calls`
-    this drops non-``function`` entries and decodes argument JSON to ``{}``
-    on failure — the providers' historical contract.
-    """
-    if not tool_calls:
-        return None
-    normalized = []
-    for call in tool_calls:
-        if "function" in call:
-            func = call["function"]
-            args = func.get("arguments", "{}")
-            if isinstance(args, str):
-                try:
-                    args = json_loads(args)
-                except JSONDecodeError:
-                    args = {}
-            normalized.append(
-                {
-                    "id": call.get("id", ""),
-                    "name": func.get("name", ""),
-                    "arguments": args,
-                }
-            )
-    return normalized if normalized else None
+    """Like :func:`parse_openai_tool_calls`, but ignores entries that are not functions."""
+    return parse_openai_tool_calls(
+        [call for call in tool_calls or () if "function" in call], finish_reason
+    )
 
 
 def parse_provider_stream_chunk(
@@ -332,36 +297,26 @@ def parse_provider_stream_chunk(
     content = delta.get("content", "") or ""
     finish_reason = choice.get("finish_reason")
 
-    for tc_delta in delta.get("tool_calls", []):
+    for tc_delta in delta.get("tool_calls") or ():
         idx = tc_delta.get("index", 0)
         while len(accumulated_tool_calls) <= idx:
             accumulated_tool_calls.append({"id": "", "name": "", "arguments": ""})
-        if "id" in tc_delta:
-            accumulated_tool_calls[idx]["id"] = tc_delta["id"]
-        if "function" in tc_delta:
-            func = tc_delta["function"]
-            if "name" in func:
-                accumulated_tool_calls[idx]["name"] = func["name"]
-            if "arguments" in func:
-                accumulated_tool_calls[idx]["arguments"] += func["arguments"]
+        call = accumulated_tool_calls[idx]
+        if tc_delta.get("id"):
+            call["id"] = tc_delta["id"]
+        func = tc_delta.get("function") or {}
+        if func.get("name"):
+            call["name"] = func["name"]
+        arguments = func.get("arguments")
+        if isinstance(arguments, str) and isinstance(call["arguments"], str):
+            call["arguments"] += arguments
+        elif arguments and arguments != call["arguments"]:
+            # Some servers send the whole object at once instead of text fragments.
+            call["arguments"] = arguments if not call["arguments"] else "{"
 
-    final_tool_calls = None
-    if finish_reason in ("tool_calls", "stop") and accumulated_tool_calls:
-        final_tool_calls = []
-        for tc in accumulated_tool_calls:
-            if tc.get("name"):
-                args = tc.get("arguments", "{}")
-                try:
-                    args = json_loads(args) if isinstance(args, str) else args
-                except JSONDecodeError:
-                    args = {}
-                final_tool_calls.append(
-                    {
-                        "id": tc.get("id", ""),
-                        "name": tc["name"],
-                        "arguments": args,
-                    }
-                )
+    final_tool_calls = (
+        finish_tool_calls(accumulated_tool_calls, finish_reason) if finish_reason else None
+    )
 
     return chunk_factory(
         {
@@ -470,7 +425,9 @@ def parse_provider_response(
     return response_factory(
         content=message.get("content", "") or "",
         role="assistant",
-        tool_calls=normalize_provider_tool_calls(message.get("tool_calls")),
+        tool_calls=normalize_provider_tool_calls(
+            message.get("tool_calls"), choice.get("finish_reason")
+        ),
         stop_reason=choice.get("finish_reason"),
         usage=usage,
         model=model,
@@ -489,19 +446,32 @@ async def iter_provider_sse_chunks(
     Shared by the Azure, Hugging Face and Vertex streams. Blank and non-data
     lines are skipped; ``[DONE]`` yields a final chunk (built with
     ``chunk_factory``) carrying the accumulated tool calls; undecodable data
-    lines are skipped after ``on_decode_error(line)`` when given.
+    lines are skipped after ``on_decode_error(line)`` when given, and the reply's tool
+    calls are then refused, because a lost fragment can leave a valid but wrong call.
     """
     accumulated_tool_calls: List[Dict[str, Any]] = []
+    finish_reason = "stop"
+    line_lost = False
+
+    def refuse_damaged(tool_calls: Optional[List[Dict[str, Any]]]) -> None:
+        # Calls that arrive whole, as objects, cannot be damaged by a lost line.
+        if line_lost and any(isinstance(c["arguments"], str) for c in accumulated_tool_calls):
+            refuse_tool_calls(
+                tool_calls, "Part of the reply was lost, so its tool calls cannot be trusted."
+            )
+
     async for line in response.aiter_lines():
         if not line.strip() or not line.startswith("data: "):
             continue
 
         data_str = line[6:]
         if data_str.strip() == "[DONE]":
+            tool_calls = finish_tool_calls(accumulated_tool_calls, finish_reason)
+            refuse_damaged(tool_calls)
             yield chunk_factory(
                 content="",
-                tool_calls=(accumulated_tool_calls if accumulated_tool_calls else None),
-                stop_reason="stop",
+                tool_calls=tool_calls,
+                stop_reason=finish_reason,
                 is_final=True,
             )
             break
@@ -511,8 +481,12 @@ async def iter_provider_sse_chunks(
         except JSONDecodeError:
             if on_decode_error is not None:
                 on_decode_error(line)
+            line_lost = True
             continue
-        yield parse_chunk(chunk_data, accumulated_tool_calls)
+        chunk = parse_chunk(chunk_data, accumulated_tool_calls)
+        finish_reason = getattr(chunk, "stop_reason", None) or finish_reason
+        refuse_damaged(getattr(chunk, "tool_calls", None))
+        yield chunk
 
 
 def parse_openai_stream_chunk(chunk_data: Dict[str, Any]) -> Dict[str, Any]:
