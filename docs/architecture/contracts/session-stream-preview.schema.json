@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:victor:preview:session-stream:2",
+  "title": "Victor ephemeral SSE frame preview",
+  "description": "Review-only application JSON for one complete SSE data record. Not the legacy wire grammar or a deployed schema. Framing, byte limits and authorization are separate invariants.",
+  "x-victor-status": "review-only",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["v", "event", "content"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "const": 2 },
+        "event": { "const": "content" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 32768 }
+      }
+    },
+    {
+      "type": "object",
+      "required": ["v", "event", "outcome"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "const": 2 },
+        "event": { "const": "turn_end" },
+        "outcome": { "enum": ["succeeded", "failed", "cancelled", "unknown"] }
+      }
+    }
+  ]
+}
