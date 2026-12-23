@@ -135,3 +135,5 @@ IntentConfirmationScreen {
 #intent-options-title { padding-top: 1; padding-bottom: 1; }
 #intent-option-1, #intent-option-2, #intent-option-3 { padding-bottom: 1; }
 #intent-actions { padding-top: 1; }
+
+#live-reply { height: auto; max-height: 12; padding: 0 1; }

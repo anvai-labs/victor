@@ -69,6 +69,15 @@ def _finite(text: str) -> float:
     return value
 
 
+def _reason_text(finish_reason: Any) -> str:
+    return str(getattr(finish_reason, "value", finish_reason) or "").lower()
+
+
+def is_cut_off(finish_reason: Any) -> bool:
+    """Whether the model did not get to the end of its reply."""
+    return _reason_text(finish_reason) in _CUT_OFF_REASONS
+
+
 def parse_arguments(raw: Any) -> Dict[str, Any]:
     """Read tool-call arguments without repairing them.
 
@@ -165,7 +174,7 @@ def finish_tool_calls(
     if not finished:
         return None
 
-    reason = str(getattr(finish_reason, "value", finish_reason) or "").lower()
+    reason = _reason_text(finish_reason)
     if reason in _CUT_OFF_REASONS:
         advice = (
             "The same call would be cut off again. Send a smaller one, for example by writing "

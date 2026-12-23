@@ -45,6 +45,7 @@ from victor.agent.config import FrameworkCompatibleAgentConfig, normalize_agent_
 from victor.core.async_utils import aclosing_if_supported, scoped_async_iterator
 from victor.core.completion_markers import strip_active_completion_markers
 from victor.core.errors import VictorError
+from victor.core.provider_messages import REPLY_METADATA_KEY
 from victor.framework.event_registry import EventTarget, get_event_registry
 from victor.framework.events import (
     AgentExecutionEvent,
@@ -574,6 +575,7 @@ async def stream_with_events(
     runtime_context_overrides: Optional[Dict[str, Any]] = None,
     run_context: Optional[Dict[str, Any]] = None,
     caller_run_context: Optional[Any] = None,
+    live_replies: bool = False,
 ) -> AsyncIterator[AgentExecutionEvent]:
     """Stream orchestrator response as framework AgentExecutionEvents.
 
@@ -598,6 +600,8 @@ async def stream_with_events(
         response_prompt: Original user prompt for output normalization
         runtime_context_overrides: Optional scoped runtime hints for this turn
         run_context: Optional structured caller context seeded into loop state
+        live_replies: Show each reply while it is written (FEP-0053). Text then arrives
+            between REPLY_START and REPLY_END events, and the text on REPLY_END counts
 
     Yields:
         AgentExecutionEvent objects representing agent actions
@@ -635,6 +639,13 @@ async def stream_with_events(
             orchestrator.stream_chat, "caller_run_context"
         ):
             stream_kwargs["caller_run_context"] = caller_run_context
+        # An exact-word answer is cut down at the end, so none of it can be shown early.
+        if (
+            live_replies
+            and not output_state.buffers_stream_content
+            and _supports_keyword_argument(orchestrator.stream_chat, "live_replies")
+        ):
+            stream_kwargs["live_replies"] = True
 
         with member_scope():
             chunks = orchestrator.stream_chat(prompt, **stream_kwargs)
@@ -663,6 +674,21 @@ async def stream_with_events(
                 if terminal_metadata is not None:
                     raise ValueError("Duplicate agentic loop terminal outcome")
                 terminal_metadata = dict(chunk_metadata)
+
+            reply = chunk_metadata.get(REPLY_METADATA_KEY)
+            if isinstance(reply, dict) and reply.get("event") in ("start", "end"):
+                ended = reply["event"] == "end"
+                if ended and reply.get("content"):
+                    saw_content_event = True
+                yield AgentExecutionEvent(
+                    type=EventType.REPLY_END if ended else EventType.REPLY_START,
+                    content=str(reply.get("content") or ""),
+                    metadata=chunk_metadata,
+                )
+                # Whatever else this chunk carries is not part of the reply.
+                chunk_metadata = {
+                    key: value for key, value in chunk_metadata.items() if key != REPLY_METADATA_KEY
+                }
 
             status_message = chunk_metadata.get("status") or chunk_metadata.get("status_update")
             if status_message:

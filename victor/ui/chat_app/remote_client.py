@@ -148,14 +148,18 @@ class RemoteChatClient:
         rows = payload.get("messages") if isinstance(payload, dict) else payload
         return rows if isinstance(rows, list) else []
 
-    async def stream(self, message: str) -> AsyncIterator[dict]:
+    async def stream(self, message: str, *, live_replies: bool = False) -> AsyncIterator[dict]:
         """Stream one turn, never equating transport EOF with a complete turn."""
         ended = reported_error = False
         try:
             async with self._http.stream(
                 "POST",
                 _WIRE_STREAM_PATH,
-                json={"messages": [{"role": "user", "content": message}]},
+                json={
+                    "messages": [{"role": "user", "content": message}],
+                    # Left out by default: servers ignore or predate the field.
+                    **({"live_replies": True} if live_replies else {}),
+                },
             ) as response:
                 response.raise_for_status()
                 async with aclosing(_parse_sse(response.aiter_bytes())) as events:

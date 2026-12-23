@@ -269,7 +269,11 @@ def create_router(server: "VictorFastAPIServer") -> APIRouter:
                 yield (f'data: {json.dumps({"event": "request", "request_id": request_id})}\n\n')
                 with request_correlation_id(request_id):
                     async with aclosing(
-                        stream_sse(client, request.messages[-1].content)
+                        stream_sse(
+                            client,
+                            request.messages[-1].content,
+                            live_replies=request.live_replies,
+                        )
                     ) as records:
                         async for sse_record in records:
                             yield sse_record

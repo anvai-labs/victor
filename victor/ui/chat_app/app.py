@@ -47,6 +47,7 @@ from victor.ui.chat_app.event_mapping import (
     provider_switch_hint,
 )
 from victor.ui.chat_app.remote_client import RemoteChatClient
+from victor.ui.rendering.live_replies import live_reply_options, same_text
 from victor.ui.rendering.markdown_presenters import (
     image_artifact_placeholder,
     tool_call_summary,
@@ -579,6 +580,7 @@ async def _run_turn(client: VictorClient, content: str) -> None:
     reasoning_step: cl.Step | None = None
     reasoning_text = ""
     last_error_text: str | None = None
+    live_text = ""  # what is on screen of a reply that is still being written
 
     async def _finalize_text() -> None:
         nonlocal current_msg
@@ -587,6 +589,22 @@ async def _run_turn(client: VictorClient, content: str) -> None:
                 await current_msg.update()
             except Exception:
                 logger.debug("text segment finalize failed", exc_info=True)
+            current_msg = None
+
+    async def _finish_live_reply(shown: str, final: str) -> None:
+        """Put the finished reply in the place of what was shown of it."""
+        nonlocal current_msg
+        if same_text(shown, final):
+            return
+        if not shown or current_msg is None:
+            await _clear_thinking()
+            await _emit_text(final)
+            return
+        current_msg.content = current_msg.content.removesuffix(shown) + final
+        if current_msg.content:
+            await current_msg.update()
+        else:
+            await current_msg.remove()
             current_msg = None
 
     async def _close_tool_group() -> None:
@@ -620,13 +638,22 @@ async def _run_turn(client: VictorClient, content: str) -> None:
     # Both feed the same RenderAction contract, so every branch below is shared.
     mapper = map_wire_event if getattr(client, "is_remote", False) else map_event
     try:
-        async with aclosing(client.stream(content)) as stream:
+        options = live_reply_options(client.stream)
+        async with aclosing(client.stream(content, **options)) as stream:
             async for event in stream:
                 action = mapper(event)
 
                 if action.kind is RenderKind.TOKEN:
                     await _clear_thinking()
                     await _emit_text(action.text)
+                    live_text += action.text
+
+                elif action.kind is RenderKind.REPLY_START:
+                    live_text = ""
+
+                elif action.kind is RenderKind.REPLY_END:
+                    await _finish_live_reply(live_text, action.text)
+                    live_text = ""
 
                 elif action.kind is RenderKind.THINKING:
                     await _clear_thinking()

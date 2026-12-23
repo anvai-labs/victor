@@ -16,6 +16,7 @@ from typing import Any
 from victor.agent.response_sanitizer import create_streaming_filter
 from victor.core.errors import AgentError
 from victor.ui.rendering.event_dispatcher import EventDispatcher
+from victor.ui.rendering.live_replies import live_reply_options
 from victor.ui.rendering.protocol import StreamRenderer
 from victor.ui.rendering.utils import (
     StreamDeltaNormalizer,
@@ -111,7 +112,9 @@ async def stream_response(
         except Exception:  # pragma: no cover - defensive wiring
             logger.debug("Failed to register tool progress sink", exc_info=True)
 
-    stream_gen = _resolve_stream_factory(agent)(message)
+    stream = _resolve_stream_factory(agent)
+    live = getattr(renderer, "shows_live_replies", False) is True
+    stream_gen = stream(message, **(live_reply_options(stream) if live else {}))
 
     # Initialize content filter for thinking markers
     content_filter = create_streaming_filter(suppress_thinking=suppress_thinking)

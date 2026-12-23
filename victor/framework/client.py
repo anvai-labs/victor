@@ -192,6 +192,8 @@ def _to_stream_event(event: Any) -> _StreamEvent:
             content=event.content,
             metadata=getattr(event, "metadata", {}),
         )
+    if event.type in (EventType.REPLY_START, EventType.REPLY_END):
+        return _StreamEvent(event.type, content=event.content, metadata=event.metadata)
     if event.type == EventType.THINKING:
         return _StreamEvent(
             EventType.THINKING,
@@ -682,6 +684,8 @@ class VictorClient:
     async def stream(
         self,
         message: str,
+        *,
+        live_replies: bool = False,
     ) -> AsyncIterator[_StreamEvent]:
         """Send a message and yield streaming events.
 
@@ -692,6 +696,10 @@ class VictorClient:
 
         Args:
             message: User's message
+            live_replies: Show each reply while it is written (FEP-0053). Its text
+                then arrives between ``reply_start`` and ``reply_end`` events, and the
+                content of ``reply_end`` replaces what was shown. By default each
+                reply arrives whole, so joining ``content`` events gives the answer
 
         Yields:
             StreamEvent instances (content, thinking, tool_call, etc.)
@@ -699,12 +707,14 @@ class VictorClient:
         from victor.core.mode_controller import mode_scoped_events
 
         async with aclosing(
-            mode_scoped_events(self._stream_in_mode(message), self._session_mode)
+            mode_scoped_events(self._stream_in_mode(message, live_replies), self._session_mode)
         ) as events:
             async for event in events:
                 yield event
 
-    async def _stream_in_mode(self, message: str) -> AsyncIterator[_StreamEvent]:
+    async def _stream_in_mode(
+        self, message: str, live_replies: bool = False
+    ) -> AsyncIterator[_StreamEvent]:
         if self._closing:
             raise RuntimeError("VictorClient is closing; cannot start a new stream")
 
@@ -717,6 +727,7 @@ class VictorClient:
                     execution_context=self._context,
                     user_message=message,
                     use_planning=self._config.planning_enabled,
+                    live_replies=live_replies,
                 )
             else:
                 if self._config.planning_enabled is not None:
@@ -728,13 +739,19 @@ class VictorClient:
         finally:
             self._active_streams = max(0, self._active_streams - 1)
 
-    async def stream_chat(self, message: str) -> AsyncIterator[_RenderChunk]:
+    async def stream_chat(
+        self, message: str, *, live_replies: bool = False
+    ) -> AsyncIterator[_RenderChunk]:
         """Yield renderer-compatible chunks for legacy UI streaming helpers."""
         from victor.framework.events import EventType
 
-        async with aclosing(self.stream(message)) as events:
+        async with aclosing(self.stream(message, live_replies=live_replies)) as events:
             async for event in events:
                 metadata = dict(event.metadata or {})
+
+                if event.event_type in ("reply_start", "reply_end"):
+                    yield _RenderChunk(metadata=metadata)
+                    continue
 
                 if event.event_type == "thinking":
                     if event.content:

@@ -15,7 +15,6 @@ from typing import Any, Callable, Optional
 
 from rich import box
 from rich.console import Console, Group
-from rich.live import Live
 from rich.markdown import Markdown
 from rich.padding import Padding
 from rich.markup import escape as _markup_escape
@@ -28,6 +27,7 @@ from victor.ui.rendering.metrics import StreamingMetrics
 
 logger = logging.getLogger(__name__)
 
+from victor.ui.rendering.tail_live import TailLive as Live
 from victor.ui.rendering.utils import (
     generate_text_preview,
     expand_tool_output,
@@ -109,6 +109,7 @@ class LiveDisplayRenderer:
         self._last_progress_render_ms = 0.0
         # Incremental streaming render: cached HEAD (complete markdown blocks) so
         # only the active TAIL (in-progress last block) is re-rendered each tick.
+        self._reasoning_line_open = False
         self._rendered_head: Any = None  # cached renderable for the HEAD
         self._rendered_head_source: str = ""  # source string the HEAD was rendered from
 
@@ -602,6 +603,24 @@ class LiveDisplayRenderer:
         else:
             self._handle_normal_content(text)
 
+    shows_live_replies = True
+
+    def replace_reply(self, shown: str, final: str) -> None:
+        """Put the finished reply in the place of what was shown of it.
+
+        Text that a pause already committed to the terminal cannot be taken back, so
+        the finished reply is then printed below it with a note.
+        """
+        start = len(self._content_buffer.removesuffix(shown))
+        committed = len(self._content_shown_before_pause) > start
+        if committed:
+            self.on_status("the reply above was replaced")
+            self._content_shown_before_pause = self._content_buffer[:start]
+        self._content_buffer = self._content_buffer[:start] + final
+        self._invalidate_head_cache()
+        if self._live:
+            self._update_live_incremental()
+
     def _handle_thinking_content(self, text: str) -> None:
         """Handle content during thinking mode - print immediately.
 
@@ -697,12 +716,13 @@ class LiveDisplayRenderer:
         Args:
             text: Thinking text to display (already normalized/delta-extracted)
         """
-        if not text or not text.strip():
+        if not text:
             return
 
         # Pause live display to show thinking content
         self.pause()
         render_thinking_text(self.console, text)
+        self._reasoning_line_open = not text.endswith("\n")
         # Resume live display
         self.resume()
 
@@ -723,6 +743,12 @@ class LiveDisplayRenderer:
     def on_thinking_end(self) -> None:
         """Exit thinking state and resume Live display."""
         self._in_thinking_mode = False
+        if self._reasoning_line_open:
+            # The live area must start on a line of its own.
+            self._reasoning_line_open = False
+            self.pause()
+            self.console.print()
+            self.resume()
         self.resume()
 
     def _print_section_separator(self, title: str = "") -> None:

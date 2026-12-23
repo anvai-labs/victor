@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional
 from rich.markup import escape
 
 from victor.ui.chat_app.event_mapping import RenderAction, RenderKind, map_wire_event
+from victor.ui.rendering.live_replies import RESTARTED_NOTE
 from victor.ui.rendering.markdown_presenters import tool_call_summary
 from victor.ui.rendering.utils import format_duration
 
@@ -77,6 +78,8 @@ class WireTimelineState:
     def __init__(self) -> None:
         self._text_buffer: List[str] = []
         self._in_reasoning = False
+        self._live = False  # between the start and the end of a live reply
+        self._live_reasoning: List[str] = []
         self._pending_args: Dict[str, Dict[str, Any]] = {}
 
     def pop_pending_args(self, key: str) -> Dict[str, Any]:
@@ -90,7 +93,33 @@ class WireTimelineState:
         """
         return self._pending_args.pop(key, {})
 
+    def live_text(self) -> str:
+        """What has arrived of the reply that is being written."""
+        return "".join(self._text_buffer or self._live_reasoning) if self._live else ""
+
+    def _flush_live_reasoning(self) -> List[Any]:
+        text = "".join(self._live_reasoning).strip()
+        self._live_reasoning = []
+        return ["[dim italic]🧠 reasoning[/]", f"[dim]{escape(text)}[/]"] if text else []
+
     def advance(self, action: RenderAction) -> List[Any]:
+        if action.kind is RenderKind.REPLY_START:
+            lines = self.flush()
+            self._live = True
+            if not action.success:
+                lines.append(f"[dim italic]↻ {RESTARTED_NOTE}[/]")
+            return lines
+
+        if action.kind is RenderKind.REPLY_END:
+            # Only the finished text enters the log, which cannot take lines back.
+            lines = self._flush_live_reasoning()
+            self._text_buffer = [action.text] if action.text else []
+            return lines + self.flush()
+
+        if self._live and action.kind is RenderKind.THINKING:
+            self._live_reasoning.append(action.text)
+            return []
+
         if action.kind is RenderKind.TOKEN:
             self._in_reasoning = False
             if action.text:
@@ -177,7 +206,8 @@ class WireTimelineState:
         interpret Rich ``[tags]``, so raw content stays injection-safe (no escaping needed).
         Falls back to escaped plain text if markdown rendering is unavailable.
         """
-        self._in_reasoning = False
+        self._in_reasoning = self._live = False
+        self._live_reasoning = []
         if not self._text_buffer:
             return []
         paragraph = "".join(self._text_buffer).strip()

@@ -109,6 +109,10 @@ class StreamRenderer(Protocol):
         """Handle content chunk."""
         ...
 
+    # A renderer that can take text back sets ``shows_live_replies = True`` and adds
+    # ``replace_reply(shown, final)``: ``shown`` is the end of what it displayed.
+    # Others keep getting each reply whole.
+
     def on_thinking_content(self, text: str) -> None:
         """Handle thinking content (rendered dimmed/italic)."""
         ...

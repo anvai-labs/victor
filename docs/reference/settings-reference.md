@@ -75,6 +75,7 @@ victor keys check
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `tool_call_budget` | `2000` | Max tool calls per session |
+| `agentic_loop.live_replies` | `auto` | `auto` shows replies while they are written in apps that ask for it, unless a policy has to check them first. `off` shows each reply once it is complete |
 | `typed_replies` | `auto` | `auto` delivers replies as the model wrote them for vendors that label reasoning and tool calls themselves: Anthropic, Bedrock, DeepSeek, Mistral, Moonshot, OpenAI, Qwen, xAI and Z.ai. `off` restores the old text clean-up for all providers, for one minor release. For one run, set `VICTOR_TOOLS__TYPED_REPLIES=off` |
 | `fallback_max_tools` | `8` | Cap tool list when stage pruning removes all (1-20, CI-guarded) |
 | `tool_retry_enabled` | `true` | Auto-retry failed tool executions |

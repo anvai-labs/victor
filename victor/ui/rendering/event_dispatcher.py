@@ -11,8 +11,9 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
-from victor.core.provider_messages import VERBATIM_METADATA_KEY
+from victor.core.provider_messages import REPLY_METADATA_KEY, VERBATIM_METADATA_KEY
 from victor.framework.events import EventType
+from victor.ui.rendering.live_replies import RESTARTED_NOTE, same_text
 from victor.ui.rendering.protocol import StreamRenderer
 from victor.ui.rendering.utils import (
     extract_tool_call_arguments,
@@ -61,6 +62,7 @@ class EventDispatcher:
         self.suppress_thinking = suppress_thinking
         self.was_thinking = False
         self.error: str | None = None
+        self._live_text = ""  # what is on screen of a reply that is still being written
 
     @property
     def error_surfaced(self) -> bool:
@@ -83,6 +85,8 @@ class EventDispatcher:
             self._handle_error(event, event_content)
         elif event_type == EventType.STREAM_END and getattr(event, "success", None) is False:
             self._handle_error(event, "The agent run failed.")
+        elif event_metadata and self._handle_live_reply(event_metadata, event_content):
+            pass
         # Structured tool events (metadata-based)
         elif event_metadata and "tool_start" in event_metadata:
             self._handle_tool_start_metadata(event_metadata, event_tool_name)
@@ -107,7 +111,9 @@ class EventDispatcher:
             self._handle_edit_preview(event_metadata)
         # Reasoning content (DeepSeek API)
         elif event_metadata and "reasoning_content" in event_metadata:
-            self._handle_reasoning_content(event_metadata, event_content)
+            # A thinking event repeats the reasoning as its content; it is not answer text.
+            answer = "" if event_type == EventType.THINKING else event_content
+            self._handle_reasoning_content(event_metadata, answer)
         # Model refusal (sandhi refusal_delta -> metadata.refusal): a refusal is
         # the model's user-facing outcome for the turn — never swallow it.
         elif event_metadata and "refusal" in event_metadata:
@@ -242,6 +248,39 @@ class EventDispatcher:
             path=event_metadata.get("path", ""),
             diff=event_metadata["edit_preview"],
         )
+
+    def _handle_live_reply(self, event_metadata: dict, text: str) -> bool:
+        """Show a reply while it is written; its last event carries the text that counts."""
+        reply = event_metadata.get(REPLY_METADATA_KEY)
+        if not isinstance(reply, dict):
+            return False
+        step = reply.get("event")
+        if step == "delta":
+            reasoning = event_metadata.get("reasoning_content")
+            if reasoning and not self.suppress_thinking:
+                if not self.was_thinking:
+                    self.renderer.on_thinking_start()
+                    self.was_thinking = True
+                # Every piece is new text, so nothing is searched for repeats.
+                self.renderer.on_thinking_content(str(reasoning))
+            elif text and not reasoning:
+                self._handle_content(text, verbatim=True)
+                self._live_text += text
+        elif step == "start":
+            self._live_text = ""
+            if reply.get("replaces"):
+                self.flush_thinking()
+                self.renderer.on_status(RESTARTED_NOTE)
+        else:
+            self.flush_thinking()
+            final, shown = str(reply.get("content") or ""), self._live_text
+            self._live_text = ""
+            if not same_text(shown, final):
+                if final.startswith(shown):
+                    self.renderer.on_content(final[len(shown) :])
+                else:
+                    self.renderer.replace_reply(shown, final)
+        return True
 
     def _handle_reasoning_content(self, event_metadata: dict, event_content: str) -> None:
         """Handle reasoning content from DeepSeek API."""

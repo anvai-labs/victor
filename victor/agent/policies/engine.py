@@ -73,6 +73,25 @@ class PolicyEngine:
         """The configured policies, in evaluation order."""
         return list(self._policies)
 
+    def covers(self, phase: Phase) -> bool:
+        """Whether any policy inspects ``phase``.
+
+        A policy whose phases cannot be read counts as covering it, because
+        :meth:`evaluate` also treats that policy as active.
+        """
+        for policy in self._policies:
+            try:
+                phases = policy.phases()
+            except Exception:
+                return True
+            if not isinstance(phases, (set, frozenset)) or any(
+                not isinstance(item, Phase) for item in phases
+            ):
+                return True
+            if phase in phases:
+                return True
+        return False
+
     async def evaluate(self, event: PolicyEvent) -> PolicyVerdict:
         """Evaluate ``event`` against all applicable policies."""
         current_args: Dict[str, Any] = dict(event.arguments or {})
