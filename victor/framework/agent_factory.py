@@ -62,6 +62,18 @@ class InitializationError(VictorError):
         super().__init__(message)
 
 
+# Settings that belong to a provider (its route and credentials) rather than to a profile.
+_PROVIDER_BOUND_KEYS = (
+    "gateway",
+    "base_url",
+    "coding_plan",
+    "auth_mode",
+    "account",
+    "api_key",
+    "endpoint",
+)
+
+
 class AgentFactory:
     """Unified agent creation — single authority for all entry points.
 
@@ -148,6 +160,24 @@ class AgentFactory:
                 message="Explicit provider/model overrides require a resolvable provider and model.",
                 suggestions=["Pass both provider and model explicitly."],
             )
+
+        # Transport is provider-bound and the context window is model-bound. When an
+        # override switches provider, the base profile's gateway, endpoint, coding-plan
+        # flag, auth mode, account and credential belong to the old provider and must not
+        # travel with the request (a sibling provider's gateway would otherwise win over
+        # the session's own route). When the model changes, the base profile's context
+        # window no longer describes the model. Explicit overrides re-supplying a key win.
+        # A base profile without a provider leaves its transport unattributed; it must
+        # not travel into the override's provider either.
+        base_provider = profile_payload.get("provider")
+        switched = self._provider is not None and (
+            base_provider is None or self._provider.lower() != str(base_provider).lower()
+        )
+        if switched:
+            for key in _PROVIDER_BOUND_KEYS:
+                profile_payload.pop(key, None)
+        if self._model and profile_payload.get("model") and self._model != profile_payload["model"]:
+            profile_payload.pop("context", None)
 
         profile_payload.update(
             {

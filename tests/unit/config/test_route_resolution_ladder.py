@@ -23,7 +23,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import httpx
-import pytest
 import yaml
 
 from victor.config.profile_settings import resolve_profile_settings
@@ -200,27 +199,68 @@ def test_runtime_without_a_base_gateway_uses_the_pulled_block(tmp_path):
     assert kwargs["gateway"]["url"] == "https://synthetic-gateway.example.test"
 
 
-def test_runtime_clones_the_default_profile_gateway_across_a_provider_switch(tmp_path):
-    """Documents today's defect: the default profile's ``gateway`` extra is carried into the
-    synthesized profile, so it counts as profile intent and beats an explicit ``base_url``."""
-    base = {"provider": "inferflux", "model": "synthetic-model", "gateway": GATEWAY}
-    kwargs = runtime_kwargs(
-        tmp_path, overrides={"base_url": CODING, "coding_plan": True}, base_profile=base
-    )
-    assert kwargs["gateway"]["url"] == "https://synthetic-gateway.example.test"
-    assert kwargs["base_url"] == CODING  # contradictory intent reaches the provider
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="provider transport must be provider-bound: a provider switch drops the base profile's gateway",
-)
 def test_runtime_provider_switch_should_not_carry_the_base_profile_gateway(tmp_path):
     base = {"provider": "inferflux", "model": "synthetic-model", "gateway": GATEWAY}
     kwargs = runtime_kwargs(
         tmp_path, overrides={"base_url": CODING, "coding_plan": True}, base_profile=base
     )
     assert "gateway" not in kwargs
+    assert kwargs["base_url"] == CODING  # the session's own route
+
+
+def test_runtime_provider_switch_leaves_the_old_providers_transport_behind(tmp_path):
+    """Gateway, endpoint, coding plan, auth mode, account and credential are provider-bound."""
+    base = {
+        "provider": "inferflux",
+        "model": "synthetic-model",
+        "gateway": GATEWAY,
+        "base_url": "http://synthetic-inferflux.invalid/v1",
+        "coding_plan": True,
+        "auth_mode": "oauth",
+        "account": "inferflux-account",
+        "api_key": "synthetic-inferflux-key",
+    }
+    kwargs = runtime_kwargs(tmp_path, overrides={}, base_profile=base)
+    # Nothing from the old provider's transport survives; what arrives is zai's own.
+    assert not {"gateway", "coding_plan", "auth_mode", "account"} & set(kwargs)
+    assert kwargs["api_key"] != "synthetic-inferflux-key"
+    assert kwargs["base_url"] != "http://synthetic-inferflux.invalid/v1"
+    assert kwargs["base_url"].rstrip("/").startswith(STANDARD)
+
+
+def test_runtime_keeps_transport_when_only_the_model_changes(tmp_path):
+    """Same provider, different model: the route and credential stay; the context window goes."""
+    base = {
+        "provider": "zai",
+        "model": "glm-5.1",
+        "gateway": GATEWAY,
+        "account": "zai-account",
+        "context": {"max_context_tokens": 24576},
+    }
+    _write(tmp_path, user={"profiles": {"default": base}})
+    settings = Settings()
+    isolated = _isolated(tmp_path)
+    for item in isolated:
+        item.start()
+    try:
+        factory = AgentFactory(
+            settings,
+            profile="default",
+            provider="zai",
+            model="glm-5.3-flash",
+            enable_observability=False,
+        )
+        factory._apply_profile_overrides()  # noqa: SLF001
+        synthesized = settings.load_profiles()["default"]
+        assert synthesized.gateway == GATEWAY and synthesized.account == "zai-account"
+        assert synthesized.context is None or not getattr(
+            synthesized.context, "max_context_tokens", None
+        )
+        kwargs = resolve_profile_settings(settings, synthesized)
+        assert kwargs["gateway"]["url"] == "https://synthetic-gateway.example.test"
+    finally:
+        for item in isolated:
+            item.stop()
 
 
 def test_runtime_null_gateway_override_wins_over_the_cloned_gateway(tmp_path):
@@ -421,10 +461,14 @@ def test_a_profiles_own_null_gateway_keeps_its_configured_endpoint(tmp_path):
 
 
 def test_runtime_lib_mode_keeps_a_named_account_from_the_profile(tmp_path):
-    """A profile's ``account:`` is an explicit pairing; the session marker does not drop it."""
+    """A profile's ``account:`` is an explicit pairing; the session marker does not drop it.
+
+    The account belongs to the profile's provider, so this holds when the override keeps
+    that provider (a provider switch drops the account with the rest of its transport).
+    """
     base = {
-        "provider": "inferflux",
-        "model": "synthetic-model",
+        "provider": "zai",
+        "model": "glm-5.1",
         "gateway": GATEWAY,
         "account": "selected-account",
     }
@@ -440,3 +484,10 @@ def test_runtime_lib_mode_keeps_a_named_account_from_the_profile(tmp_path):
     assert "gateway" not in kwargs and "lib_mode" not in kwargs
     assert kwargs["base_url"] == "http://synthetic-account.invalid"
     assert kwargs["api_key"] == "synthetic-account-key"
+
+
+def test_runtime_unattributed_transport_does_not_travel_into_the_override_provider(tmp_path):
+    """A base profile with a gateway but no provider cannot lend that gateway to the switch."""
+    base = {"model": "synthetic-model", "gateway": GATEWAY}
+    kwargs = runtime_kwargs(tmp_path, overrides={}, base_profile=base)
+    assert "gateway" not in kwargs

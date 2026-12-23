@@ -170,9 +170,10 @@ the model's reasoning budget are right.
 
 ### Findings about the runtime, recorded for follow-up
 
-- A profile-less session clones the `default` profile, so a sibling provider's gateway,
-  context window and budget can travel with a provider switch. The flash profile avoids
-  it here; the structural fix is tracked in the agent-service plan.
+- A profile-less session used to clone the `default` profile, so a sibling provider's
+  gateway, context window and budget travelled with a provider switch. Transport is now
+  provider-bound (the base profile's gateway, endpoint, credential and the old model's
+  context window stay behind); the route-ladder tests pin it.
 - `SessionConfig.max_iterations` and `tool_budget` did not reach the task tracker on this
   path (it reported 500/50); the loop itself stayed bounded.
 - Resuming a paused team run from a new coordinator in the same asyncio task can inherit a

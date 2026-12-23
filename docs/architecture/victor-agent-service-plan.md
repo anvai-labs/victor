@@ -597,8 +597,19 @@ edit. A mock test is not live provider or C5 evidence.
   refuses the rest of the run. Isolated venv probe: 1 leak per ~25 HTTPS calls on 4.2.0 and
   4.3.0, 0 in 240 calls on 4.4.0; Victor's lock files already pin 4.15.1 but the package
   was only a transitive dependency. Declares `anyio>=4.4.0` with a floor test; the
-  human-in-the-loop demo went from 0/4 to 3/3 once the environment matched. Next: exact
-  review and one hosted cycle.
+  human-in-the-loop demo went from 0/4 to 3/3 once the environment matched. Merged
+  ([#2153](https://github.com/anvai-labs/victor/pull/2153), `d75d362ca`): GLM-5.4 exact-diff
+  review PASS, identical squash tree.
+- **PROVIDER-transport-provider-bound — LOCAL_PASS** (owner: coding agent,
+  `fix/provider-bound-transport`, baseline `c40b7b328`): `_apply_profile_overrides` clones a
+  base profile so CLI/SDK overrides reach the profile creation path; the clone carried the
+  base profile's gateway, endpoint, coding-plan flag, auth mode, account and credential into
+  a *different* provider (the defect the strict `xfail` marked since #2142, and the one the
+  live demos hit as a 401 from a sibling provider's gateway). Transport is now
+  provider-bound: a provider switch drops those keys, a changed model drops the base
+  profile's context window, and an override naming a key re-supplies it. The `xfail` is now
+  a passing test; 26 ladder tests. Next: exact review and one hosted cycle; a single
+  `ResolvedRoute` resolver adopted by every creation site remains a follow-up.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
