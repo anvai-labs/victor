@@ -93,7 +93,7 @@ class ZAIProvider(SandhiOpenAICompatPolicy):
         # Sandhi descriptor declares configurable thinking: the binding rejects
         # the intent with a 400 for models it does not know that way.
         if self._disable_thinking and kwargs.get("thinking") is None:
-            # Endpoint-suffixed spellings ("glm-5.3-flash:uk") name the same model.
+            # Endpoint-suffixed spellings ("glm-5.3-flash:coding") name the same model.
             descriptor = self._sandhi_model_descriptor(self._clean_model_name(model))
             thinking = descriptor.get("thinking") if isinstance(descriptor, dict) else None
             if (

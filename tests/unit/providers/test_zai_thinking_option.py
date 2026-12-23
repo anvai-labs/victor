@@ -114,10 +114,10 @@ def test_an_endpoint_suffixed_model_name_is_looked_up_by_its_model(monkeypatch):
 
     from victor.core.provider_messages import Message
 
-    provider = ZAIProvider(api_key="synthetic-key", model="glm-5.3-flash:uk", disable_thinking=True)
+    provider = ZAIProvider(api_key="synthetic-key", model="glm-5.3-flash", disable_thinking=True)
     monkeypatch.setattr(provider, "_sandhi_model_descriptor", descriptor)
     request = provider._neutral_request(  # noqa: SLF001
-        [Message(role="user", content="hi")], "glm-5.3-flash:uk", 0.0, 4096, None
+        [Message(role="user", content="hi")], "glm-5.3-flash:coding", 0.0, 4096, None
     )
     assert seen == ["glm-5.3-flash"]
     assert request["thinking"] == {"enabled": False}
