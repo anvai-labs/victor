@@ -34,6 +34,11 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--endpoint", choices=sorted(("coding", "standard")), default=DEFAULT_ENDPOINT)
     run.add_argument("--out", type=Path, default=Path("build/demos"))
     run.add_argument(
+        "--record",
+        action="store_true",
+        help="also write <out>/runs.jsonl: one line per run with every prompt, reply and check",
+    )
+    run.add_argument(
         "--transport",
         choices=sorted(("direct", "victor")),
         default="direct",
@@ -67,7 +72,9 @@ def main(argv: list[str] | None = None) -> int:
         evidence = []
         try:
             for demo in demos:
-                results = await run_demo(demo, model=model, runs=runs, root=args.out)
+                results = await run_demo(
+                    demo, model=model, runs=runs, root=args.out, record=args.record
+                )
                 print_summary(demo, results)
                 evidence.append(summary(demo, results))
         finally:
@@ -78,6 +85,23 @@ def main(argv: list[str] | None = None) -> int:
     evidence = asyncio.run(run_all())
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "evidence.json").write_text(json.dumps(evidence, indent=1), encoding="utf-8")
+    if args.record:
+        # One line per run: the trajectory (prompts, replies, tool calls) with its score.
+        with (args.out / "runs.jsonl").open("w", encoding="utf-8") as handle:
+            for item in evidence:
+                for run in item["runs"]:
+                    handle.write(
+                        json.dumps(
+                            {
+                                "demo": item["id"],
+                                "model": run["traces"][0]["label"] if run["traces"] else None,
+                                **run,
+                            },
+                            ensure_ascii=False,
+                            default=str,
+                        )
+                        + "\n"
+                    )
     failed = [item["id"] for item in evidence if not item["passed"]]
     print(
         f"\n{len(evidence) - len(failed)}/{len(evidence)} demos passed; evidence: {args.out / 'evidence.json'}"

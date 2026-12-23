@@ -33,7 +33,10 @@ python -m examples.demos run team-pipeline single-review-seeded-defects --live
 ```
 
 Exit code 0 means every run and every control passed. Evidence (checks, traces, artifacts)
-is written to `build/demos/evidence.json`. The same oracles run in CI with scripted replies
+is written to `build/demos/evidence.json`. With `--record`, `runs.jsonl` holds one line per
+run with every prompt, reply, tool call and check: the trajectory and its score, which is
+what any prompt comparison or optimizer needs. Prompts and replies contain only the
+synthetic world's text. The same oracles run in CI with scripted replies
 (`tests/unit/scripts/test_demo_templates.py`), which proves the harness and the contracts —
 not model skill.
 

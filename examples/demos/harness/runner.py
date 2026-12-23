@@ -78,9 +78,10 @@ class DemoBase:
 class Env:
     """What a demo may use: one model, agents in a sandbox, and traces."""
 
-    def __init__(self, *, model: Model, live: bool) -> None:
+    def __init__(self, *, model: Model, live: bool, record: bool = False) -> None:
         self.model = model
         self.live = live
+        self.record = record
         self._agents: list[Agent] = []
 
     def agent(self, sandbox: Path, *, mode: str, tools: list[str], solver: Solver) -> Agent:
@@ -94,6 +95,7 @@ class Env:
             )
         else:
             agent = ReferenceAgent(sandbox, mode=mode, tools=tools, solver=solver)
+        agent.record = self.record
         self._agents.append(agent)
         return agent
 
@@ -105,10 +107,15 @@ class Env:
         self._agents.clear()
 
     def traces(self) -> list[dict[str, Any]]:
-        found = [self.model.trace]
+        summaries = [self.model.trace.summary()]
+        if self.record:
+            summaries[0]["transcripts"] = list(self.model.trace.transcripts)
         for agent in self._agents:
-            found.append(Trace(agent.label))
-        return [trace.summary() for trace in found]
+            entry = {**Trace(agent.label).summary()}
+            if self.record:
+                entry["turns"] = list(agent.turns)
+            summaries.append(entry)
+        return summaries
 
 
 @dataclass
@@ -145,7 +152,12 @@ async def _execute(
 
 
 async def run_demo(
-    demo: Demo, *, model: Model | None, runs: int = 1, root: Path | None = None
+    demo: Demo,
+    *,
+    model: Model | None,
+    runs: int = 1,
+    root: Path | None = None,
+    record: bool = False,
 ) -> list[RunResult]:
     """Run ``demo`` ``runs`` times (plus one negative control on the first run)."""
     inputs = demo.prepare()
@@ -158,7 +170,11 @@ async def run_demo(
         sandbox = base / f"run-{run}"
         sandbox.mkdir(parents=True)
         inputs.write(sandbox)
-        env = Env(model=model or ScriptedModel(copy.deepcopy(inputs.scripted)), live=live)
+        run_model = model or ScriptedModel(copy.deepcopy(inputs.scripted))
+        # The record is per run: a shared live model must not carry earlier runs' text.
+        run_model.trace.record = record
+        run_model.trace.transcripts.clear()
+        env = Env(model=run_model, live=live, record=record)
         outcome, error, traces = await _execute(demo, inputs, sandbox, env)
         checks = _evaluate(demo, outcome, inputs, error)
         controls: list[Check] = []
@@ -166,9 +182,10 @@ async def run_demo(
             control_sandbox = base / "control"
             control_sandbox.mkdir()
             inputs.write(control_sandbox)
-            control_env = Env(
-                model=model or ScriptedModel(copy.deepcopy(inputs.scripted)), live=live
-            )
+            control_model = model or ScriptedModel(copy.deepcopy(inputs.scripted))
+            control_model.trace.record = record
+            control_model.trace.transcripts.clear()
+            control_env = Env(model=control_model, live=live, record=record)
             try:
                 controls = list(await demo.controls(inputs, control_sandbox, control_env))
             except Exception as exc:
