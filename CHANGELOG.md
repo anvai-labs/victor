@@ -42,6 +42,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Llama 3.2 and Qwen3 on Ollama deliver their replies as written. An example tool call in
+  an answer is shown instead of run (FEP-0053).
 - The Textual app shows answers again. Its event loop starts tasks at once, which left the
   default chat loop's turn waiting for ever (regression from #2141, never released).
 - Answers from Anthropic, Bedrock, DeepSeek, Mistral, Moonshot, OpenAI, Qwen, xAI and
