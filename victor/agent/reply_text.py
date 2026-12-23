@@ -47,11 +47,11 @@ def keeps_reply_text(
         return False
     name = str(provider_name or "").strip().lower()
     name = ProviderRegistry.get_aliases().get(name, name)
-    return (
-        name in _LABELS_EVERY_PART
-        and getattr(tool_adapter, "searches_text", True) is False
-        and not _is_another_server(name, provider)
-    )
+    if getattr(tool_adapter, "searches_text", True) is not False:
+        return False
+    if name == "ollama":  # Its own adapter decides per model.
+        return getattr(tool_adapter, "provider_name", None) == "ollama"
+    return name in _LABELS_EVERY_PART and not _is_another_server(name, provider)
 
 
 class ReplyText:

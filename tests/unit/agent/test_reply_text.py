@@ -83,6 +83,34 @@ def test_the_setting_can_be_set_in_the_environment(monkeypatch, name):
     assert Settings().tools.typed_replies == "off"
 
 
+@pytest.mark.parametrize(
+    ("model", "kept"),
+    [
+        ("qwen3:8b", True),
+        ("Llama3.2", True),
+        ("qwen2.5-coder:7b", False),  # writes its calls into the answer
+        ("qwen3-coder:30b", False),
+        ("somebody/qwen3:8b", False),
+        ("mistral", False),
+    ],
+)
+def test_ollama_text_is_kept_for_measured_models_and_never_searched(model, kept):
+    adapter = ToolCallingAdapterRegistry.get_adapter("ollama", model)
+    example = 'For example:\n```json\n{"name": "read", "arguments": {"path": "a"}}\n```'
+    provider = SimpleNamespace(base_url="http://localhost:11434")
+
+    assert keeps_reply_text("ollama", adapter, _settings(), provider) is kept
+    assert keeps_reply_text("ollama", adapter, _settings("off"), provider) is False
+    assert bool(adapter.parse_tool_calls(example, None).tool_calls) is not kept
+
+
+def test_only_the_adapter_of_ollama_speaks_for_ollama():
+    """After a switch of provider the adapter of the previous one must not count."""
+    adapter = ToolCallingAdapterRegistry.get_adapter("openai", "qwen3")
+
+    assert keeps_reply_text("ollama", adapter, _settings()) is False
+
+
 def test_an_adapter_that_does_not_say_keeps_the_old_clean_up():
     assert keeps_reply_text("openai", SimpleNamespace(), _settings()) is False
 

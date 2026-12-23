@@ -294,6 +294,11 @@ class OllamaToolCallingAdapter(FallbackParsingMixin, BaseToolCallingAdapter):
     - https://ollama.com/search?c=tools
     """
 
+    # Models measured to label every call and all reasoning (FEP-0053). Names are exact,
+    # because a similar name can come with another prompt template. Qwen2.5-Coder was
+    # measured too and is not here: it writes its calls into the answer.
+    LABELLED_MODELS = frozenset({"llama3.2", "qwen3"})
+
     # Models with known good native tool calling support (fallback when dynamic detection fails)
     # Full list from https://ollama.com/search?c=tools (December 2025)
     NATIVE_TOOL_MODELS = frozenset(
@@ -387,6 +392,11 @@ class OllamaToolCallingAdapter(FallbackParsingMixin, BaseToolCallingAdapter):
 
     # Cache for dynamic tool support detection results
     _tool_support_cache: Dict[str, bool] = {}
+
+    def __init__(self, model: str = "", config: Optional[Dict[str, Any]] = None):
+        """Initialize adapter; models that label their calls need no text search."""
+        super().__init__(model, config)
+        self.searches_text = self.model_lower.partition(":")[0] not in self.LABELLED_MODELS
 
     @property
     def provider_name(self) -> str:
@@ -587,7 +597,7 @@ class OllamaToolCallingAdapter(FallbackParsingMixin, BaseToolCallingAdapter):
                 )
 
         # Fallback: Try content parsing (using mixin method)
-        if content:
+        if content and self.searches_text:
             result = self.parse_from_content(content, self.is_valid_tool_name)
             if result.tool_calls:
                 return result
