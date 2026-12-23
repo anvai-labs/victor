@@ -266,9 +266,9 @@ class TestEmptyAnswerEscalatesTheBudget:
         service = GEPAService(provider=SlowProvider(), model="m", max_tokens=1000, timeout_s=120.0)
         original = service._attempt_call
 
-        def spy(system, user, budget, timeout_s=None):
+        def spy(system, user, budget, timeout_s=None, **kw):
             deadlines.append(timeout_s)
-            return original(system, user, budget, timeout_s)
+            return original(system, user, budget, timeout_s, **kw)
 
         service._attempt_call = spy  # type: ignore[method-assign]
 

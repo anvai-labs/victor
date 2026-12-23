@@ -427,6 +427,14 @@ class TestGEPAMutateTarget:
         )
         assert len(result) <= len(self.OVER_CAP_SEED)
 
+    def test_an_explicit_cap_is_honoured_as_given(self):
+        """A caller that passes max_chars has chosen the ask; growth tightens only the default cap."""
+        service, provider = self._service(self.REWRITE)
+
+        service.mutate(self.SHORT_SEED, "reflection", "TEST", 4000)
+
+        assert "under 4000 characters" in provider.calls[0]["messages"][0].content
+
     def test_the_ask_reads_the_gate_s_limit_when_called(self, monkeypatch):
         """The limit is the gate's constant, read at call time, not a second copy of 240."""
         monkeypatch.setattr(prompt_hygiene, "MAX_GROWTH_CHARS", 50)

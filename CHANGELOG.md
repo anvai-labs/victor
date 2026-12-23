@@ -64,7 +64,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   section. The rewrite was asked for up to the 1500-character cap, truncated to it, and then
   rejected for growing more than 240 characters over a section shorter than 1260 characters;
   three of the sections GEPA rewrites by default are that short. It is now asked for at most
-  240 characters over the section, the most the growth gate keeps.
+  240 characters over the section, the most the growth gate keeps. A cap passed explicitly is
+  not tightened further.
 - `/prompt-optimize` and `victor benchmark evolve` get a rewrite back from a reasoning model.
   The rewrite asked for the new text without a reasoning effort, so a model such as glm-5.3
   ran at its default (max), the reasoning used up the whole output budget, and the reply was
