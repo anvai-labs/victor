@@ -18,7 +18,8 @@ BaseLearner init hook, before this repository exists.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
+import sqlite3
+from typing import Any, Callable, Dict, List
 
 from victor.core.json_utils import json_dumps, json_loads
 from victor.framework.rl.learners.candidate import PromptCandidate
@@ -29,6 +30,97 @@ logger = logging.getLogger(__name__)
 def candidate_key(section_name: str, provider: str = "default") -> str:
     """Build the dict key for a (section, provider) pair."""
     return f"{section_name}::{provider}"
+
+
+_SAVEPOINT = "victor_prompt_candidate_write"
+
+
+def _undo(db: Any, joined_transaction: bool) -> None:
+    """Undo the unit in progress; its statement's own failure is the one to report.
+
+    A unit that did not end leaves the connection inside an open transaction
+    with the savepoint still on the stack. A later unit would then nest inside
+    that stale transaction and never commit, so when this unit started the
+    transaction, the whole of it is rolled back: nothing of anyone else's is in
+    it.
+
+    Args:
+        db: The connection the unit used
+        joined_transaction: Whether a transaction was already open when the unit began
+    """
+    undo_error: Any = None
+    try:
+        db.execute(f"ROLLBACK TO {_SAVEPOINT}")
+        db.execute(f"RELEASE {_SAVEPOINT}")
+        return
+    except sqlite3.OperationalError as error:
+        if "no such savepoint" in str(error).lower():
+            # The failed commit ended the transaction itself; nothing is left to undo.
+            logger.debug("Prompt candidate write unit already ended: %s", error)
+            return
+        undo_error = error
+    except Exception as error:
+        undo_error = error
+    if not joined_transaction:
+        try:
+            db.rollback()
+            return
+        except Exception as error:
+            undo_error = error
+    logger.warning(
+        "Could not undo a failed prompt candidate write. The connection may be left inside "
+        "an open transaction holding its write lock, and later writes on it may not commit",
+        exc_info=undo_error,
+    )
+
+
+def write_as_one_unit(db: Any, statements: Callable[[], None], what: str) -> None:
+    """Run ``statements`` on ``db`` as one unit; a failed unit is logged, not raised.
+
+    The unit runs inside a savepoint. Started outside a transaction, the
+    savepoint is that transaction, so releasing it commits. Started inside one
+    that is already open, it leaves the transaction and its pending changes as
+    they were: nothing of anyone else's is committed here. When a statement
+    fails, the unit is undone whole, so a rewrite that deletes and re-inserts
+    cannot leave the deletion standing.
+
+    These guarantees hold for one thread. The connection is shared, and a
+    commit or rollback from another thread between the savepoint and its
+    release is not guarded against. An interrupt, such as ``KeyboardInterrupt``,
+    after the savepoint was taken undoes the unit and is raised again.
+
+    Args:
+        db: The connection to write with
+        statements: The statements to run
+        what: What is being written, for the log
+    """
+    started = False
+    joined_transaction = False
+    try:
+        joined_transaction = db.in_transaction
+        # From here the savepoint may exist, even if the next line is interrupted.
+        # Undoing one that was never taken is a quiet no-op.
+        started = True
+        db.execute(f"SAVEPOINT {_SAVEPOINT}")
+        try:
+            statements()
+        except BaseException as error:
+            _undo(db, joined_transaction)
+            started = False  # undone; only an undo that was itself interrupted is retried below
+            if not isinstance(error, Exception):
+                raise
+            logger.warning("Could not write %s: %s", what, error)
+            return
+        db.execute(f"RELEASE {_SAVEPOINT}")
+    except BaseException as error:
+        # Releasing the unit is its commit. If that did not happen, by a failure
+        # or an interrupt, the unit is still pending on the savepoint: undo it,
+        # so that what is not committed is not left half way either.
+        if started:
+            _undo(db, joined_transaction)
+        if not isinstance(error, Exception):
+            raise
+        logger.warning("Could not write %s: %s", what, error)
 
 
 class CandidateRepository:
@@ -98,62 +190,105 @@ class CandidateRepository:
             logger.debug("Failed to load prompt candidates: %s", e)
         return candidates
 
+    #: Columns of a stored candidate that ``save`` writes, in the order of ``_values``.
+    _COLUMNS = (
+        "text",
+        "generation",
+        "parent_hash",
+        "completion_score",
+        "token_efficiency",
+        "tool_effectiveness",
+        "alpha",
+        "beta",
+        "sample_count",
+        "instance_scores",
+        "coverage_count",
+        "is_on_frontier",
+        "char_length",
+        "benchmark_score",
+        "benchmark_runs",
+        "benchmark_passed",
+        "is_active",
+        "strategy_name",
+        "strategy_chain",
+        "requires_benchmark",
+    )
+
+    @classmethod
+    def _values(cls, candidate: PromptCandidate) -> tuple:
+        """The ``_COLUMNS`` values of ``candidate``."""
+        return (
+            candidate.text,
+            candidate.generation,
+            candidate.parent_hash,
+            candidate.scores.get("completion_score", 0.0),
+            candidate.scores.get("token_efficiency", 0.0),
+            candidate.scores.get("tool_effectiveness", 0.0),
+            candidate.alpha,
+            candidate.beta_val,
+            candidate.sample_count,
+            json_dumps(candidate.instance_scores or {}),
+            candidate.coverage_count,
+            int(candidate.is_on_frontier),
+            candidate.char_length or len(candidate.text),
+            candidate.benchmark_score,
+            candidate.benchmark_runs,
+            int(candidate.benchmark_passed),
+            int(candidate.is_active),
+            candidate.strategy_name,
+            candidate.strategy_chain,
+            int(candidate.requires_benchmark),
+        )
+
     def save(self, candidate: PromptCandidate) -> None:
-        """Persist a candidate to the database (insert or replace)."""
+        """Persist a candidate: update its stored row in place, or insert it.
+
+        The stored row keeps its id and creation time, which record when a
+        candidate first appeared.
+
+        The row is found by its full key rather than through the table's
+        constraint. ``CREATE TABLE IF NOT EXISTS`` never alters an existing
+        table, so how a database declares that key is not something a write
+        should depend on.
+        """
         from victor.core.schema import Tables
 
-        try:
-            self._db.execute(
-                f"INSERT OR REPLACE INTO {Tables.AGENT_PROMPT_CANDIDATE} "
-                f"(section_name, provider, text_hash, text, generation, parent_hash, "
-                f"completion_score, token_efficiency, tool_effectiveness, "
-                f"alpha, beta, sample_count, instance_scores, coverage_count, "
-                f"is_on_frontier, char_length, benchmark_score, benchmark_runs, "
-                f"benchmark_passed, is_active, strategy_name, strategy_chain, "
-                f"requires_benchmark) "
-                f"VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    candidate.section_name,
-                    candidate.provider,
-                    candidate.text_hash,
-                    candidate.text,
-                    candidate.generation,
-                    candidate.parent_hash,
-                    candidate.scores.get("completion_score", 0.0),
-                    candidate.scores.get("token_efficiency", 0.0),
-                    candidate.scores.get("tool_effectiveness", 0.0),
-                    candidate.alpha,
-                    candidate.beta_val,
-                    candidate.sample_count,
-                    json_dumps(candidate.instance_scores or {}),
-                    candidate.coverage_count,
-                    int(candidate.is_on_frontier),
-                    candidate.char_length or len(candidate.text),
-                    candidate.benchmark_score,
-                    candidate.benchmark_runs,
-                    int(candidate.benchmark_passed),
-                    int(candidate.is_active),
-                    candidate.strategy_name,
-                    candidate.strategy_chain,
-                    int(candidate.requires_benchmark),
-                ),
+        def statements() -> None:
+            key = (candidate.section_name, candidate.provider, candidate.text_hash)
+            values = self._values(candidate)
+            assignments = ", ".join(f"{column} = ?" for column in self._COLUMNS)
+            updated = self._db.execute(
+                f"UPDATE {Tables.AGENT_PROMPT_CANDIDATE} SET {assignments} "
+                "WHERE section_name = ? AND provider = ? AND text_hash = ?",
+                (*values, *key),
             )
-            self._db.commit()
-        except Exception as e:
-            logger.warning("Failed to save prompt candidate: %s", e)
+            if updated.rowcount == 0:
+                placeholders = ", ".join("?" for _ in range(len(self._COLUMNS) + 3))
+                self._db.execute(
+                    f"INSERT INTO {Tables.AGENT_PROMPT_CANDIDATE} "
+                    f"(section_name, provider, text_hash, {', '.join(self._COLUMNS)}) "
+                    f"VALUES ({placeholders})",
+                    (*key, *values),
+                )
 
-    def delete_many(self, text_hashes: List[str]) -> None:
-        """Delete candidates by text hash (used when pruning a section)."""
+        write_as_one_unit(self._db, statements, f"{candidate.section_name} {candidate.text_hash}")
+
+    def delete_many(self, text_hashes: List[str], *, section_name: str, provider: str) -> None:
+        """Delete a section's candidates for one provider by text hash (pruning).
+
+        A candidate is identified by section, provider and hash: the same text
+        stored for another provider is not this section's to remove.
+        """
         from victor.core.schema import Tables
 
         if not text_hashes:
             return
-        for text_hash in text_hashes:
-            try:
-                self._db.execute(
-                    f"DELETE FROM {Tables.AGENT_PROMPT_CANDIDATE} WHERE text_hash = ?",
-                    (text_hash,),
-                )
-            except Exception:
-                pass
-        self._db.commit()
+
+        def statements() -> None:
+            self._db.executemany(
+                f"DELETE FROM {Tables.AGENT_PROMPT_CANDIDATE} "
+                "WHERE section_name = ? AND provider = ? AND text_hash = ?",
+                [(section_name, provider, text_hash) for text_hash in text_hashes],
+            )
+
+        write_as_one_unit(self._db, statements, f"pruned candidates of {section_name} {provider}")

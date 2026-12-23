@@ -59,6 +59,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sends the budget and repetition messages. It worked them out before but dropped them.
 - Llama 3.2 and Qwen3 on Ollama deliver their replies as written. An example tool call in
   an answer is shown instead of run (FEP-0053).
+- A stored prompt candidate keeps its row, id and creation time when the prompt optimizer saves
+  it again. It had been deleted and re-inserted with a new id and creation time each time, which
+  hid when a candidate first appeared from `scripts/prompt_candidates.py audit`.
 - The Textual app shows answers again. Its event loop starts tasks at once, which left the
   default chat loop's turn waiting for ever (regression from #2141, never released).
 - Answers from Anthropic, Bedrock, DeepSeek, Mistral, Moonshot, OpenAI, Qwen, xAI and
