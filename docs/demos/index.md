@@ -189,6 +189,14 @@ the model's reasoning budget are right.
 - The runtime shares one LLM response cache across sessions (`~/.victor/cache`) and reports
   `cache_hit_rate` per turn; there is no switch to disable it for an isolated run.
 
+## Troubleshooting
+
+`team-human-in-the-loop` (or any team run) failing with `CancelledError: Member execution
+cancellation requested` points at an old `anyio`. Versions 4.2.0 and 4.3.0 can leave a
+task's cancellation counter raised after an HTTPS connect, and the team coordinator then
+refuses the rest of the run. Victor declares `anyio>=4.4.0`; check with
+`python -c "import importlib.metadata as m; print(m.version('anyio'))"`.
+
 ## Design notes
 
 - **Members are small.** A member implements the framework's member contract (`id`,
