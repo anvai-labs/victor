@@ -31,8 +31,15 @@ class ZAIProvider(SandhiOpenAICompatPolicy):
         endpoint: Optional[str] = None,
         model: Optional[str] = None,
         endpoint_profile: Optional[str] = None,
+        disable_thinking: bool = False,
         **kwargs: Any,
     ) -> None:
+        # Z.AI's API reasons by default on GLM-5.x and reasoning counts against
+        # max_tokens. Callers that enable thinking per request still win; this
+        # option only supplies the explicit off switch the API otherwise lacks.
+        if not isinstance(disable_thinking, bool):
+            raise ValueError("disable_thinking must be a boolean")
+        self._disable_thinking = disable_thinking
         suffix_endpoint: Optional[str] = None
         if model and ":" in model:
             candidate = model.rsplit(":", 1)[1]
@@ -84,6 +91,8 @@ class ZAIProvider(SandhiOpenAICompatPolicy):
         params: Dict[str, Any] = {"temperature": temperature, "max_tokens": max_tokens}
         if thinking:
             params["thinking"] = {"type": "enabled"}
+        elif self._disable_thinking:
+            params["thinking"] = {"type": "disabled"}
         return params
 
     def _extract_response_metadata(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
