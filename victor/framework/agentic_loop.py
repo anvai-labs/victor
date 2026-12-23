@@ -2194,6 +2194,7 @@ class AgenticLoop(TopologyPlanningMixin):
             # node drives the same streaming ACT port as the loop below, so chunks,
             # tool events, provider retry and errors match. Without a port the node
             # runs buffered turns and each completed turn arrives as one chunk.
+            from victor.agent.services.post_loop_recovery import stop_reason
             from victor.framework.loop.guards import LoopGuards, LoopSpinError
 
             _sg_guards = LoopGuards(total_timeout=self.config.total_timeout)
@@ -2294,7 +2295,7 @@ class AgenticLoop(TopologyPlanningMixin):
                         run_error = (
                             None
                             if run_success
-                            else last_evaluation.reason
+                            else stop_reason(last_evaluation, iterations_seen)
                             or "Maximum iterations reached without completion"
                         )
 
@@ -4851,7 +4852,7 @@ class AgenticLoop(TopologyPlanningMixin):
             if verification is not None:
                 metadata["verification"] = verification
             return LoopResult(
-                success=graph_result.success,
+                success=graph_result.success and (verification is None or verification["verified"]),
                 iterations=iterations,
                 final_state=final_state,
                 total_duration=duration,

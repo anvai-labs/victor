@@ -72,6 +72,24 @@ def recovery_kind(
     return None
 
 
+def stop_reason(evaluation: Any, iterations: int) -> str:
+    """Say why a run that did not complete has ended.
+
+    The last evaluation explains a FAIL or ESCALATE. After CONTINUE or RETRY the run only
+    ended because of its limit, and the evaluation may even describe a successful tool.
+    """
+    from victor.framework.evaluation_nodes import EvaluationDecision
+
+    reason = getattr(evaluation, "reason", None) or ""
+    if getattr(evaluation, "decision", None) in (
+        EvaluationDecision.CONTINUE,
+        EvaluationDecision.RETRY,
+    ):
+        limit = f"Stopped after {iterations} iterations without finishing"
+        return f"{limit} (last check: {reason})" if reason else limit
+    return reason
+
+
 def failure_reason(loop_result: Any) -> str:
     """Why a failed loop stopped."""
     last = loop_result.iterations[-1] if loop_result.iterations else None
@@ -82,7 +100,7 @@ def failure_reason(loop_result: Any) -> str:
     )
     return (
         guard_error
-        or (last.evaluation.reason if last and last.evaluation else None)
+        or (stop_reason(last.evaluation, len(loop_result.iterations)) if last else None)
         or "Agentic loop ended before satisfying the task"
     )
 

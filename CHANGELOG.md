@@ -48,8 +48,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- A request that runs out of iterations is no longer reported as a success. Without streaming
-  the default loop also returned a blank reply; it now answers from what its tools found.
+- A run that uses up its iterations, or whose verification keeps failing, is no longer reported
+  as a success by the default loop without streaming, and the error says why it stopped.
+  Sub-agents, teams and plan steps now count such a run as failed.
+- Such a run could also end with a blank reply. It now makes one more model call to answer from
+  what its tools found.
 - The advice to stop searching no longer replaces the system prompt on Anthropic models. In
   streamed chat it never reached the model.
 - The default agentic loop tells the model why its claim to be finished was not accepted, and

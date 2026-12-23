@@ -237,6 +237,7 @@ async def test_stategraph_executor_budget_exhaustion_stops_reentry(monkeypatch):
     assert len(executor.calls["feedback"]) == 2
     assert result.metadata["verification"]["retries_used"] == 1
     assert "budget exhausted" in result.metadata["verification"].get("reason", "")
+    assert result.success is False
 
 
 async def test_iteration_stream_cannot_silently_ignore_verifier():

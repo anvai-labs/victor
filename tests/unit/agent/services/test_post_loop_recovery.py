@@ -158,3 +158,26 @@ def test_refused_tools_are_reported_only_when_nothing_else_can_be_said(
     )
 
     assert kind == expected
+
+
+@pytest.mark.parametrize(
+    ("decision", "reason", "expected"),
+    [
+        (
+            "continue",
+            "1 ok, 0 failed",
+            "Stopped after 4 iterations without finishing (last check: 1 ok, 0 failed)",
+        ),
+        ("retry", "", "Stopped after 4 iterations without finishing"),
+        ("fail", "spinning", "spinning"),
+        ("escalate", "", ""),
+    ],
+)
+def test_stop_reason_names_the_limit_only_when_the_limit_ended_the_run(decision, reason, expected):
+    from victor.agent.services.post_loop_recovery import stop_reason
+    from victor.framework.evaluation_nodes import EvaluationDecision, EvaluationResult
+
+    result = EvaluationResult(EvaluationDecision(decision), 0.5, reason)
+
+    assert stop_reason(result, 4) == expected
+    assert stop_reason(None, 4) == ""

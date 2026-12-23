@@ -343,3 +343,4 @@ async def test_a_run_that_hits_its_limit_still_answers(stategraph):
 
     assert response.content == "It is in 3.py."
     assert response.metadata["agentic_loop_success"] is False
+    assert response.metadata["agentic_loop_error"].startswith("Stopped after 4 iterations")
