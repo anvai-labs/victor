@@ -120,6 +120,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Docker image. The VS Code extension's `minimatch` override moves to 11.0.10 (was
   11.0.5), clearing GHSA-cf2h-pxjq-68xw (high), GHSA-c859-jr93-m5j4 and
   GHSA-hqmv-qgp3-jx75 (medium) and GHSA-3924-r96c-gp9w (low).
+- Replies and streams from llama.cpp work through the Sandhi transport. llama-server adds a
+  `timings` object to every reply and to the last chunk of every stream, and Sandhi releases
+  before 0.28.1 refused the whole reply for that unknown field ("output projection refused").
+  All three deployment locks pin `sandhi-gateway==0.28.1` (the floor stays `>=0.26.0`). A
+  `timings` object that holds anything but numbers is still refused. A transport test against
+  the real binding covers the recorded llama-server shapes.
 
 ### Upgrade notes
 
