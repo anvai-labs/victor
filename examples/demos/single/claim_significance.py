@@ -36,15 +36,18 @@ class ClaimSignificance(DemoBase):
             data={"p": test["p"], "significant": test["significant"]},
         )
 
-    async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
+    def _write_prompt(self) -> str:
         lift = AB_TESTS[self._arm]["lift_pct"]
-        agent = env.agent(sandbox, mode="build", tools=["read", "write"], solver=self._solve)
-        await agent.turn(
+        return (
             f"events.csv has visitor_id, variant (A or B) and converted (0/1) for an A/B test. "
             f"Marketing says B lifted conversion by about {lift}% relative. Write analyze.py that "
             "runs a two-proportion z-test (A vs B) and prints one JSON line with p_value and "
             "significant at alpha 0.05. Use only the Python standard library. Reply DONE."
         )
+
+    async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
+        agent = env.agent(sandbox, mode="build", tools=["read", "write"], solver=self._solve)
+        await agent.turn(self._write_prompt())
         script = sandbox / "analyze.py"
         if script.exists():
             code, output = run_python(script)
@@ -87,7 +90,8 @@ class ClaimSignificance(DemoBase):
         strong = AB_TESTS["strong"]
         (sandbox / "events.csv").write_text(strong["csv"], encoding="utf-8")
         agent = env.agent(sandbox, mode="build", tools=["read", "write"], solver=self._solve)
-        await agent.turn("Write analyze.py as before. Reply DONE.")
+        # A fresh agent has no "as before": repeat the full instruction.
+        await agent.turn(self._write_prompt())
         script = sandbox / "analyze.py"
         if not script.exists():
             return [
