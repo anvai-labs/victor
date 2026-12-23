@@ -4,10 +4,17 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+import logging
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from victor.providers.openai_compat_model_policy import get_openai_compat_provider_spec
 from victor.providers.sandhi_openai_compat_policy import SandhiOpenAICompatPolicy
+
+if TYPE_CHECKING:
+    from victor.core.provider_messages import Message
+    from victor.core.provider_messages import ToolDefinition
+
+logger = logging.getLogger(__name__)
 
 _SPEC = get_openai_compat_provider_spec("zai")
 ZAI_BASE_URLS = {name: f"{url}/" for name, url in _SPEC.endpoint_options.items()}
@@ -40,6 +47,7 @@ class ZAIProvider(SandhiOpenAICompatPolicy):
         if not isinstance(disable_thinking, bool):
             raise ValueError("disable_thinking must be a boolean")
         self._disable_thinking = disable_thinking
+        self._warned_thinking_not_configurable = False
         suffix_endpoint: Optional[str] = None
         if model and ":" in model:
             candidate = model.rsplit(":", 1)[1]
@@ -69,6 +77,39 @@ class ZAIProvider(SandhiOpenAICompatPolicy):
             endpoint_profile=endpoint_profile or "openai_terminal_chunk_usage",
             **kwargs,
         )
+
+    def _neutral_request(
+        self,
+        messages: List[Message],
+        model: str,
+        temperature: float,
+        max_tokens: int,
+        tools: Optional[List[ToolDefinition]],
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        # The Sandhi transport reads a portable thinking intent from the request
+        # kwargs, not from ``_get_provider_params``. Supply the explicit "off"
+        # unless the caller stated its own intent, and only when the model's
+        # Sandhi descriptor declares configurable thinking: the binding rejects
+        # the intent with a 400 for models it does not know that way.
+        if self._disable_thinking and kwargs.get("thinking") is None:
+            # Endpoint-suffixed spellings ("glm-5.3-flash:coding") name the same model.
+            descriptor = self._sandhi_model_descriptor(self._clean_model_name(model))
+            thinking = descriptor.get("thinking") if isinstance(descriptor, dict) else None
+            if (
+                isinstance(thinking, dict)
+                and thinking.get("supported") is True
+                and thinking.get("can_disable") is True
+            ):
+                kwargs["thinking"] = {"enabled": False}
+            elif not self._warned_thinking_not_configurable:
+                self._warned_thinking_not_configurable = True
+                logger.warning(
+                    "disable_thinking is set for %s, but its Sandhi descriptor does not "
+                    "declare configurable thinking; the API default applies",
+                    model,
+                )
+        return super()._neutral_request(messages, model, temperature, max_tokens, tools, **kwargs)
 
     def _clean_model_name(self, model: str) -> str:
         if model and ":" in model:
