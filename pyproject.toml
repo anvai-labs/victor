@@ -240,7 +240,7 @@ dev = [
 
     # Linting/Formatting
     "ruff==0.17.7",
-    "mypy==2.4.1",
+    "mypy==2.5.0",
     "black==26.12.0",
 
     # Code complexity analysis
@@ -312,7 +312,7 @@ ci = [
 
     # Linting/Formatting/Typing
     "ruff==0.17.7",
-    "mypy==2.4.1",
+    "mypy==2.5.0",
     "black==26.12.0",
     "radon>=6.0",
     "types-pyyaml",
