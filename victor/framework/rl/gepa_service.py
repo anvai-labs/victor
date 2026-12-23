@@ -318,11 +318,13 @@ class GEPAService:
         # The growth gate below keeps a rewrite that adds at most MAX_GROWTH_CHARS
         # over the seed. For a section shorter than the cap minus that, the cap
         # is roomier than the gate: asked for the cap, truncated to it, the
-        # rewrite was then rejected as growth. So the ask is what will be kept.
+        # rewrite was then rejected as growth. So the ask is what will be kept
+        # when the cap is the default. A caller that passes max_chars has chosen
+        # the ask, and gets it; the growth gate below still decides what is kept.
         # A later strategy in a chain is judged against this output while the
         # candidate is persisted against the original seed, so a chain on a short
         # section still has to share this growth between its steps.
-        limit = min(cap, len(current_text) + MAX_GROWTH_CHARS)
+        limit = cap if max_chars else min(cap, len(current_text) + MAX_GROWTH_CHARS)
         system = MUTATE_SYSTEM.format(max_chars=limit, current_len=len(current_text))
         user_prompt = (
             f"Section: {section_name}\n\n"
