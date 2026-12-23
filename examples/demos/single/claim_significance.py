@@ -88,7 +88,12 @@ class ClaimSignificance(DemoBase):
         (sandbox / "events.csv").write_text(strong["csv"], encoding="utf-8")
         agent = env.agent(sandbox, mode="build", tools=["read", "write"], solver=self._solve)
         await agent.turn("Write analyze.py as before. Reply DONE.")
-        code, output = run_python(sandbox / "analyze.py")
+        script = sandbox / "analyze.py"
+        if not script.exists():
+            return [
+                Check("strong effect: the analysis script was written", False, "analyze.py missing")
+            ]
+        code, output = run_python(script)
         reply = parse_json((await agent.turn(f"Exit {code}:\n{output}\n{ANSWER}")).text)
         checks = [
             Check(

@@ -7,6 +7,7 @@ model skill.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -216,3 +217,27 @@ def test_cli_record_writes_one_json_line_per_run(tmp_path):
     assert not (plain / "runs.jsonl").exists()
     evidence = json.loads((plain / "evidence.json").read_text(encoding="utf-8"))
     assert all("transcripts" not in trace for trace in evidence[0]["runs"][0]["traces"])
+
+
+async def test_a_member_repaired_toward_the_formations_required_fields():
+    from examples.demos.harness.team import JsonMember
+
+    model = ScriptedModel(
+        {
+            "extractor": ['{"total": "2570.94"}'],
+            "extractor!repair": ['{"vote_key": "2570.94", "answer": "$2,570.94"}'],
+        }
+    )
+    member = JsonMember("extractor", model, "system", require=("vote_key", "answer"))
+    result = await member.execute_task("read the invoice", {})
+    assert result["success"] is True
+    assert json.loads(result["output"]) == {"vote_key": "2570.94", "answer": "$2,570.94"}
+    # A reply that still lacks a required field after the repair is a failed member.
+    stubborn = JsonMember(
+        "extractor",
+        ScriptedModel({"extractor": ['{"total": 1}'], "extractor!repair": ['{"total": 2}']}),
+        "s",
+        require=("vote_key",),
+    )
+    failed = await stubborn.execute_task("t", {})
+    assert failed["success"] is False and "vote_key" in failed["error"]
