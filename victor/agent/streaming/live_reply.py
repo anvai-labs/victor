@@ -49,6 +49,41 @@ def reply_was_cut_off(stream_ctx: Any) -> bool:
     return is_cut_off(getattr(stream_ctx, "last_stop_reason", None))
 
 
+async def close_open_replies(chunks: AsyncIterator[StreamChunk]) -> AsyncIterator[StreamChunk]:
+    """Give every reply that starts its end, however the run stops.
+
+    A cancelled, timed out or failed turn cannot close its own reply, but the run still
+    has something to say afterwards.
+    """
+    open_id: Optional[str] = None
+
+    def void() -> StreamChunk:
+        end = {"event": "end", "id": open_id, "outcome": "failed"}
+        return StreamChunk(metadata={REPLY_METADATA_KEY: end})
+
+    try:
+        async for chunk in chunks:
+            metadata = chunk.metadata or {}
+            reply = metadata.get(REPLY_METADATA_KEY)
+            if isinstance(reply, dict):
+                if reply["event"] == "start":
+                    if open_id is not None:
+                        yield void()
+                    open_id = reply["id"]
+                elif reply["event"] == "end":
+                    open_id = None
+            elif open_id is not None and (chunk.content or "agentic_loop_success" in metadata):
+                yield void()
+                open_id = None
+            yield chunk
+    except Exception:
+        if open_id is not None:
+            yield void()
+        raise
+    if open_id is not None:
+        yield void()
+
+
 class _MarkerHold:
     """Keep back a line that is, or may become, a completion marker."""
 
@@ -125,13 +160,10 @@ class LiveReply:
         if content is not None:
             end["content"] = content
         self._id = None
-        return StreamChunk(
-            is_final=chunk.is_final if chunk is not None else False,
-            metadata={
-                **((chunk.metadata or {}) if chunk is not None else {}),
-                REPLY_METADATA_KEY: end,
-            },
-        )
+        if chunk is None:
+            return StreamChunk(metadata={REPLY_METADATA_KEY: end})
+        metadata = {**(chunk.metadata or {}), REPLY_METADATA_KEY: end}
+        return chunk.model_copy(update={"content": "", "metadata": metadata})
 
     async def _send(self, chunk: StreamChunk) -> None:
         taken = asyncio.Event()

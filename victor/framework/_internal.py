@@ -639,7 +639,12 @@ async def stream_with_events(
             orchestrator.stream_chat, "caller_run_context"
         ):
             stream_kwargs["caller_run_context"] = caller_run_context
-        if live_replies and _supports_keyword_argument(orchestrator.stream_chat, "live_replies"):
+        # An exact-word answer is cut down at the end, so none of it can be shown early.
+        if (
+            live_replies
+            and not output_state.buffers_stream_content
+            and _supports_keyword_argument(orchestrator.stream_chat, "live_replies")
+        ):
             stream_kwargs["live_replies"] = True
 
         with member_scope():
@@ -680,7 +685,6 @@ async def stream_with_events(
                     content=str(reply.get("content") or ""),
                     metadata=chunk_metadata,
                 )
-                continue
 
             status_message = chunk_metadata.get("status") or chunk_metadata.get("status_update")
             if status_message:

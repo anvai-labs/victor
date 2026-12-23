@@ -109,6 +109,7 @@ class LiveDisplayRenderer:
         self._last_progress_render_ms = 0.0
         # Incremental streaming render: cached HEAD (complete markdown blocks) so
         # only the active TAIL (in-progress last block) is re-rendered each tick.
+        self._reasoning_line_open = False
         self._rendered_head: Any = None  # cached renderable for the HEAD
         self._rendered_head_source: str = ""  # source string the HEAD was rendered from
 
@@ -721,6 +722,7 @@ class LiveDisplayRenderer:
         # Pause live display to show thinking content
         self.pause()
         render_thinking_text(self.console, text)
+        self._reasoning_line_open = not text.endswith("\n")
         # Resume live display
         self.resume()
 
@@ -741,6 +743,12 @@ class LiveDisplayRenderer:
     def on_thinking_end(self) -> None:
         """Exit thinking state and resume Live display."""
         self._in_thinking_mode = False
+        if self._reasoning_line_open:
+            # The live area must start on a line of its own.
+            self._reasoning_line_open = False
+            self.pause()
+            self.console.print()
+            self.resume()
         self.resume()
 
     def _print_section_separator(self, title: str = "") -> None:

@@ -1236,6 +1236,8 @@ class ChatStreamHelperMixin:
                         stream_ctx.stream_metrics.record_wire_latency(sandhi_diag)
 
                 if live_reply is not None:
+                    if chunk.content:
+                        self.services.metrics.record_first_token()
                     await live_reply.push(chunk)
                     # Time the reader took is not time the provider was silent.
                     waiting_since = time.monotonic()

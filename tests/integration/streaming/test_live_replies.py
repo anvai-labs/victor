@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from victor.agent.metrics_collector import MetricsCollector
 from victor.agent.policies import (
     BlockPatternPolicy,
     MessagePolicyGate,
@@ -18,6 +19,7 @@ from victor.config.agentic_loop_settings import AgenticLoopSettings
 from victor.core.errors import ProviderConnectionError
 from victor.framework import agentic_loop_executor
 from victor.framework._internal import stream_with_events
+from victor.framework.agentic_loop import AgenticLoopConfig
 from victor.framework.client import _to_stream_event
 from victor.framework.wire_events import stream_wire_events
 from victor.core.provider_messages import REPLY_METADATA_KEY, StreamChunk
@@ -288,16 +290,89 @@ async def test_the_provider_only_runs_while_the_reader_waits():
     assert seen == ["child", "child"]
 
 
+class _Client:
+    """The part of the framework client that turns chunks into events."""
+
+    def __init__(self, orch):
+        self.orch = orch
+
+    async def stream(self, message, **options):
+        async for event in stream_with_events(self.orch, message, **options):
+            yield _to_stream_event(event)
+
+
+def _check_replies_are_closed(wires):
+    """One end per start, and nothing belongs to a reply that is not open."""
+    open_id = None
+    for wire in wires:
+        if wire["event"] == "reply_start":
+            assert open_id is None
+            open_id = wire["reply_id"]
+        elif wire["event"] == "reply_end":
+            assert wire["reply_id"] == open_id
+            open_id = None
+        elif wire["event"] in ("content", "thinking", "error", "stream_end"):
+            assert wire.get("reply_id") == open_id
+    assert open_id is None
+
+
+@pytest.mark.parametrize("after", [1, 2, 5, 14, 15])
+async def test_cancelling_the_run_closes_the_reply(after):
+    orch, wires = _build(_WordProvider(REPLY)), []
+    async for wire in stream_wire_events(_Client(orch), QUESTION, live_replies=True):
+        wires.append(wire)
+        if sum("reply_id" in item for item in wires) == after:
+            orch.request_cancellation()
+
+    assert any(wire["event"] == "reply_start" for wire in wires)
+    _check_replies_are_closed(wires)
+
+
+async def test_running_out_of_time_closes_the_reply():
+    prepare = AgenticLoopConfig.__post_init__
+
+    def with_deadline(config):
+        prepare(config)
+        config.total_timeout = 2.0
+
+    orch = _build(_WordProvider(REPLY, wait_half_way=True))
+    with patch.object(AgenticLoopConfig, "__post_init__", with_deadline):
+        wires = [w async for w in stream_wire_events(_Client(orch), QUESTION, live_replies=True)]
+
+    ends = [wire for wire in wires if wire["event"] == "reply_end"]
+    assert [wire["outcome"] for wire in ends] == ["failed"]
+    assert any("deadline" in wire.get("message", "") for wire in wires)
+    _check_replies_are_closed(wires)
+
+
+async def test_an_exact_answer_with_context_in_front_is_not_shown_early():
+    orch = _build(_WordProvider("Sure, here is the word you want: READY"))
+    question = "Reply with exactly READY"
+    events = [
+        event
+        async for event in stream_with_events(
+            orch, f"File: a.txt\n\n{question}", response_prompt=question, live_replies=True
+        )
+    ]
+    kinds = [event.type.value for event in events]
+    assert "reply_start" not in kinds and "reply_end" not in kinds
+    assert "".join(event.content for event in events if event.type.value == "content") == "READY"
+
+
+async def test_the_first_text_is_timed_before_a_slow_reader_takes_it():
+    orch, order = _build(_WordProvider(REPLY)), []
+    with patch.object(MetricsCollector, "record_first_token", lambda _self: order.append("timed")):
+        async for chunk in orch.stream_chat(QUESTION, live_replies=True):
+            if chunk.content:
+                order.append("read")
+    assert order[:2] == ["timed", "read"]
+
+
 async def test_the_wire_contract_lets_an_app_rebuild_the_stored_text():
     orch = _build(_WordProvider(REPLY, drops=1, reasoning="Look."))
 
-    class Client:
-        async def stream(self, message, **options):
-            async for event in stream_with_events(orch, message, **options):
-                yield _to_stream_event(event)
-
     replies, order = {}, []
-    async for wire in stream_wire_events(Client(), QUESTION, live_replies=True):
+    async for wire in stream_wire_events(_Client(orch), QUESTION, live_replies=True):
         if wire["event"] == "reply_start":
             replies.pop(wire.get("replaces"), None)
             replies[wire["reply_id"]] = ""

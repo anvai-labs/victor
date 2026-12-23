@@ -13,6 +13,7 @@ from victor.ui.rendering.buffered import BufferedRenderer
 from victor.ui.rendering.handler import stream_response
 from victor.ui.rendering.live_renderer import LiveDisplayRenderer
 from victor.ui.rendering.live_replies import RESTARTED_NOTE, live_reply_options
+from victor.ui.theme import get_adaptive_theme
 from victor.ui.tui.wire_timeline import WireTimelineState
 
 
@@ -189,3 +190,16 @@ def test_a_reply_taller_than_the_screen_shows_its_end_and_is_then_printed_whole(
     assert "line 59 end" in while_live
     last = out.getvalue()[len(while_live) :]
     assert all(last.count(f"line {number} end") >= 1 for number in range(60))
+
+
+async def test_the_answer_starts_on_a_line_of_its_own_after_reasoning():
+    out = io.StringIO()
+    renderer = LiveDisplayRenderer(
+        Console(file=out, force_terminal=True, width=60, theme=get_adaptive_theme())
+    )
+    events = [start(), thought("First thought."), text("The answer"), end("The answer")]
+
+    await stream_response(_Agent(events), "q", renderer)
+
+    after = out.getvalue().split("First thought.")[1]
+    assert "\n" in after[: after.index("The answer")]
