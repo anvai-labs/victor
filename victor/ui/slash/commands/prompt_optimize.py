@@ -29,6 +29,7 @@ from rich.panel import Panel
 from rich.status import Status
 from rich.table import Table
 
+from victor.ui.prompt_optimizer_access import missing_prompt_optimizer_reason
 from victor.ui.slash.protocol import BaseSlashCommand, CommandContext, CommandMetadata
 from victor.ui.slash.registry import register_command
 
@@ -61,13 +62,13 @@ class PromptOptimizeCommand(BaseSlashCommand):
             from victor.framework.rl.coordinator import get_rl_coordinator
 
             coordinator = get_rl_coordinator()
-            learner = coordinator.get_learner("prompt_optimizer")
+            # Settings keep prompt optimization off for automation by default;
+            # this command is the on-demand trigger.
+            learner = coordinator.get_learner("prompt_optimizer", on_demand=True)
 
             if learner is None:
-                ctx.console.print(
-                    "[yellow]Prompt optimizer learner not available. "
-                    "Ensure RL coordinator is initialized.[/]"
-                )
+                reason = missing_prompt_optimizer_reason(coordinator)
+                ctx.console.print(f"[yellow]Prompt optimizer learner not available:[/] {reason}")
                 return
 
             if show_status:

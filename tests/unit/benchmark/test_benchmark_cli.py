@@ -720,7 +720,13 @@ class TestBenchmarkPromptEvolution:
                 return {"total_candidates": 1}
 
         learner = _Learner()
-        coordinator = SimpleNamespace(get_learner=lambda _name: learner)
+        requests = []
+
+        def get_learner(name, **kwargs):
+            requests.append((name, kwargs))
+            return learner
+
+        coordinator = SimpleNamespace(get_learner=get_learner)
 
         with (
             patch(
@@ -740,6 +746,22 @@ class TestBenchmarkPromptEvolution:
         assert result.exit_code == 0
         assert calls == [("CUSTOM_REVIEW_GUIDANCE", "Review API drift first.", "openai")]
         assert "Total candidates: 1" in result.stdout
+        # An explicit request, like /prompt-optimize: automation being off must not hide the learner.
+        assert requests == [("prompt_optimizer", {"on_demand": True})]
+
+    def test_evolve_says_why_no_learner_is_available(self):
+        coordinator = SimpleNamespace(
+            get_learner=lambda name, **_kwargs: None,
+            get_active_learner_names=lambda: {"model_selector"},
+        )
+
+        with patch("victor.framework.rl.coordinator.get_rl_coordinator", return_value=coordinator):
+            result = runner.invoke(benchmark_app, ["evolve"])
+
+        assert result.exit_code == 0
+        assert "not available" in result.stdout
+        assert "active_learners" in result.stdout
+        assert "model_selector" in result.stdout
 
     def test_post_run_auto_evolve_uses_registry_baseline(self, monkeypatch):
         from victor.agent import prompt_section_registry as registry_module

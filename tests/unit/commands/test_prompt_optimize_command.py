@@ -70,7 +70,7 @@ def test_prompt_optimize_show_candidate_text():
         "victor.framework.rl.coordinator.get_rl_coordinator",
         return_value=SimpleNamespace(
             db_path="/tmp/victor.db",
-            get_learner=lambda name: learner,
+            get_learner=lambda name, **_kwargs: learner,
         ),
     ):
         command.execute(ctx)
@@ -101,7 +101,7 @@ def test_prompt_optimize_diff_candidates():
         "victor.framework.rl.coordinator.get_rl_coordinator",
         return_value=SimpleNamespace(
             db_path="/tmp/victor.db",
-            get_learner=lambda name: learner,
+            get_learner=lambda name, **_kwargs: learner,
         ),
     ):
         command.execute(ctx)
@@ -158,7 +158,7 @@ def test_prompt_optimize_uses_active_session_provider_for_evolution():
         "victor.framework.rl.coordinator.get_rl_coordinator",
         return_value=SimpleNamespace(
             db_path="/tmp/victor.db",
-            get_learner=lambda name: learner,
+            get_learner=lambda name, **_kwargs: learner,
         ),
     ):
         command.execute(ctx)
@@ -198,10 +198,70 @@ def test_prompt_optimize_show_defaults_to_active_session_provider():
         "victor.framework.rl.coordinator.get_rl_coordinator",
         return_value=SimpleNamespace(
             db_path="/tmp/victor.db",
-            get_learner=lambda name: learner,
+            get_learner=lambda name, **_kwargs: learner,
         ),
     ):
         command.execute(ctx)
 
     output = stream.getvalue()
     assert "anthropic prompt" in output
+
+
+def test_prompt_optimize_requests_the_learner_on_demand():
+    """Settings turn optimization off for automation by default; the command is on demand."""
+    calls = []
+    learner = _make_learner()
+    learner.evolve = lambda section, current, provider="default", query=None, on_phase=None: None
+    command = PromptOptimizeCommand()
+    ctx, stream = _make_context(["GROUNDING_RULES"])
+
+    with patch(
+        "victor.framework.rl.coordinator.get_rl_coordinator",
+        return_value=SimpleNamespace(
+            db_path="/tmp/victor.db",
+            get_learner=lambda name, **kwargs: calls.append((name, kwargs)) or learner,
+        ),
+    ):
+        command.execute(ctx)
+
+    assert calls == [("prompt_optimizer", {"on_demand": True})]
+    assert "No change" in stream.getvalue()
+
+
+def test_prompt_optimize_says_why_the_learner_is_missing():
+    command = PromptOptimizeCommand()
+    ctx, stream = _make_context(["--status"])
+
+    with patch(
+        "victor.framework.rl.coordinator.get_rl_coordinator",
+        return_value=SimpleNamespace(
+            db_path="/tmp/victor.db",
+            get_learner=lambda name, **_kwargs: None,
+            get_active_learner_names=lambda: {"model_selector"},
+        ),
+    ):
+        command.execute(ctx)
+
+    output = stream.getvalue()
+    assert "active_learners" in output
+    assert "model_selector" in output
+    assert "RL coordinator is initialized" not in output
+
+
+def test_prompt_optimize_points_to_the_log_when_no_allowlist_blocks_the_learner():
+    command = PromptOptimizeCommand()
+    ctx, stream = _make_context(["--status"])
+
+    with patch(
+        "victor.framework.rl.coordinator.get_rl_coordinator",
+        return_value=SimpleNamespace(
+            db_path="/tmp/victor.db",
+            get_learner=lambda name, **_kwargs: None,
+            get_active_learner_names=lambda: None,
+        ),
+    ):
+        command.execute(ctx)
+
+    output = stream.getvalue()
+    assert "could not create it" in output
+    assert "active_learners" not in output

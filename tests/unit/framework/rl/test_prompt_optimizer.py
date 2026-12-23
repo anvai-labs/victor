@@ -5,6 +5,7 @@
 
 """Tests for GEPA-inspired prompt optimizer."""
 
+import hashlib
 import json
 import random
 import sqlite3
@@ -15,7 +16,10 @@ import pytest
 
 from victor.config.prompt_optimization_settings import PromptOptimizationSettings
 from victor.core.container import ServiceContainer, reset_container, set_container
+from victor.core.database import get_database, reset_database
+from victor.core.schema import Schema, Tables
 from victor.framework.rl.base import RLOutcome, RLRecommendation
+from victor.framework.rl.coordinator import RLCoordinator
 from victor.framework.rl.credit_tracking_service import CreditTrackingService
 from victor.framework.rl.experiment_coordinator import (
     ExperimentCoordinator,
@@ -1787,3 +1791,379 @@ class TestStrategyCompositionObservability:
 
         assert out == "base text"
         assert any("proposed no change" in record.message for record in caplog.records)
+
+
+class TestOnDemandLearner:
+    """`prompt_optimization.enabled` gates automation; /prompt-optimize is the on-demand trigger."""
+
+    SECTION = "ASI_TOOL_EFFECTIVENESS_GUIDANCE"
+
+    @staticmethod
+    def _settings(enabled: bool):
+        return SimpleNamespace(prompt_optimization=PromptOptimizationSettings(enabled=enabled))
+
+    def test_on_demand_learner_applies_strategies_while_automation_is_off(self, db):
+        with patch("victor.config.settings.get_settings", return_value=self._settings(False)):
+            automatic = PromptOptimizerLearner(name="automatic", db_connection=db)
+            on_demand = PromptOptimizerLearner(name="on_demand", db_connection=db, on_demand=True)
+
+        assert automatic._strategies_for_section(self.SECTION) == []
+        assert on_demand._strategies_for_section(self.SECTION)
+
+    def test_enabled_settings_resolve_the_same_strategies_either_way(self, db):
+        with patch("victor.config.settings.get_settings", return_value=self._settings(True)):
+            automatic = PromptOptimizerLearner(name="automatic", db_connection=db)
+            on_demand = PromptOptimizerLearner(name="on_demand", db_connection=db, on_demand=True)
+
+        def names(learner):
+            return [type(s).__name__ for s in learner._strategies_for_section(self.SECTION)]
+
+        assert names(on_demand) == names(automatic)
+        assert names(on_demand)
+
+    def test_coordinator_lends_the_learner_on_demand_without_registering_it(self, tmp_path):
+        reset_database()
+        db_path = tmp_path / "rl.db"
+        get_database(db_path)
+        coordinator = RLCoordinator(storage_path=tmp_path, db_path=db_path)
+
+        try:
+            with patch("victor.config.settings.get_settings", return_value=self._settings(False)):
+                assert coordinator.get_learner("prompt_optimizer") is None
+
+                on_demand = coordinator.get_learner("prompt_optimizer", on_demand=True)
+
+                assert on_demand is not None
+                assert on_demand._strategies_for_section(self.SECTION)
+                # Automation stays off for the rest of the session.
+                assert coordinator.get_learner("prompt_optimizer") is None
+                assert "prompt_optimizer" not in coordinator.list_learners()
+        finally:
+            reset_database()
+
+    def test_lending_the_learner_leaves_stored_candidates_as_found(self, tmp_path):
+        """Each /prompt-optimize run constructs a Pareto learner over the stored candidates."""
+        reset_database()
+        db_path = tmp_path / "rl.db"
+        get_database(db_path)
+        candidate = PromptCandidate(
+            section_name=self.SECTION,
+            provider="zai",
+            text="evolved",
+            text_hash="abcdef123456",
+            generation=1,
+            parent_hash="base000000000",
+        )
+        try:
+            with patch("victor.config.settings.get_settings", return_value=self._settings(False)):
+                coordinator = RLCoordinator(storage_path=tmp_path, db_path=db_path)
+                first = coordinator.get_learner("prompt_optimizer", on_demand=True)
+                # Only a Pareto learner re-saves stored candidates when it starts.
+                assert first._use_pareto
+                first._save_candidate(candidate)
+                first.db.execute(
+                    f"UPDATE {Tables.AGENT_PROMPT_CANDIDATE} SET created_at = '2026-01-02 03:04:05'"
+                )
+                first.db.commit()
+                rows = f"SELECT id, created_at FROM {Tables.AGENT_PROMPT_CANDIDATE}"
+
+                def stored():
+                    return [tuple(row) for row in first.db.execute(rows)]
+
+                before = stored()
+                written = first.db.total_changes
+
+                coordinator.get_learner("prompt_optimizer", on_demand=True)
+
+                assert stored() == before == [(1, "2026-01-02 03:04:05")]
+                assert first.db.total_changes == written  # not even an identical rewrite
+        finally:
+            reset_database()
+
+    def test_on_demand_learner_evolves_while_automation_is_off(self, db):
+        """With the switch off an explicit evolve() still runs the configured strategies."""
+
+        class _Rewrite:
+            """A strategy chain step that rewrites the text once, whatever the chain length."""
+
+            def reflect(self, traces, section_name, current_text, **_kwargs):
+                return "a reflection"
+
+            def mutate(self, current_text, reflection, section_name):
+                return (
+                    current_text if "(rewritten)" in current_text else current_text + " (rewritten)"
+                )
+
+        traces = [
+            ExecutionTrace(
+                session_id=f"s{i}",
+                task_type="action",
+                provider="zai",
+                model="m",
+                tool_calls=2,
+                tool_failures={},
+                success=True,
+                completion_score=0.8,
+                tokens_used=100,
+            )
+            for i in range(5)
+        ]
+
+        def evolve(**kwargs):
+            with (
+                patch("victor.config.settings.get_settings", return_value=self._settings(False)),
+                patch(
+                    "victor.framework.rl.learners.strategy_registry.build_prompt_strategy",
+                    return_value=_Rewrite(),
+                ),
+            ):
+                learner = PromptOptimizerLearner(name="test", db_connection=db, **kwargs)
+            with (
+                patch.object(learner, "_collect_learning_traces", return_value=traces),
+                patch.object(learner, "_enrich_traces_with_credit"),
+                patch(
+                    "victor.framework.rl.prompt_hygiene.evaluate_prompt_candidate",
+                    return_value=_accepted_hygiene_report(),
+                ),
+            ):
+                return learner.evolve(self.SECTION, "base prompt", provider="zai")
+
+        stored = f"SELECT COUNT(*) FROM {Tables.AGENT_PROMPT_CANDIDATE}"
+
+        assert evolve(on_demand=True).text == "base prompt (rewritten)"
+        assert db.execute(stored).fetchone()[0] == 1
+
+        assert evolve() is None  # automation stays off
+        assert db.execute(stored).fetchone()[0] == 1
+
+    def test_the_allowlist_still_applies_to_an_on_demand_request(self, tmp_path):
+        reset_database()
+        db_path = tmp_path / "rl.db"
+        get_database(db_path)
+        try:
+            with patch("victor.config.settings.get_settings", return_value=self._settings(False)):
+                coordinator = RLCoordinator(storage_path=tmp_path, db_path=db_path)
+                coordinator.set_active_learners(["model_selector"])
+
+                assert coordinator.get_learner("prompt_optimizer", on_demand=True) is None
+        finally:
+            reset_database()
+
+    def test_a_registered_learner_is_lent_rather_than_rebuilt(self, tmp_path):
+        """With automation on there is one learner; an explicit request gets that one."""
+        reset_database()
+        db_path = tmp_path / "rl.db"
+        get_database(db_path)
+        try:
+            with patch("victor.config.settings.get_settings", return_value=self._settings(True)):
+                coordinator = RLCoordinator(storage_path=tmp_path, db_path=db_path)
+                automatic = coordinator.get_learner("prompt_optimizer")
+
+                assert automatic is not None
+                assert coordinator.get_learner("prompt_optimizer", on_demand=True) is automatic
+                assert coordinator.list_learners() == ["prompt_optimizer"]
+        finally:
+            reset_database()
+
+
+class TestStartingTheLearner:
+    """A start re-derives frontier state; it must write only what that changed."""
+
+    SECTION = "ASI_TOOL_EFFECTIVENESS_GUIDANCE"
+    PROVIDER = "zai"
+
+    def _stored(self, db, *texts):
+        """Store one candidate per text, as an earlier session left them.
+
+        Each carries an instance score, so a start has instance winners to record.
+        """
+        learner = PromptOptimizerLearner(name="earlier", db_connection=db, use_pareto=True)
+        key = learner._candidate_key(self.SECTION, self.PROVIDER)
+        for generation, text in enumerate(texts, start=1):
+            candidate = PromptCandidate(
+                section_name=self.SECTION,
+                provider=self.PROVIDER,
+                text=text,
+                text_hash=hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()[:12],
+                generation=generation,
+                parent_hash="base000000000",
+                instance_scores={f"task-{generation}": 1.0},
+            )
+            learner._candidates.setdefault(key, []).append(candidate)
+            learner._save_candidate(candidate)
+        return learner, key
+
+    def test_starting_over_synced_candidates_writes_nothing(self, db):
+        self._stored(db, "first")
+        PromptOptimizerLearner(name="synced", db_connection=db, use_pareto=True)
+        written = db.total_changes
+
+        PromptOptimizerLearner(name="again", db_connection=db, use_pareto=True)
+
+        assert db.total_changes == written
+
+    @pytest.mark.parametrize(
+        "column, drifted", [("is_on_frontier", 0), ("char_length", -1), ("coverage_count", -1)]
+    )
+    def test_starting_repairs_a_row_whose_frontier_state_drifted(self, db, column, drifted):
+        self._stored(db, "first")
+        PromptOptimizerLearner(name="synced", db_connection=db, use_pareto=True)
+        columns = "is_on_frontier, char_length, coverage_count"
+        expected = tuple(
+            db.execute(f"SELECT {columns} FROM {Tables.AGENT_PROMPT_CANDIDATE}").fetchone()
+        )
+        db.execute(f"UPDATE {Tables.AGENT_PROMPT_CANDIDATE} SET {column} = ?", (drifted,))
+        # is_on_frontier drifts to 0, not -1: the loader reads it as bool(row), and
+        # bool(-1) is True, which is the value a frontier member keeps anyway.
+
+        PromptOptimizerLearner(name="again", db_connection=db, use_pareto=True)
+
+        row = db.execute(f"SELECT {columns} FROM {Tables.AGENT_PROMPT_CANDIDATE}").fetchone()
+        assert tuple(row) == expected
+
+    def test_an_instance_score_update_is_stored_when_coverage_does_not_move(self, db):
+        """Only the scores change here, so only the scores can carry the write."""
+        self._stored(db, "first")
+        PromptOptimizerLearner(name="synced", db_connection=db, use_pareto=True)
+        learner = PromptOptimizerLearner(name="again", db_connection=db, use_pareto=True)
+        key = learner._candidate_key(self.SECTION, self.PROVIDER)
+        candidate = learner._candidates[key][0]
+
+        learner._pareto_frontiers[key].update_instance_score(
+            candidate.text_hash, "task-1", 0.25
+        )  # the same instance: coverage and frontier standing do not move
+        learner._sync_pareto_state(key)
+
+        stored = db.execute(
+            f"SELECT instance_scores FROM {Tables.AGENT_PROMPT_CANDIDATE}"
+        ).fetchone()[0]
+        assert json.loads(stored) == {"task-1": 0.25}
+
+    def test_a_winners_rewrite_is_committed(self, tmp_path):
+        """The rewrite runs as its own unit when nothing else is open: it must be durable."""
+        db_path = tmp_path / "shared.db"
+        db = sqlite3.connect(db_path)
+        self._stored(db, "first")
+        PromptOptimizerLearner(name="synced", db_connection=db, use_pareto=True)
+        winners = Tables.AGENT_PROMPT_PARETO_INSTANCE
+        db.execute(f"UPDATE {winners} SET best_score = 0.25")  # due for a rewrite
+        db.commit()
+        reader = sqlite3.connect(db_path)
+        assert reader.execute(f"SELECT best_score FROM {winners}").fetchone()[0] == 0.25
+
+        PromptOptimizerLearner(name="again", db_connection=db, use_pareto=True)
+
+        assert reader.execute(f"SELECT best_score FROM {winners}").fetchone()[0] == 1.0
+
+    def test_starting_repairs_instance_winners_that_drifted(self, db):
+        self._stored(db, "first")
+        PromptOptimizerLearner(name="synced", db_connection=db, use_pareto=True)
+        winners = Tables.AGENT_PROMPT_PARETO_INSTANCE
+        assert db.execute(f"SELECT COUNT(*) FROM {winners}").fetchone()[0] == 1
+        db.execute(f"UPDATE {winners} SET best_score = 0.25")
+
+        PromptOptimizerLearner(name="again", db_connection=db, use_pareto=True)
+
+        assert db.execute(f"SELECT best_score FROM {winners}").fetchone()[0] == 1.0
+
+    def test_starting_restores_a_deleted_instance_winner(self, db):
+        self._stored(db, "first")
+        PromptOptimizerLearner(name="synced", db_connection=db, use_pareto=True)
+        winners = Tables.AGENT_PROMPT_PARETO_INSTANCE
+        db.execute(f"DELETE FROM {winners}")
+
+        PromptOptimizerLearner(name="again", db_connection=db, use_pareto=True)
+
+        assert db.execute(f"SELECT COUNT(*) FROM {winners}").fetchone()[0] == 1
+
+    def test_starting_repairs_a_winner_whose_sample_count_drifted(self, db):
+        self._stored(db, "first")  # sample_count 0
+        PromptOptimizerLearner(name="synced", db_connection=db, use_pareto=True)
+        winners = Tables.AGENT_PROMPT_PARETO_INSTANCE
+        db.execute(f"UPDATE {winners} SET sample_count = 7")
+
+        PromptOptimizerLearner(name="again", db_connection=db, use_pareto=True)
+
+        assert db.execute(f"SELECT sample_count FROM {winners}").fetchone()[0] == 0
+
+    def test_a_start_whose_instance_table_is_missing_does_not_raise(self, db):
+        """The winners are read before they are written; a failed read is not a failed start."""
+        db.executescript(Schema.AGENT_PROMPT_CANDIDATE)
+        db.execute(
+            f"INSERT INTO {Tables.AGENT_PROMPT_CANDIDATE} "
+            "(section_name, provider, text_hash, text) VALUES (?, ?, 'aaaaaaaaaaaa', 'first')",
+            (self.SECTION, self.PROVIDER),
+        )
+
+        with patch.object(PromptOptimizerLearner, "_ensure_tables", lambda learner: None):
+            learner = PromptOptimizerLearner(name="start", db_connection=db, use_pareto=True)
+
+        key = learner._candidate_key(self.SECTION, self.PROVIDER)
+        assert [candidate.text for candidate in learner._candidates[key]] == ["first"]
+
+    def test_a_failed_winners_write_inside_a_joined_transaction_leaves_the_winners_whole(self, db):
+        """Winners are rewritten delete-then-insert. Inside someone else's transaction a
+        failure halfway must not leave the deletion standing, nor commit what is pending.
+        """
+        self._stored(db, "first")
+        learner = PromptOptimizerLearner(name="synced", db_connection=db, use_pareto=True)
+        key = learner._candidate_key(self.SECTION, self.PROVIDER)
+        winners = Tables.AGENT_PROMPT_PARETO_INSTANCE
+        db.execute(f"UPDATE {winners} SET best_score = 0.25")  # due for a rewrite
+        db.execute(  # another component's write, not committed yet
+            f"INSERT INTO {Tables.AGENT_PROMPT_CANDIDATE} "
+            "(section_name, provider, text_hash, text) VALUES ('OTHER', 'zai', 'h9', 'pending')"
+        )
+
+        class _FailsOnWinnerInsert:
+            def __getattr__(self, name):
+                return getattr(db, name)
+
+            def execute(self, sql, *args):
+                if "INSERT OR REPLACE INTO" in sql and "pareto_instance" in sql:
+                    raise sqlite3.OperationalError("disk I/O error")
+                return db.execute(sql, *args)
+
+        # Called directly: a start runs executescript first, which commits pending work.
+        learner.db = _FailsOnWinnerInsert()
+        learner._sync_pareto_state(key)
+
+        assert db.execute(f"SELECT best_score FROM {winners}").fetchall() == [(0.25,)]
+        assert db.in_transaction  # theirs is still open, ours is undone
+        db.commit()
+        assert db.execute(f"SELECT COUNT(*) FROM {winners}").fetchone()[0] == 1
+
+    def test_a_merged_candidate_is_stored(self, db):
+        """A merged candidate already carries its frontier scores, so the start's
+        write-only-what-changed rule would never store it.
+
+        The parents' scores are chosen so the merged entry stays on the frontier:
+        a dominated one loses ``is_on_frontier`` in the sync, which is a change.
+        """
+        learner, key = self._stored(db, "first", "second")
+        frontier = learner._pareto_frontiers[key] = ParetoFrontier(max_candidates=20)
+        scores = {"first": {"t1": 1.0, "t2": 0.2}, "second": {"t1": 0.2, "t2": 1.0}}
+        for candidate in learner._candidates[key]:
+            frontier.add_candidate(
+                text_hash=candidate.text_hash,
+                text=candidate.text,
+                generation=candidate.generation,
+                instance_scores=scores[candidate.text],
+            )
+
+        class _Merge:
+            def merge(self, a, b, section_name):
+                return f"{a} and {b}"
+
+        learner._extra_strategies[self.SECTION] = [_Merge()]
+
+        merged = learner._attempt_pareto_merge_candidate(
+            section_name=self.SECTION, provider=self.PROVIDER, current_text="base"
+        )
+
+        assert merged is not None and merged.is_on_frontier  # the sync found nothing to change
+        stored = db.execute(
+            f"SELECT 1 FROM {Tables.AGENT_PROMPT_CANDIDATE} WHERE text_hash = ?",
+            (merged.text_hash,),
+        ).fetchone()
+        assert stored is not None
