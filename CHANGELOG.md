@@ -64,6 +64,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sends the budget and repetition messages. It worked them out before but dropped them.
 - Llama 3.2 and Qwen3 on Ollama deliver their replies as written. An example tool call in
   an answer is shown instead of run (FEP-0053).
+- `/prompt-optimize` and `victor benchmark evolve` run while `prompt_optimization.enabled` is
+  off, which is the default. The switch had also hidden the learner from both on-demand
+  commands since #1702, and `/prompt-optimize` then reported that the RL coordinator was not
+  initialized.
+- A stored prompt candidate keeps its row, id and creation time when the prompt optimizer saves
+  it again, and starting the prompt optimizer no longer rewrites candidates whose frontier state
+  has not changed. It had re-saved every one with a new id and creation time, which hid when a
+  candidate first appeared from `scripts/prompt_candidates.py audit` and kept every candidate
+  looking new. Background evolution goes by that age, so with optimization on it runs again;
+  see the upgrade notes.
 - The Textual app shows answers again. Its event loop starts tasks at once, which left the
   default chat loop's turn waiting for ever (regression from #2141, never released).
 - Answers from Anthropic, Bedrock, DeepSeek, Mistral, Moonshot, OpenAI, Qwen, xAI and
@@ -110,6 +120,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Docker image. The VS Code extension's `minimatch` override moves to 11.0.10 (was
   11.0.5), clearing GHSA-cf2h-pxjq-68xw (high), GHSA-c859-jr93-m5j4 and
   GHSA-hqmv-qgp3-jx75 (medium) and GHSA-3924-r96c-gp9w (low).
+
+### Upgrade notes
+
+- **Background prompt evolution runs again with `prompt_optimization.enabled: true`** — it
+  starts at chat startup once the newest stored candidate, of any section or provider, is seven
+  days old, and a run that stores no new row does not postpone the next one. The default
+  `false` keeps optimization on-demand.
 
 ## [0.35.1] - Source candidate, 2026-11-29
 
