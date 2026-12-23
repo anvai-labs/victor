@@ -95,7 +95,9 @@ class AdaptiveFallback(DemoBase):
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         members = [
-            JsonMember("loader", env.model, LOADER, lift=lambda reply: {"quality_score": 1.0}),
+            JsonMember(
+                "loader", env.model, LOADER, lift=lambda reply: {"quality_score": 1.0}, think=True
+            ),
             FunctionMember("checker", checker),
         ]
         result = await run_team(TeamFormation.ADAPTIVE, members, TASK, context=options(1))

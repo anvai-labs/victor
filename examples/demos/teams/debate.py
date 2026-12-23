@@ -100,7 +100,7 @@ class DebateShipOrNot(DemoBase):
         members = [
             JsonMember("propose", env.model, PROPOSE, coerce=no_handoff),
             JsonMember("oppose", env.model, OPPOSE, coerce=no_handoff),
-            JsonMember("judge", env.model, JUDGE),
+            JsonMember("judge", env.model, JUDGE, think=True),
         ]
         result = await run_team(
             TeamFormation.DEBATE,

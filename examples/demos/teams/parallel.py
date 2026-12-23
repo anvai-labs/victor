@@ -83,8 +83,8 @@ class ParallelStockCount(DemoBase):
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         members = [
-            JsonMember("book_counter", env.model, BOOK),
-            JsonMember("slip_counter", env.model, SLIPS),
+            JsonMember("book_counter", env.model, BOOK, think=True),
+            JsonMember("slip_counter", env.model, SLIPS, think=True),
         ]
         result = await run_team(TeamFormation.PARALLEL, members, TASK)
         return {

@@ -104,7 +104,9 @@ class Model:
         tag: str,
         max_tokens: int = 4096,
         temperature: float = 0.0,
+        thinking: bool = False,
     ) -> str:
+        """``thinking`` lets a reasoning-sensitive member reason; it is off by default."""
         raise NotImplementedError
 
     async def chat_json(self, system: str, user: str, **options: Any) -> dict[str, Any]:
@@ -150,6 +152,7 @@ class LiveModel(Model):
         tag: str,
         max_tokens: int = 4096,
         temperature: float = 0.0,
+        thinking: bool = False,
     ) -> str:
         started = time.perf_counter()
         reply = await self._provider.chat(
@@ -160,6 +163,9 @@ class LiveModel(Model):
             model=self._model,
             temperature=temperature,
             max_tokens=max_tokens,
+            # Pass Victor's portable intent only when reasoning is requested; an
+            # explicit False would otherwise be sent as intent on the Sandhi path.
+            **({"thinking": True} if thinking else {}),
         )
         usage = reply.usage if isinstance(reply.usage, dict) else {}
         self.trace.calls.append(
@@ -182,7 +188,7 @@ class LiveModel(Model):
 
 
 class DirectModel(Model):
-    """Calls the selected direct endpoint over HTTPS with thinking disabled.
+    """Calls the selected direct endpoint over HTTPS; thinking is off unless a call asks for it.
 
     Team members need short JSON replies. GLM-5.3 reasons by default and reasoning
     counts against ``max_tokens``, so each small reply could follow thousands of
@@ -206,7 +212,9 @@ class DirectModel(Model):
         self._key = key
         self.model_name = model
         self.endpoint = endpoint
-        self.label = f"live:{model} @ {parts.netloc}{parts.path} (direct HTTPS, thinking off)"
+        self.label = (
+            f"live:{model} @ {parts.netloc}{parts.path} (direct HTTPS, thinking off by default)"
+        )
         self.trace = Trace(self.label)
         self._client = httpx.AsyncClient(timeout=timeout)
 
@@ -218,6 +226,7 @@ class DirectModel(Model):
         tag: str,
         max_tokens: int = 4096,
         temperature: float = 0.0,
+        thinking: bool = False,
     ) -> str:
         started = time.perf_counter()
         response = await self._client.post(
@@ -231,7 +240,7 @@ class DirectModel(Model):
                 ],
                 "temperature": temperature,
                 "max_tokens": max_tokens,
-                "thinking": {"type": "disabled"},
+                "thinking": {"type": "enabled" if thinking else "disabled"},
             },
         )
         if response.status_code != 200:
@@ -283,6 +292,7 @@ class ScriptedModel(Model):
         tag: str,
         max_tokens: int = 4096,
         temperature: float = 0.0,
+        thinking: bool = False,
     ) -> str:
         queue = self._queues.get(tag)
         if not queue:
