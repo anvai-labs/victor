@@ -583,7 +583,22 @@ edit. A mock test is not live provider or C5 evidence.
   resolved the residuals was letting reasoning-sensitive members think (`think=True` sends
   the API switch for that member's calls): parallel, adaptive, hierarchical and debate each
   pass 5/5 live, at roughly three times the per-run model time. The JSONL run record
-  (#2151) supplied the trajectories. Next: exact review and one hosted cycle after #2151.
+  (#2151) supplied the trajectories. Merged ([#2152](https://github.com/anvai-labs/victor/pull/2152),
+  `97fe0a160`): GLM-5.4 BLOCK on inconsistent use of the acceptance rule (corrected), PASS,
+  identical squash tree.
+- **RUNTIME-anyio-cancellation-floor — LOCAL_PASS** (owner: coding agent,
+  `fix/anyio-floor-uncancel`, baseline `97fe0a160`): the intermittent
+  `CancelledError("Member execution cancellation requested")` in team runs is an anyio
+  4.2.0/4.3.0 defect, reproduced deterministically once the base environment was
+  identified: `CancelScope.__exit__` uncancels the host task only when a `CancelledError`
+  was delivered inside the scope, but a happy-eyeballs `connect_tcp` cancels its group
+  after the first address connects and the cancellation is often never delivered. The next
+  `await` in the caller inherits `cancelling() == 1` and the coordinator's guard, correctly,
+  refuses the rest of the run. Isolated venv probe: 1 leak per ~25 HTTPS calls on 4.2.0 and
+  4.3.0, 0 in 240 calls on 4.4.0; Victor's lock files already pin 4.15.1 but the package
+  was only a transitive dependency. Declares `anyio>=4.4.0` with a floor test; the
+  human-in-the-loop demo went from 0/4 to 3/3 once the environment matched. Next: exact
+  review and one hosted cycle.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):

@@ -75,6 +75,11 @@ dependencies = [
 
     # Async
     "httpx>=0.27",
+    # anyio 4.2 and 4.3 can leave a task's cancellation counter raised after a
+    # happy-eyeballs connect (the scope's cancel is requested but never delivered).
+    # The team coordinator's "no work after a cancellation request" guard then
+    # refuses the rest of the run. 4.4.0 uncancels in that case.
+    "anyio>=4.4.0",
     "aiofiles>=23.0",
     "aiohttp>=3.14.3",
 
