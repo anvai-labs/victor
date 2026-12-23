@@ -94,8 +94,8 @@ class HierarchicalRefundDesk(DemoBase):
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         members = [
             JsonMember("supervisor", env.model, SUPERVISOR, role="supervisor", lift=_plan_metadata),
-            JsonMember("parts_specialist", env.model, SPECIALIST),
-            JsonMember("services_specialist", env.model, SPECIALIST),
+            JsonMember("parts_specialist", env.model, SPECIALIST, think=True),
+            JsonMember("services_specialist", env.model, SPECIALIST, think=True),
         ]
         result = await run_team(TeamFormation.HIERARCHICAL, members, TASK)
         supervisor = result["member_results"]["supervisor"]  # replaced by the synthesis

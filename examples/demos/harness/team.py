@@ -58,11 +58,15 @@ class LiveMember(Member):
         formation_role: str | None = None,
         tag: str | None = None,
         log: list[str] | None = None,
+        think: bool = False,
     ) -> None:
         super().__init__(member_id, role=role, formation_role=formation_role, log=log)
         self._model = model
         self._system = system
         self._tag = tag or member_id
+        # Reasoning-sensitive work (arithmetic from messy text, policy judgment) may
+        # opt into thinking; it costs latency and is off by default.
+        self._think = think
 
     async def execute_task(self, task: Any, context: Mapping[str, Any]) -> dict[str, Any]:
         body = task_text(task)
@@ -76,7 +80,7 @@ class LiveMember(Member):
         if self.log is not None:
             self.log.append(self.id)
         self.tasks.append(body)
-        text = await self._model.chat(self._system, body, tag=self._tag)
+        text = await self._model.chat(self._system, body, tag=self._tag, thinking=self._think)
         self.outputs.append(text)
         return {"success": True, "output": text}
 
@@ -131,7 +135,9 @@ class JsonMember(LiveMember):
         )
         self.tasks.append(body)
         self.outputs.append("")
-        text = await self._model.chat(self._system, body, tag=f"{self._tag}!repair")
+        text = await self._model.chat(
+            self._system, body, tag=f"{self._tag}!repair", thinking=self._think
+        )
         self.outputs[-1] = text
         try:
             return parse_json(text)

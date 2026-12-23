@@ -55,7 +55,8 @@ COMPANY_TOTAL = 47_325
 REFUND_POLICY = """Harbor Parts Co. refund policy (v3)
 1. Parts may be returned within 90 days of purchase for a full refund.
 2. Damaged-on-arrival claims are accepted within 30 days; after that, contact the carrier.
-3. Services are non-refundable once performed. Deposits are refunded only if cancelled at
+3. Services are non-refundable once performed, whatever the customer later thinks of the
+   service. Deposits are refunded only if cancelled at
    least 48 hours before the appointment.
 4. Change-of-mind returns within 30 days are refunded minus a 15% restocking fee (rounded to
    the cent). Change of mind means the customer received what they ordered and no longer

@@ -573,8 +573,17 @@ edit. A mock test is not live provider or C5 evidence.
   #2149 and #2150 let a profile disable thinking, but the Sandhi catalog does not yet
   declare `glm-5.3-flash` thinking-configurable, so the runtime keeps the API's default
   reasoning and one plan-mode call can run for many minutes (cross-repo follow-up: the
-  Sandhi model catalog). Next: the JSONL run record, then per-member thinking or a bounded
-  GEPA cycle on the residual members using that record as the trajectory store.
+  Sandhi model catalog; #2149/#2150 let a profile disable thinking on the Sandhi path).
+- **DEMOS-02 — LOCAL_PASS** (owner: coding agent, `feat/demos-member-thinking`, baseline
+  `b2d710d6c`): a bounded prompt cycle on the four residual team members, five runs per
+  arm with five held-out runs. Accepted: an explicit p-value decision rule for the debate
+  judge (4/5 → 5/5, held-out 5/5). Rejected on the numbers: arithmetic wording in member
+  prompts (within one run in five of baseline) and a clarified refund rule (2/5 → 4/5, but
+  3/5 held-out); the refund wording is kept only as a scenario clarification. What
+  resolved the residuals was letting reasoning-sensitive members think (`think=True` sends
+  the API switch for that member's calls): parallel, adaptive, hierarchical and debate each
+  pass 5/5 live, at roughly three times the per-run model time. The JSONL run record
+  (#2151) supplied the trajectories. Next: exact review and one hosted cycle after #2151.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
