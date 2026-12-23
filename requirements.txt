@@ -91,7 +91,7 @@ multidict==6.9.1
     # via
     #   aiohttp
     #   yarl
-openai==3.69.1
+openai==3.70.0
     # via victor-ai (pyproject.toml)
 opentelemetry-api==1.45.2
     # via
@@ -189,7 +189,7 @@ typing-inspection==0.4.5
     # via
     #   pydantic
     #   pydantic-settings
-urllib3==2.8.0
+urllib3==2.8.1
     # via requests
 victor-contracts==0.18.0
     # via victor-ai (pyproject.toml)
