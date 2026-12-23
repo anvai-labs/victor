@@ -1,0 +1,101 @@
+"""ENSEMBLE (vote mode on PARALLEL): three extractors vote; one wrong voter is outvoted, a tie is not decided."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from ..harness.runner import Check, DemoBase, Env, Inputs
+from ..harness.team import FunctionMember, JsonMember, run_team
+from ..harness.world import INVOICE_TEXTS
+from victor.teams import TeamFormation
+
+EXTRACT = (
+    "You extract invoice totals. Read the invoice and return only JSON: "
+    '{"vote_key": "<total as a plain decimal number, e.g. 1234.56>", '
+    '"answer": "<the same total with a currency symbol>"}.'
+)
+TASK = (
+    INVOICE_TEXTS[2] + "\n\nWhat is the total amount due?"
+)  # INV-2212: 2570.94 (digits easily transposed)
+RIGHT = {"vote_key": "2570.94", "answer": "$2,570.94"}
+
+
+def voter(member_id: str, reply: dict[str, Any]) -> FunctionMember:
+    return FunctionMember(member_id, lambda task, context: json.dumps(reply))
+
+
+class EnsembleVote(DemoBase):
+    id = "team-ensemble-vote"
+    title = "Ensemble vote: three extractors, one transposed total"
+    domain = "business operations"
+    capability = "PARALLEL with ensemble_mode=vote (strict majority, no arbitrary winner)"
+    problem = (
+        "Three members read the same invoice and vote on its total. One misreads 2,570.94 as "
+        "2,507.94. A strict majority must carry the right answer."
+    )
+    shows = ["independent proposals", "equality voting", "ties are reported, not broken"]
+
+    def prepare(self) -> Inputs:
+        return Inputs(scripted={"extractor_a": json.dumps(RIGHT), "extractor_b": json.dumps(RIGHT)})
+
+    async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
+        members = [
+            JsonMember("extractor_a", env.model, EXTRACT),
+            JsonMember("extractor_b", env.model, EXTRACT),
+            voter("extractor_c", {"vote_key": "2507.94", "answer": "$2,507.94"}),
+        ]
+        result = await run_team(
+            TeamFormation.PARALLEL, members, TASK, context={"ensemble_mode": "vote"}
+        )
+        results = result["member_results"]
+        return {
+            "success": result["success"],
+            "ok": [bool(value.metadata.get("ensemble_success")) for value in results.values()],
+            "decision": str(next(iter(results.values())).metadata.get("ensemble_decision") or ""),
+            "votes": {key: json.loads(value.output)["vote_key"] for key, value in results.items()},
+        }
+
+    def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
+        return [
+            Check("team succeeded", outcome["success"] is True),
+            Check(
+                "every member sees the ensemble as successful",
+                all(outcome["ok"]) and len(outcome["ok"]) == 3,
+                str(outcome["ok"]),
+            ),
+            Check(
+                "majority decision is $2,570.94",
+                "2570.94" in outcome["decision"].replace(",", ""),
+                outcome["decision"],
+            ),
+            Check(
+                "the transposed vote is the minority",
+                sorted(outcome["votes"].values()).count("2507.94") == 1,
+                str(outcome["votes"]),
+            ),
+        ]
+
+    async def controls(self, inputs: Inputs, sandbox: Path, env: Env) -> list[Check]:
+        members = [
+            voter("extractor_a", {"vote_key": "2507.94", "answer": "$2,507.94"}),
+            voter("extractor_b", {"vote_key": "2507.94", "answer": "$2,507.94"}),
+            voter("extractor_c", {"vote_key": "2570.94", "answer": "$2,570.94"}),
+            voter("extractor_d", {"vote_key": "2570.94", "answer": "$2,570.94"}),
+        ]
+        result = await run_team(
+            TeamFormation.PARALLEL, members, TASK, context={"ensemble_mode": "vote"}
+        )
+        latest = next(iter(result["member_results"].values()))
+        return [
+            Check(
+                "two wrong votes against two right votes: no decision",
+                latest.metadata.get("ensemble_success") is False
+                and "strict majority" in str(latest.metadata.get("ensemble_error")),
+                str(latest.metadata.get("ensemble_decision")),
+            ),
+        ]
+
+
+demo = EnsembleVote()

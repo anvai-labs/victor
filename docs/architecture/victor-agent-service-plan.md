@@ -534,9 +534,40 @@ edit. A mock test is not live provider or C5 evidence.
   marker in the override distinguishes the session's request from a profile's own
   `gateway: null`, which keeps its configured endpoint (review caught that regression and
   the runtime named-account gap). Review hardening strips userinfo from the logged host and
-  survives malformed URLs. Local: 183 passed, 1 xfailed. Next: exact review and one hosted
-  cycle.
+  survives malformed URLs. Local: 183 passed, 1 xfailed; GLM-5.4 exact-diff review PASS after
+  one BLOCK on a profile-null regression (fixed with the marker). Merged
+  ([#2142](https://github.com/anvai-labs/victor/pull/2142), `a7f10d356`, 2026-12-22):
+  [CI](https://github.com/anvai-labs/victor/actions/runs/51162598818),
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/51162598728),
+  [identical squash tree](https://github.com/anvai-labs/victor/pull/2142#issuecomment-7970262167).
   Making transport provider-bound on every creation site is a separate follow-up.
+- **PROVIDER-profile-max-tokens — MERGED** ([#2143](https://github.com/anvai-labs/victor/pull/2143),
+  `c8601920b`, 2026-12-22): `Agent.create`'s hard-coded `max_tokens=4096` overrode every
+  profile's budget on the `VictorClient` path (observed live: a profile set to 8192 ran at
+  4096 and a reasoning model exhausted it every turn). The default is now `None`, which the
+  factory already treats as the profile's value. Also renames a loopback test double that the
+  repository naming guard rejects. GLM-5.4 exact-diff review PASS; all applicable hosted
+  gates passed on the head merged with develop after #2142;
+  [identical squash tree](https://github.com/anvai-labs/victor/pull/2143#issuecomment-7970592561).
+- **DEMOS-01 — LOCAL_PASS** (owner: coding agent, `feat/demo-templates`, baseline `c8601920b`):
+  twenty self-checking demo templates under `examples/demos`, published as `docs/demos` in the
+  docs site: six single-agent problems, one per domain, on the real framework runtime, and
+  fourteen team problems covering every `TeamFormation` plus the ensemble vote variant and a
+  human-in-the-loop approval pause. Each ships a synthetic world, an independent oracle and a
+  negative control; scripted mode needs no key. Offline: 45 tests, every demo passes with
+  scripted replies and every content-dependent team demo fails with a contract-breaking model.
+  Live on `glm-5.3-flash`, direct route: team formations 10/14 pass 3/3 with thinking off
+  (611 calls); the residuals are reasoning-sensitive members (arithmetic from messy text,
+  policy judgment, a judge that did not switch on the strong pack once). Single-agent demos on the full
+  runtime (thinking on): review, claim significance, invoice extraction and comparison
+  matrix pass; plan-build did not finish within 25 minutes on one plan-mode turn; fact-check
+  passes 7/8 until its files stopped being served from another run's cached `read` result:
+  `ToolCache` keyed by relative path (#2148 fixes the key; the harness now disables the
+  tool cache for sandboxes). Live use drove the lib-mode and profile-budget fixes
+  above and surfaced four runtime findings recorded in `docs/demos/index.md`. The runtime shares one LLM response
+  cache across sessions with no off switch. Next: exact review and one hosted cycle; then
+  isolate hidden context before any prompt comparison, per-member thinking or a bounded GEPA cycle on the
+  residual members, using a JSONL run record as the trajectory store.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
