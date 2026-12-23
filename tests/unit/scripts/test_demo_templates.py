@@ -241,3 +241,79 @@ async def test_a_member_repaired_toward_the_formations_required_fields():
     )
     failed = await stubborn.execute_task("t", {})
     assert failed["success"] is False and "vote_key" in failed["error"]
+
+
+def _load(source):
+    namespace = {}
+    exec(source, namespace)  # noqa: S102
+    return namespace
+
+
+@pytest.mark.parametrize("source", ["BILLING_BUGGY", "BILLING_CLEAN"])
+def test_the_billing_module_has_no_flaggable_late_fee_edge_case(source):
+    """A reviewer may legitimately flag a negative late fee; the scenario must not invite it."""
+    from examples.demos.harness import world
+
+    late_fee = _load(getattr(world, source))["late_fee"]
+    assert late_fee(100, -5) == 0 and late_fee(100, 0) == 0
+    assert late_fee(100, 5) == 5 and late_fee(100, 1000) == 20  # 1%/day, capped at 20%
+
+
+def test_the_clean_twin_differs_exactly_by_the_three_seeded_defects():
+    """BILLING_CLEAN derives from BILLING_BUGGY by replacement; a silent no-op would ship
+    a 'clean' module that still carries a seeded defect."""
+    from datetime import date
+
+    from examples.demos.harness import world
+
+    assert world.BILLING_CLEAN != world.BILLING_BUGGY
+    buggy, clean = _load(world.BILLING_BUGGY), _load(world.BILLING_CLEAN)
+    # tier_price: mutable default argument shared across calls
+    assert buggy["tier_price"](10) == 490.0 and buggy["tier_price"](10) == 465.5
+    assert clean["tier_price"](10) == 490.0 and clean["tier_price"](10) == 490.0
+    # prorate: off-by-one divisor
+    assert buggy["prorate"](30, 30) == round(30 * 30 / 31, 2)
+    assert clean["prorate"](30, 30) == 30
+    # is_business_day: Saturday counted
+    assert buggy["is_business_day"](date(2026, 12, 19)) is True  # a Saturday
+    assert clean["is_business_day"](date(2026, 12, 19)) is False
+    assert clean["is_business_day"](date(2026, 12, 21)) is True  # a Monday
+    for function in ("tier_price", "prorate", "is_business_day", "late_fee"):
+        assert function in buggy and function in clean
+
+
+async def test_a_runtime_agent_gets_one_bounded_json_repair(tmp_path):
+    """A stray quote in a runtime agent's reply is repaired once, naming the fault."""
+    from examples.demos.harness.runner import Env
+    from examples.demos.harness.model import ScriptedModel
+    from examples.demos.harness.agent import ReferenceAgent
+
+    replies = iter(
+        [
+            '{"significant": false, "reason": "it"s noise"}',
+            '{"significant": false, "reason": "noise"}',
+        ]
+    )
+    agent = ReferenceAgent(
+        tmp_path, mode="build", tools=[], solver=lambda message, sandbox: (next(replies), [])
+    )
+    agent.record = True
+    reply, turn = await Env(model=ScriptedModel({}), live=False).json_turn(
+        agent, "decide", fields=("significant",)
+    )
+    assert reply == {"significant": False, "reason": "noise"}
+    assert "not one valid JSON object" in agent.turns[1]["message"]
+
+
+async def test_a_runtime_agent_that_still_breaks_the_contract_fails_the_run(tmp_path):
+    from examples.demos.harness.runner import Env
+    from examples.demos.harness.model import ContractError, ScriptedModel
+    from examples.demos.harness.agent import ReferenceAgent
+
+    agent = ReferenceAgent(
+        tmp_path, mode="build", tools=[], solver=lambda message, sandbox: ("no json here", [])
+    )
+    agent.record = True
+    with pytest.raises(ContractError):
+        await Env(model=ScriptedModel({}), live=False).json_turn(agent, "decide")
+    assert len(agent.turns) == 2  # one turn, one repair, then a hard failure

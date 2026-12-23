@@ -339,7 +339,7 @@ class TestLegacySpinBranchGoldenParity:
     @pytest.mark.asyncio
     async def test_guided_repetition_continue_bytes_unchanged(self):
         loop = make_loop()
-        loop.spin_detector._repetition_count = 3
+        loop.spin_detector.repetition_count = 3
         result = await loop._evaluate_core(None, _turn(), dict(UNMET_STATE))
         assert result.decision == EvaluationDecision.CONTINUE
         assert result.score == 0.2

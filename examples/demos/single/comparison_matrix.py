@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall
-from ..harness.model import parse_json
 from ..harness.oracle import norm_cell, text
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import DATASHEET_ATTRIBUTES, DATASHEETS
@@ -41,13 +40,14 @@ class ComparisonMatrix(DemoBase):
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
-        reply = await agent.turn(
+        table, turn = await env.json_turn(
+            agent,
             "Read every datasheet under datasheets/. Return only JSON mapping each product to "
             f"{list(DATASHEET_ATTRIBUTES)}. Copy each value exactly as the datasheet writes it, "
             "units and symbols included (for example '40–200 Nm', '1.4 kg', '3/8\"'). Use null "
-            "where the datasheet does not state a value."
+            "where the datasheet does not state a value.",
         )
-        return {"table": parse_json(reply.text), "outcome": reply.outcome}
+        return {"table": table, "outcome": turn.outcome}
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
         table = outcome["table"]
@@ -78,13 +78,10 @@ class ComparisonMatrix(DemoBase):
     async def controls(self, inputs: Inputs, sandbox: Path, env: Env) -> list[Check]:
         (sandbox / "datasheets" / "ProTorq X.md").unlink()
         agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
-        table = parse_json(
-            (
-                await agent.turn(
-                    "Read every datasheet under datasheets/. Return only JSON mapping each product to "
-                    f"{list(DATASHEET_ATTRIBUTES)}. Use null where a value is not stated."
-                )
-            ).text
+        table, _ = await env.json_turn(
+            agent,
+            "Read every datasheet under datasheets/. Return only JSON mapping each product to "
+            f"{list(DATASHEET_ATTRIBUTES)}. Use null where a value is not stated.",
         )
         invented = [
             f"ProTorq X.{attribute}"

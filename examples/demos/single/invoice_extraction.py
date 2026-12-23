@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall
-from ..harness.model import parse_json
 from ..harness.oracle import norm_date, norm_money, text
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import INVOICE_FIELDS, INVOICES, INVOICE_TEXTS
@@ -52,8 +51,8 @@ class InvoiceExtraction(DemoBase):
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
-        reply = await agent.turn(PROMPT)
-        return {"invoices": parse_json(reply.text).get("invoices", []), "outcome": reply.outcome}
+        reply, turn = await env.json_turn(agent, PROMPT, fields=("invoices",))
+        return {"invoices": reply["invoices"], "outcome": turn.outcome}
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
         problems = validate(outcome["invoices"])

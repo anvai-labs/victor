@@ -30,7 +30,12 @@ tool service), so both the headless and streaming loops can share one tracker vi
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Set
+from typing import Annotated, Any, Dict, List, Optional, Set
+
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
+
+Count = Annotated[int, Field(strict=True, ge=0)]
+"""A saved counter. Text, booleans and negative numbers are refused, not converted."""
 
 _SEARCH_TOOLS = frozenset({"code_search", "semantic_code_search", "grep", "search"})
 
@@ -87,18 +92,28 @@ def synthesize_nudge_message() -> str:
     return _SYNTHESIZE_NUDGE
 
 
-class SearchNoveltyTracker:
+class NoveltyHistory(BaseModel):
+    """What :class:`SearchNoveltyTracker` remembers between turns: plain, serialisable data."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    seen_files: Set[str] = Field(default_factory=set)
+    consecutive_low: Count = 0
+    search_turns: Count = 0
+
+    @field_serializer("seen_files", when_used="json")
+    def _in_a_fixed_order(self, files: Set[str]) -> List[str]:
+        return sorted(files)
+
+
+class SearchNoveltyTracker(NoveltyHistory):
     """Track the novelty of successive search results to detect diminishing returns.
 
     Feed each turn's ``tool_results`` to :meth:`record_turn`. Non-search turns (read/edit/no
     search) are neutral and never accumulate. O(hits) set operations per turn; no LLM calls.
     """
 
-    def __init__(self, config: Optional[NoveltyConfig] = None) -> None:
-        self._config = config or NoveltyConfig()
-        self._seen_files: Set[str] = set()
-        self._consecutive_low = 0
-        self._search_turns = 0
+    config: NoveltyConfig = Field(default_factory=NoveltyConfig)
 
     def record_turn(self, tool_results: Optional[List[Dict[str, Any]]]) -> NoveltyResult:
         """Ingest one turn's tool results; novelty is measured at FILE granularity.
@@ -112,36 +127,36 @@ class SearchNoveltyTracker:
         if not files:
             # No search this turn — neutral, don't disturb the counter.
             return NoveltyResult(
-                consecutive_low_novelty=self._consecutive_low,
-                total_distinct_hits=len(self._seen_files),
+                consecutive_low_novelty=self.consecutive_low,
+                total_distinct_hits=len(self.seen_files),
                 had_search=False,
             )
 
-        self._search_turns += 1
-        new_files = files - self._seen_files
+        self.search_turns += 1
+        new_files = files - self.seen_files
         ratio = len(new_files) / len(files)
-        self._seen_files |= files
+        self.seen_files |= files
 
-        cfg = self._config
-        if self._search_turns <= cfg.min_search_turns:  # warm-up
+        cfg = self.config
+        if self.search_turns <= cfg.min_search_turns:  # warm-up
             return NoveltyResult(
                 novelty_ratio=ratio,
-                consecutive_low_novelty=self._consecutive_low,
-                total_distinct_hits=len(self._seen_files),
+                consecutive_low_novelty=self.consecutive_low,
+                total_distinct_hits=len(self.seen_files),
                 had_search=True,
             )
 
         if ratio < cfg.novelty_ratio_threshold:
-            self._consecutive_low += 1
+            self.consecutive_low += 1
         else:
-            self._consecutive_low = 0
+            self.consecutive_low = 0
 
         return NoveltyResult(
             novelty_ratio=ratio,
-            consecutive_low_novelty=self._consecutive_low,
-            should_nudge=self._consecutive_low >= cfg.nudge_after_low_novelty,
-            should_force_complete=self._consecutive_low >= cfg.consecutive_low_novelty_limit,
-            total_distinct_hits=len(self._seen_files),
+            consecutive_low_novelty=self.consecutive_low,
+            should_nudge=self.consecutive_low >= cfg.nudge_after_low_novelty,
+            should_force_complete=self.consecutive_low >= cfg.consecutive_low_novelty_limit,
+            total_distinct_hits=len(self.seen_files),
             had_search=True,
         )
 
@@ -168,6 +183,6 @@ class SearchNoveltyTracker:
         return files
 
     def reset(self) -> None:
-        self._seen_files.clear()
-        self._consecutive_low = 0
-        self._search_turns = 0
+        self.seen_files = set()
+        self.consecutive_low = 0
+        self.search_turns = 0

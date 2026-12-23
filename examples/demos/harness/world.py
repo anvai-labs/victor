@@ -487,8 +487,8 @@ def is_business_day(day):
 
 
 def late_fee(amount, days_late, rate=0.01):
-    """Return 1% of ``amount`` per late day, capped at 20%."""
-    return round(amount * min(days_late * rate, 0.20), 2)
+    """Return 1% of ``amount`` per late day (never negative), capped at 20%."""
+    return round(amount * min(max(days_late, 0) * rate, 0.20), 2)
 '''
 
 BILLING_CLEAN = (
