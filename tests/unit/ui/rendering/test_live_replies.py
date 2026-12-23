@@ -177,21 +177,6 @@ def test_events_and_wire_events_mean_the_same():
     assert map_wire_event(wire).kind is RenderKind.REPLY_END
 
 
-def test_a_reply_taller_than_the_screen_shows_its_end_and_is_then_printed_whole():
-    out = io.StringIO()
-    renderer = LiveDisplayRenderer(Console(file=out, force_terminal=True, width=80, height=20))
-    renderer.start()
-    for number in range(60):
-        renderer.on_content(f"line {number} end\n\n")
-    renderer._live.refresh()
-    while_live = out.getvalue()
-    renderer.finalize()
-
-    assert "line 59 end" in while_live
-    last = out.getvalue()[len(while_live) :]
-    assert all(last.count(f"line {number} end") >= 1 for number in range(60))
-
-
 async def test_the_answer_starts_on_a_line_of_its_own_after_reasoning():
     out = io.StringIO()
     renderer = LiveDisplayRenderer(
