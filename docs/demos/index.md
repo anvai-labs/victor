@@ -146,14 +146,12 @@ see below.
   in a fresh task.
 - `PROVIDER_INIT` logs the spec's default model (`glm-5.1`), not the session's model; no
   runtime path uses that default, but the line misleads.
-- **Hidden cross-run context.** In one fact-check run the reply quoted a claim and a source
-  sentence that were no longer in the sandbox files (they were from an earlier run's
-  scenario). The file reads were correct, so the stale text reached the model through
-  context the runtime injects (the perception stage binds a memory injection and similarity
-  retrieval is on). A per-run reference in every turn stopped the no-sources control from
-  being answered from earlier context, but one verdict still echoed it. This is unresolved
-  and matters beyond demos: any prompt comparison, GEPA included, is invalid while answers
-  can be influenced by earlier runs.
+- **Stale tool results across working directories (fixed in #2148).** A `read` of
+  `sources.md` in one sandbox returned another run's file: `ToolCache` keyed results by the
+  arguments' relative path, so the same file name anywhere shared one disk-persistent entry.
+  Capturing the exact requests showed the stale bytes arriving in the tool result, not in any
+  injected context. The cache now keys by the resolved file, and the harness disables the
+  tool cache for sandboxes. A per-run reference in every turn remains as a second guard.
 - The runtime shares one LLM response cache across sessions (`~/.victor/cache`) and reports
   `cache_hit_rate` per turn; there is no switch to disable it for an isolated run.
 

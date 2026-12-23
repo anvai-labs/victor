@@ -561,8 +561,9 @@ edit. A mock test is not live provider or C5 evidence.
   policy judgment, a judge that did not switch on the strong pack once). Single-agent demos on the full
   runtime (thinking on): review, claim significance, invoice extraction and comparison
   matrix pass; plan-build did not finish within 25 minutes on one plan-mode turn; fact-check
-  passes 7/8 with an unresolved trace of hidden cross-run context (stale text reached the
-  model although the file reads were correct). Live use drove the lib-mode and profile-budget fixes
+  passes 7/8 until its files stopped being served from another run's cached `read` result:
+  `ToolCache` keyed by relative path (#2148 fixes the key; the harness now disables the
+  tool cache for sandboxes). Live use drove the lib-mode and profile-budget fixes
   above and surfaced four runtime findings recorded in `docs/demos/index.md`. The runtime shares one LLM response
   cache across sessions with no off switch. Next: exact review and one hosted cycle; then
   isolate hidden context before any prompt comparison, per-member thinking or a bounded GEPA cycle on the

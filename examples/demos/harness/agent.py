@@ -115,6 +115,10 @@ class FrameworkAgent(Agent):
             chat_max_iterations=max_iterations,
         )
         settings.mcp.mcp_enabled = False
+        # Read-only tool results are cached on disk keyed by the file they name; a
+        # sandbox must never be served another run's file. The builder reads the
+        # nested tool setting first, so the flat alias alone is not enough.
+        settings.tools.tool_cache_enabled = False
         profile_name: str | None = None
         try:
             saved = settings.load_profiles()
