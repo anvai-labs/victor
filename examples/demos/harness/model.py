@@ -42,6 +42,13 @@ class Call:
 class Trace:
     label: str
     calls: list[Call] = field(default_factory=list)
+    # Full prompts and replies, kept only when a run record is requested.
+    record: bool = False
+    transcripts: list[dict[str, str]] = field(default_factory=list)
+
+    def note(self, tag: str, system: str, user: str, reply: str) -> None:
+        if self.record:
+            self.transcripts.append({"tag": tag, "system": system, "user": user, "reply": reply})
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -167,6 +174,7 @@ class LiveModel(Model):
             raise ContractError(
                 f"[{tag}] no visible text (reasoning can consume max_tokens={max_tokens})"
             )
+        self.trace.note(tag, system, user, reply.content)
         return reply.content
 
     async def close(self) -> None:
@@ -244,6 +252,7 @@ class DirectModel(Model):
                 f"[{tag}] empty content (finish_reason="
                 f"{payload['choices'][0].get('finish_reason')})"
             )
+        self.trace.note(tag, system, user, content)
         return content
 
     async def close(self) -> None:
@@ -280,4 +289,6 @@ class ScriptedModel(Model):
             raise ContractError(f"no scripted reply left for tag {tag!r}")
         self.trace.calls.append(Call(tag, 0.0))
         reply = queue.popleft()
-        return reply(system, user) if callable(reply) else reply
+        text = reply(system, user) if callable(reply) else reply
+        self.trace.note(tag, system, user, text)
+        return text

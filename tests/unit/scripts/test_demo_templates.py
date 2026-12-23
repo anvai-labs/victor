@@ -156,3 +156,63 @@ async def test_env_closes_agents_in_lifo_order():
     # restoring in reverse unwinds that nesting.
     assert closed == ["second", "first"]
     assert env._agents == []  # noqa: SLF001
+
+
+async def test_run_record_is_per_run_and_never_shared(tmp_path):
+    demo = DEMOS["team-sequential"]
+    # One model across runs, as with --live; a scripted model needs a reply per run.
+    scripted = {tag: [reply, reply] for tag, reply in demo.prepare().scripted.items()}
+    shared = ScriptedModel(scripted)
+    results = await run_demo(demo, model=shared, runs=2, root=tmp_path / "runs", record=True)
+    for run in results:
+        transcripts = run.traces[0]["transcripts"]
+        assert [call["tag"] for call in transcripts] == ["intake", "policy_clerk", "writer"]
+        assert transcripts[0]["reply"] in transcripts[1]["user"]  # the handoff is visible
+    assert len(shared.trace.transcripts) == 3  # only the last run's
+    plain = await run_demo(
+        demo, model=ScriptedModel(dict(demo.prepare().scripted)), runs=1, root=tmp_path / "p"
+    )
+    assert "transcripts" not in plain[0].traces[0]
+    assert all("turns" not in trace for trace in plain[0].traces)
+
+
+def test_cli_record_writes_one_json_line_per_run(tmp_path):
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    out = tmp_path / "out"
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "examples.demos",
+            "run",
+            "team-pipeline",
+            "--record",
+            "--out",
+            str(out),
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 0, run.stderr[-400:]
+    lines = (out / "runs.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    assert record["demo"] == "team-pipeline" and record["passed"] is True
+    assert [call["tag"] for call in record["traces"][0]["transcripts"]] == ["analyst", "reviewer"]
+    plain = tmp_path / "plain"
+    run = subprocess.run(
+        [sys.executable, "-m", "examples.demos", "run", "team-pipeline", "--out", str(plain)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 0
+    assert not (plain / "runs.jsonl").exists()
+    evidence = json.loads((plain / "evidence.json").read_text(encoding="utf-8"))
+    assert all("transcripts" not in trace for trace in evidence[0]["runs"][0]["traces"])

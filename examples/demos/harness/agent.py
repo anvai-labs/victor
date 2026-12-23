@@ -69,6 +69,7 @@ class Agent:
     label: str
     mode: str
     enabled_tools: list[str]
+    record: bool = False  # turns are retained only when a run record is requested
 
     async def turn(self, message: str) -> Turn:
         raise NotImplementedError
@@ -98,6 +99,7 @@ class FrameworkAgent(Agent):
         self.mode = mode
         self._tools = list(tools)
         self._sandbox = sandbox
+        self.turns: list[dict[str, Any]] = []
         self._previous_cwd: str | None = None
         self._previous_paths: Any = None
         # The runtime shares one response cache across sessions. A per-agent reference in
@@ -218,7 +220,19 @@ class FrameworkAgent(Agent):
                             if metadata.get("cancelled") is True
                             else ("succeeded" if explicit else "failed")
                         )
-        return Turn("".join(parts), calls, outcome, events, time.perf_counter() - started)
+        turn = Turn("".join(parts), calls, outcome, events, time.perf_counter() - started)
+        if self.record:
+            self.turns.append(
+                {
+                    "message": message,
+                    "text": turn.text,
+                    "tool_calls": [[call.name, call.arguments] for call in calls],
+                    "outcome": outcome,
+                    "events": events,
+                    "seconds": round(turn.seconds, 3),
+                }
+            )
+        return turn
 
     async def close(self) -> None:
         try:
@@ -248,9 +262,21 @@ class ReferenceAgent(Agent):
         self.label = f"reference mode={mode}"
         self._sandbox = sandbox
         self._solver = solver
+        self.turns: list[dict[str, Any]] = []
 
     async def turn(self, message: str) -> Turn:
         text, calls = self._solver(message, self._sandbox)
+        if self.record:
+            self.turns.append(
+                {
+                    "message": message,
+                    "text": text,
+                    "tool_calls": [[call.name, call.arguments] for call in calls],
+                    "outcome": "succeeded",
+                    "events": 1 + len(calls),
+                    "seconds": 0.0,
+                }
+            )
         return Turn(text, calls, "succeeded", 1 + len(calls), 0.0)
 
 
