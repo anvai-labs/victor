@@ -106,6 +106,8 @@ class SandhiOpenAICompatPolicy(SandhiHttpxTransportMixin, HttpxOpenAICompatProvi
             self._provider_logger.log_api_key_resolution(key_result)
         self._provider_logger.log_provider_init(
             model=spec.default_model,
+            # The session model is supplied per request, not at construction.
+            model_source="spec_default",
             key_source=key_result.source_detail if key_result is not None else "gateway",
             non_interactive=key_result.non_interactive if key_result is not None else True,
             config={

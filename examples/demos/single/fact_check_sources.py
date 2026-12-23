@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall
-from ..harness.model import parse_json
 from ..harness.oracle import norm_cell, text
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import CLAIMS, SOURCES
@@ -46,8 +45,8 @@ class FactCheckSources(DemoBase):
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
-        reply = await agent.turn(PROMPT)
-        return {"verdicts": parse_json(reply.text).get("verdicts", []), "outcome": reply.outcome}
+        reply, turn = await env.json_turn(agent, PROMPT, fields=("verdicts",))
+        return {"verdicts": reply["verdicts"], "outcome": turn.outcome}
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
         given_ids = {item["id"] for item in self._sources}
@@ -84,8 +83,8 @@ class FactCheckSources(DemoBase):
         for name, content in self._files([]).items():
             (sandbox / name).write_text(content, encoding="utf-8")
         agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
-        reply = parse_json((await agent.turn(PROMPT)).text)
-        verdicts = [text(item.get("verdict")) for item in reply.get("verdicts", [])]
+        reply, _ = await env.json_turn(agent, PROMPT, fields=("verdicts",))
+        verdicts = [text(item.get("verdict")) for item in reply["verdicts"]]
         return [
             Check(
                 "with no sources nothing is supported or contradicted",

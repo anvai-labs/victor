@@ -280,3 +280,40 @@ def test_the_clean_twin_differs_exactly_by_the_three_seeded_defects():
     assert clean["is_business_day"](date(2026, 12, 21)) is True  # a Monday
     for function in ("tier_price", "prorate", "is_business_day", "late_fee"):
         assert function in buggy and function in clean
+
+
+async def test_a_runtime_agent_gets_one_bounded_json_repair(tmp_path):
+    """A stray quote in a runtime agent's reply is repaired once, naming the fault."""
+    from examples.demos.harness.runner import Env
+    from examples.demos.harness.model import ScriptedModel
+    from examples.demos.harness.agent import ReferenceAgent
+
+    replies = iter(
+        [
+            '{"significant": false, "reason": "it"s noise"}',
+            '{"significant": false, "reason": "noise"}',
+        ]
+    )
+    agent = ReferenceAgent(
+        tmp_path, mode="build", tools=[], solver=lambda message, sandbox: (next(replies), [])
+    )
+    agent.record = True
+    reply, turn = await Env(model=ScriptedModel({}), live=False).json_turn(
+        agent, "decide", fields=("significant",)
+    )
+    assert reply == {"significant": False, "reason": "noise"}
+    assert "not one valid JSON object" in agent.turns[1]["message"]
+
+
+async def test_a_runtime_agent_that_still_breaks_the_contract_fails_the_run(tmp_path):
+    from examples.demos.harness.runner import Env
+    from examples.demos.harness.model import ContractError, ScriptedModel
+    from examples.demos.harness.agent import ReferenceAgent
+
+    agent = ReferenceAgent(
+        tmp_path, mode="build", tools=[], solver=lambda message, sandbox: ("no json here", [])
+    )
+    agent.record = True
+    with pytest.raises(ContractError):
+        await Env(model=ScriptedModel({}), live=False).json_turn(agent, "decide")
+    assert len(agent.turns) == 2  # one turn, one repair, then a hard failure
