@@ -30,15 +30,27 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Annotated, Any, Dict, List, Literal, Optional, Set, Tuple, TypeVar
+from typing import (
+    Annotated,
+    Any,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+    TypeVar,
+)
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_serializer
 
 from victor.agent.action_authorizer import ActionIntent
 from victor.agent.search_novelty import (
     Count,
+    NoveltyConfig,
     NoveltyHistory,
     SearchNoveltyTracker,
     synthesize_nudge_message,
@@ -313,6 +325,11 @@ class NudgePolicy:
 
     def __init__(self, config: Optional[SpinDetectorConfig] = None) -> None:
         self._config = config or SpinDetectorConfig()
+
+    @property
+    def config(self) -> SpinDetectorConfig:
+        """The thresholds this policy reads."""
+        return self._config
 
     def evaluate(
         self,
@@ -875,7 +892,6 @@ class TurnEvaluationController:
         (plateau/budget/novelty) stay caller-controlled; the numeric thresholds and the
         guard on/off switches come from settings.
         """
-        from victor.agent.search_novelty import NoveltyConfig
 
         def _g(name: str, default: Any) -> Any:
             return getattr(exploration, name, default) if exploration is not None else default
@@ -1040,3 +1056,214 @@ def plateau_nudge_message(intent_is_write: bool) -> str:
     return (
         "Progress seems stalled. Try a different approach or summarize what you've found " "so far."
     )
+
+
+# =============================================================================
+# The decision as data: what it is given, and how that is written down
+# =============================================================================
+
+
+class _Frozen(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class SpinThresholds(_Frozen):
+    """Thresholds of the spin history, and of the nudge policy that reads it."""
+
+    max_no_tool_turns: int
+    repetition_threshold: int
+    read_only_escalation_threshold: int
+    max_consecutive_all_blocked: int
+
+
+class RepetitionThresholds(_Frozen):
+    min_content_len: int
+    history: int
+
+
+class PlateauThresholds(_Frozen):
+    window: int
+    tolerance: float
+    ceiling: float
+
+
+class NoveltyThresholds(_Frozen):
+    novelty_ratio_threshold: float
+    consecutive_low_novelty_limit: int
+    nudge_after_low_novelty: int
+    min_search_turns: int
+
+
+def _spin_thresholds(config: Any) -> SpinThresholds:
+    return SpinThresholds(**{name: getattr(config, name) for name in SpinThresholds.model_fields})
+
+
+def _default_spin() -> SpinThresholds:
+    return _spin_thresholds(SpinDetectorConfig())
+
+
+def _default_repetition() -> RepetitionThresholds:
+    detector = ContentRepetitionDetector()
+    return RepetitionThresholds(min_content_len=detector.min_content_len, history=detector.history)
+
+
+def _default_plateau() -> PlateauThresholds:
+    detector = PlateauDetector()
+    return PlateauThresholds(
+        window=detector.window, tolerance=detector.tolerance, ceiling=detector.ceiling
+    )
+
+
+def _default_novelty() -> NoveltyThresholds:
+    config = NoveltyConfig()
+    return NoveltyThresholds(
+        **{name: getattr(config, name) for name in NoveltyThresholds.model_fields}
+    )
+
+
+class TurnConfig(_Frozen):
+    """Every threshold and switch the turn decision reads, as plain data.
+
+    The defaults are the defaults of the detectors, so ``TurnConfig()`` decides exactly as a
+    controller built without arguments. Nothing in it is read from settings, the environment
+    or a live object while a decision runs.
+    """
+
+    spin: SpinThresholds = Field(default_factory=_default_spin)
+    nudge: SpinThresholds = Field(default_factory=_default_spin)
+    repetition: RepetitionThresholds = Field(default_factory=_default_repetition)
+    plateau: PlateauThresholds = Field(default_factory=_default_plateau)
+    novelty: NoveltyThresholds = Field(default_factory=_default_novelty)
+    enable_budget_warning: StrictBool = True
+    enable_plateau_nudge: StrictBool = True
+    enable_search_novelty: StrictBool = True
+    min_iterations_before_force_complete: int = 2
+    enable_fulfillment_complete: StrictBool = True
+    fulfillment_summary_min_chars: int = 800
+    fulfillment_min_findings: int = 3
+    min_iterations_before_fulfillment: int = 4
+
+    @classmethod
+    def of(cls, controller: "TurnEvaluationController") -> "TurnConfig":
+        """The thresholds and switches ``controller`` decides with, as it is now."""
+        spin = getattr(controller.spin_detector, "config", None)
+        nudge = getattr(controller.nudge_policy, "config", None)
+        repetition = controller.content_repetition
+        plateau = controller.plateau
+        novelty = getattr(controller.search_novelty, "config", None)
+        return cls(
+            spin=_spin_thresholds(spin or SpinDetectorConfig()),
+            nudge=_spin_thresholds(nudge or SpinDetectorConfig()),
+            repetition=RepetitionThresholds(
+                min_content_len=repetition.min_content_len, history=repetition.history
+            ),
+            plateau=PlateauThresholds(
+                window=plateau.window, tolerance=plateau.tolerance, ceiling=plateau.ceiling
+            ),
+            novelty=NoveltyThresholds(
+                **{
+                    name: getattr(novelty or NoveltyConfig(), name)
+                    for name in NoveltyThresholds.model_fields
+                }
+            ),
+            enable_budget_warning=controller._enable_budget_warning,
+            enable_plateau_nudge=controller._enable_plateau_nudge,
+            enable_search_novelty=controller._enable_search_novelty,
+            min_iterations_before_force_complete=controller._min_iterations_before_force_complete,
+            enable_fulfillment_complete=controller._enable_fulfillment_complete,
+            fulfillment_summary_min_chars=controller._fulfillment_summary_min_chars,
+            fulfillment_min_findings=controller._fulfillment_min_findings,
+            min_iterations_before_fulfillment=controller._min_iterations_before_fulfillment,
+        )
+
+
+def _results_to_json(
+    tool_results: Optional[List[Dict[str, Any]]],
+) -> Optional[List[Dict[str, Any]]]:
+    """Only what the decision reads from ``tool_results``.
+
+    For each call that is a dict: whether it succeeded, its tool name, and the files it
+    returned. A result holds far more (its arguments, output, timing), none of which can
+    change a decision, and some of which differs from one run to the next.
+    """
+    if tool_results is None:
+        return None
+    projected: List[Dict[str, Any]] = []
+    for result in tool_results:
+        if not isinstance(result, dict):
+            continue
+        items = result.get("result_items")
+        paths = [
+            str(item.get("path") or item.get("file_path"))
+            for item in (items if isinstance(items, list) else [])
+            if isinstance(item, dict) and (item.get("path") or item.get("file_path"))
+        ]
+        projected.append(
+            {
+                "tool_name": result.get("tool_name") or result.get("name") or "",
+                "success": result.get("success", True),
+                "result_items": [{"path": path} for path in paths],
+            }
+        )
+    return projected
+
+
+def observation_to_json(observation: TurnObservation) -> Dict[str, Any]:
+    """``observation`` as JSON data.
+
+    The intent is written as its value (``"write_allowed"`` or ``null``), so the data needs no
+    runtime type to be read back: :func:`observation_from_json` leaves it a string, and the
+    decision compares intents by value. Tool results are reduced to what the decision
+    reads (:func:`_results_to_json`), which decides the same as the full results.
+    """
+    signatures = observation.tool_signatures
+    intent = observation.intent
+    return {
+        "content": observation.content,
+        "productive_count": observation.productive_count,
+        "has_tool_calls": observation.has_tool_calls,
+        "all_blocked": observation.all_blocked,
+        "tool_names": sorted(observation.tool_names or ()),
+        "tool_count": observation.tool_count,
+        "tool_signatures": sorted(signatures) if signatures is not None else None,
+        "iteration": observation.iteration,
+        "max_iterations": observation.max_iterations,
+        "intent": getattr(intent, "value", intent),
+        "tool_results": _results_to_json(observation.tool_results),
+    }
+
+
+def observation_from_json(data: Mapping[str, Any]) -> TurnObservation:
+    """The observation :func:`observation_to_json` wrote. ``data`` must be complete."""
+    signatures = data["tool_signatures"]
+    return TurnObservation(
+        content=data["content"],
+        productive_count=data["productive_count"],
+        has_tool_calls=data["has_tool_calls"],
+        all_blocked=data["all_blocked"],
+        tool_names=set(data["tool_names"]),
+        tool_count=data["tool_count"],
+        tool_signatures=set(signatures) if signatures is not None else None,
+        iteration=data["iteration"],
+        max_iterations=data["max_iterations"],
+        intent=data["intent"],
+        tool_results=data["tool_results"],
+    )
+
+
+def decision_to_json(decision: TurnDecision) -> Dict[str, Any]:
+    """``decision`` as JSON data."""
+    return asdict(decision)
+
+
+def decision_from_json(data: Mapping[str, Any]) -> TurnDecision:
+    """The decision :func:`decision_to_json` wrote. ``data`` must be complete."""
+    return TurnDecision(**dict(data))
+
+
+def config_to_json(config: TurnConfig) -> Dict[str, Any]:
+    return config.model_dump(mode="json")
+
+
+def config_from_json(data: Mapping[str, Any]) -> TurnConfig:
+    return TurnConfig.model_validate(data)
