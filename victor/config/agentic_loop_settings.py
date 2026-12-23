@@ -60,7 +60,10 @@ class AgenticLoopSettings(BaseModel):
 
     executor: AgenticLoopExecutor = Field(
         default=AgenticLoopExecutor.AUTO,
-        description="AgenticLoop executor: auto|standard|stategraph",
+        description=(
+            "AgenticLoop executor: auto|standard|stategraph. 'standard' is deprecated and "
+            "will be removed in the next minor release."
+        ),
     )
 
     live_replies: LiveReplies = Field(

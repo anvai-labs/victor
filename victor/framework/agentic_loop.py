@@ -2194,6 +2194,7 @@ class AgenticLoop(TopologyPlanningMixin):
             # node drives the same streaming ACT port as the loop below, so chunks,
             # tool events, provider retry and errors match. Without a port the node
             # runs buffered turns and each completed turn arrives as one chunk.
+            from victor.agent.services.post_loop_recovery import stop_reason
             from victor.framework.loop.guards import LoopGuards, LoopSpinError
 
             _sg_guards = LoopGuards(total_timeout=self.config.total_timeout)
@@ -2294,7 +2295,7 @@ class AgenticLoop(TopologyPlanningMixin):
                         run_error = (
                             None
                             if run_success
-                            else last_evaluation.reason
+                            else stop_reason(last_evaluation, iterations_seen)
                             or "Maximum iterations reached without completion"
                         )
 
@@ -4496,15 +4497,16 @@ class AgenticLoop(TopologyPlanningMixin):
                 raise ValueError(
                     f"StateGraph state has invalid original intent: {original_intent_raw!r}"
                 ) from exc
+        # Read the graph's own counters: a caller's context may use the same names.
+        iteration = int(state.get("iteration", 0) or 0)
+        max_iterations = int(state.get("max_iterations") or self.max_iterations)
         outcome = await self.evaluate_completed_turn(
             typed_perception,
             live_action_result,
             graph_state,
             original_intent=original_intent,
-            iteration=int(graph_state.get("iteration", 0) or 0),
-            max_iterations=int(
-                graph_state.get("max_iterations", self.max_iterations) or self.max_iterations
-            ),
+            iteration=iteration,
+            max_iterations=max_iterations,
         )
         self._graph_evaluation_state.update(
             {
@@ -4513,6 +4515,9 @@ class AgenticLoop(TopologyPlanningMixin):
                 if key not in state and (key not in before or before[key] is not value)
             }
         )
+        # After the last iteration no model turn follows that could read the message.
+        if iteration < max_iterations:
+            self._inject_decide_nudges(outcome.evaluation, outcome.turn_decision)
         return outcome.evaluation
 
     @staticmethod
@@ -4847,7 +4852,7 @@ class AgenticLoop(TopologyPlanningMixin):
             if verification is not None:
                 metadata["verification"] = verification
             return LoopResult(
-                success=graph_result.success,
+                success=graph_result.success and (verification is None or verification["verified"]),
                 iterations=iterations,
                 final_state=final_state,
                 total_duration=duration,

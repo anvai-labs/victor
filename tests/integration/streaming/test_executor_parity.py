@@ -9,22 +9,26 @@ executor is the default. This battery pins the executor and compares the two.
 """
 
 import asyncio
+import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from victor.agent.services.turn_execution_runtime import TurnResult
+from victor.agent.search_novelty import synthesize_nudge_message
 from victor.agent.turn_policy import TurnDecision
 from victor.core.errors import ProviderConnectionError
 from victor.framework import agentic_loop_executor
 from victor.framework.agentic_loop import AgenticLoop
 from victor.framework.evaluation_nodes import EvaluationDecision, EvaluationResult
 from victor.providers.base import CompletionResponse, StreamChunk
+from victor.tools.base import ToolResult
 from victor.runtime.context import resolve_execution_context
 
 from .parity_harness import (
     SCENARIOS,
     ScriptedProvider,
+    ScriptedTool,
     TurnScript,
     build_streaming_orchestrator,
     capture_buffered_transcript,
@@ -210,3 +214,133 @@ async def test_a_crashed_buffered_graph_run_reports_its_cause():
 
     assert result.success is False
     assert "bug" in result.metadata["error"]
+
+
+class _ListeningProvider(ScriptedProvider):
+    """Remember what the model was sent on each call."""
+
+    def __init__(self, turns):
+        super().__init__(turns)
+        self.sent, self.roles = [], []
+
+    def _listen(self, messages):
+        self.sent.append([message.content for message in messages])
+        self.roles.append([message.role for message in messages])
+
+    async def chat(self, messages, **kwargs):
+        self._listen(messages)
+        return await super().chat(messages, **kwargs)
+
+    async def stream(self, messages, **kwargs):
+        self._listen(messages)
+        async for chunk in super().stream(messages, **kwargs):
+            yield chunk
+
+
+def _looks(*paths):
+    call = {"name": "read", "arguments": {"path": "a.py"}}
+    return [
+        TurnScript(tool_calls=[{**call, "id": path, "arguments": {"path": path}}]) for path in paths
+    ]
+
+
+def _count(sent, text):
+    return sum(text in content for content in sent)
+
+
+@pytest.mark.parametrize("mode", CAPTURE)
+@pytest.mark.parametrize("stategraph", [False, True], ids=["standard", "stategraph"])
+async def test_the_model_reads_the_message_of_the_turn_controller(stategraph, mode):
+    """The StateGraph loop worked the message out and dropped it."""
+    provider = _ListeningProvider([*_looks("a.py", "b.py"), TurnScript(content="Both are fine.")])
+    decisions = iter([TurnDecision(nudge_message="NUDGE-1", nudge_role="user")])
+
+    with patch(
+        "victor.agent.turn_policy.TurnEvaluationController.evaluate",
+        lambda *_args, **_kwargs: next(decisions, TurnDecision()),
+    ):
+        await _run(stategraph, mode, provider, "Check a.py and b.py.", tool_names=["read"])
+
+    assert [_count(sent, "NUDGE-1") for sent in provider.sent] == [0, 1, 1]
+
+
+@pytest.mark.parametrize("mode", CAPTURE)
+@pytest.mark.parametrize("stategraph", [False, True], ids=["standard", "stategraph"])
+async def test_the_model_is_told_why_its_completion_was_refused(stategraph, mode):
+    provider = _ListeningProvider([TurnScript(content="I fixed a.py. The task is complete.")])
+    refused = EvaluationResult(
+        decision=EvaluationDecision.RETRY,
+        score=0.5,
+        reason="no effect",
+        metadata={"completion_without_effect": True, "expected_effect_class": "file edit"},
+    )
+    accepted = EvaluationResult(decision=EvaluationDecision.COMPLETE, score=1.0, reason="done")
+    with patch.object(AgenticLoop, "_evaluate", AsyncMock(side_effect=[refused, accepted])):
+        await _run(stategraph, mode, provider, "Fix a.py.", tool_names=["read"])
+
+    told = [_count(sent, "no verifiable effect on record") for sent in provider.sent]
+    assert told == [0, 1]
+
+
+@pytest.mark.parametrize("mode", CAPTURE)
+async def test_no_message_is_left_behind_after_the_last_iteration(mode):
+    """No model turn follows that could read it, but it would stay in the conversation."""
+    provider = _ListeningProvider(_looks("a.py", "b.py", "c.py", "d.py"))
+    orch = build_streaming_orchestrator(provider, tool_names=["read"], max_iterations=2)
+    sent = []
+
+    def _nudge(*_args, **_kwargs):
+        sent.append(f"NUDGE-{len(sent)}")
+        return TurnDecision(nudge_message=sent[-1], nudge_role="user")
+
+    with patch("victor.agent.turn_policy.TurnEvaluationController.evaluate", _nudge):
+        await CAPTURE[mode](orch, "Check the files.")
+
+    history = " ".join(message.content or "" for message in orch.conversation.messages)
+    stored = re.findall(r"NUDGE-\d+", history)
+    assert sent and stored == sent[:-1]
+
+
+@pytest.mark.parametrize("mode", CAPTURE)
+@pytest.mark.parametrize("stategraph", [False, True], ids=["standard", "stategraph"])
+async def test_the_advice_to_stop_searching_keeps_the_system_prompt(stategraph, mode):
+    """It was a system message: streamed it was dropped, and Anthropic took it as the prompt."""
+    searches = [
+        TurnScript(
+            tool_calls=[{"name": "code_search", "id": f"s{i}", "arguments": {"query": f"q{i}"}}]
+        )
+        for i in range(4)
+    ]
+    provider = _ListeningProvider([*searches, TurnScript(content="It is in a.py.")])
+    found = {"results": [{"path": "a.py"}]}
+
+    with patch.object(
+        ScriptedTool, "execute", AsyncMock(return_value=ToolResult(success=True, output=found))
+    ):
+        await _run(
+            stategraph,
+            mode,
+            provider,
+            "Check the files.",
+            tool_names=["code_search"],
+        )
+
+    advice = synthesize_nudge_message()
+    assert [_count(sent, advice) for sent in provider.sent] == [0, 0, 0, 0, 1]
+    assert all(roles.count("system") == 1 for roles in provider.roles)
+
+
+@pytest.mark.parametrize("stategraph", [False, True], ids=["standard", "stategraph"])
+async def test_a_run_that_hits_its_limit_still_answers(stategraph):
+    """The StateGraph loop called it a success, so the user got a blank reply."""
+    files = [f"{index}.py" for index in range(4)]  # four turns is the limit for this question
+    provider = ScriptedProvider([*_looks(*files), TurnScript(content="It is in 3.py.")])
+    orch = build_streaming_orchestrator(provider, tool_names=["read"])
+    with patch.object(
+        agentic_loop_executor, "use_stategraph_executor", lambda _executor=None: stategraph
+    ):
+        response = await orch.chat("Where is it?")
+
+    assert response.content == "It is in 3.py."
+    assert response.metadata["agentic_loop_success"] is False
+    assert response.metadata["agentic_loop_error"].startswith("Stopped after 4 iterations")

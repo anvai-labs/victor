@@ -40,8 +40,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   keep the `ci` and `dev` pins and the pre-commit revisions equal, so a bump of one
   of these tools moves all three in the same change.
 
+### Deprecated
+
+- `agentic_loop.executor: standard`, the older agentic loop. The next minor release removes
+  it, together with its planning gate, paradigm routing and semantic response cache. The
+  default loop has never used those three.
+
 ### Fixed
 
+- A run that uses up its iterations, or whose verification keeps failing, is no longer reported
+  as a success by the default loop without streaming, and the error says why it stopped.
+  Sub-agents, teams and plan steps now count such a run as failed.
+- Such a run could also end with a blank reply. It now makes one more model call to answer from
+  what its tools found.
+- The advice to stop searching no longer replaces the system prompt on Anthropic models. In
+  streamed chat it never reached the model.
+- The default agentic loop tells the model why its claim to be finished was not accepted, and
+  sends the budget and repetition messages. It worked them out before but dropped them.
 - Llama 3.2 and Qwen3 on Ollama deliver their replies as written. An example tool call in
   an answer is shown instead of run (FEP-0053).
 - The Textual app shows answers again. Its event loop starts tasks at once, which left the

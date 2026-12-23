@@ -707,7 +707,8 @@ class TurnDecision:
     stop_reason: Optional[str] = None
     stop_message: Optional[str] = None
     nudge_message: Optional[str] = None
-    nudge_role: str = "system"
+    # Never "system": some providers let a later system message replace the root prompt.
+    nudge_role: str = "user"
     nudge_kind: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
 
@@ -909,7 +910,7 @@ class TurnEvaluationController:
 
         # 4. Nudge selection: spin > synthesize (search saturation) > plateau > budget warning.
         nudge_message: Optional[str] = None
-        nudge_role = "system"
+        nudge_role = "user"
         nudge_kind: Optional[str] = None
 
         spin_nudge = self.nudge_policy.evaluate(

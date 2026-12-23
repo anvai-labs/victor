@@ -105,6 +105,8 @@ class LoopResult:
         elif isinstance(action_result, dict):
             response = action_result.get("response")
 
+        interrupted = bool(getattr(graph_result, "interrupted", False))
+
         # Determine termination reason
         termination_reason = "unknown"
         if final_state.evaluation:
@@ -115,7 +117,7 @@ class LoopResult:
                 termination_reason = "failed"
             elif decision == "escalate":
                 termination_reason = "escalated"
-            elif final_state.iteration >= final_state.max_iterations:
+            elif not interrupted and final_state.iteration >= final_state.max_iterations:
                 termination_reason = "max_iterations"
 
         # A node that raised leaves the last good state behind, so the state alone
@@ -142,7 +144,6 @@ class LoopResult:
                 for node_name, state in state_history
             ]
 
-        interrupted = bool(getattr(graph_result, "interrupted", False))
         if interrupted and thread_id:
             metadata["paused"] = {
                 "thread_id": thread_id,
@@ -150,7 +151,7 @@ class LoopResult:
             }
 
         return cls(
-            success=termination_reason not in ("failed", "escalated", "error"),
+            success=termination_reason not in ("failed", "escalated", "error", "max_iterations"),
             response=response,
             iterations=final_state.iteration,
             termination_reason=termination_reason,

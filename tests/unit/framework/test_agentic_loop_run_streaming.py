@@ -1344,7 +1344,10 @@ async def test_graph_evaluation_keeps_its_counters_between_turns():
         seen.append(live_state.get("low_confidence_retries", 0))
         live_state["low_confidence_retries"] = seen[-1] + 1
         live_state["iteration"] = 99  # owned by the graph, must not leak into later turns
-        return SimpleNamespace(evaluation=EvaluationResult(EvaluationDecision.RETRY, 0.1, "low"))
+        return SimpleNamespace(
+            evaluation=EvaluationResult(EvaluationDecision.RETRY, 0.1, "low"),
+            turn_decision=TurnDecision(),
+        )
 
     loop.evaluate_completed_turn = evaluate
     for _ in range(3):
@@ -1356,3 +1359,35 @@ async def test_graph_evaluation_keeps_its_counters_between_turns():
     loop._reset_run_state()
     await loop.evaluate_graph_turn(state.perception, None, state.to_dict())
     assert seen[-1] == 0
+
+
+@pytest.mark.parametrize(
+    "context", [{}, {"max_iterations": 2}, {"iteration": 0}, {"iteration": 9, "max_iterations": 9}]
+)
+async def test_a_message_is_added_only_when_the_graph_runs_another_turn(context):
+    """A caller's context may use the names of the graph's own counters."""
+    from victor.framework.agentic_graph.nodes import decide_edge
+    from victor.framework.agentic_graph.state import create_initial_state
+
+    loop = AgenticLoop(orchestrator=None, enable_fulfillment_check=False)
+    evaluation = EvaluationResult(EvaluationDecision.RETRY, 0.1, "low")
+    seen, added = [], []
+
+    async def evaluate(*_args, iteration, max_iterations, **_kwargs):
+        seen.append((iteration, max_iterations))
+        return SimpleNamespace(evaluation=evaluation, turn_decision=TurnDecision())
+
+    loop.evaluate_completed_turn = evaluate
+    loop._inject_decide_nudges = lambda *_args: added.append(seen[-1][0])
+    state = create_initial_state(query="q", context=context, max_iterations=4)
+    continued = []
+    for turn in range(1, 5):
+        state = state.model_copy(
+            update={"iteration": turn, "perception": {"intent": "ambiguous", "confidence": 0.1}}
+        )
+        await loop.evaluate_graph_turn(state.perception, None, state.to_dict())
+        if decide_edge(state) == "perceive":
+            continued.append(turn)
+
+    assert seen == [(1, 4), (2, 4), (3, 4), (4, 4)]
+    assert added == continued == [1, 2, 3]
