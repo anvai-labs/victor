@@ -731,10 +731,12 @@ route: gateway -> synthetic-gateway.example.test (provider=zai; decided by confi
 route: lib -> api.z.ai (provider=zai; decided by --lib-mode; configured gateway ignored)
 ```
 
-Known limitation: a profile-less provider switch (`victor chat --provider openai ...`)
-clones the `default` profile, including any `gateway` extra it carries, so that
-gateway can travel with the switch. `--lib-mode` overrides it; the structural fix
-is tracked in the agent-service plan.
+A profile-less provider switch (`victor chat --provider openai ...`) still starts from
+the `default` profile for model-agnostic settings, but transport is **provider-bound**:
+the base profile's gateway, endpoint, coding-plan flag, auth mode, account and credential
+stay with the old provider, and a changed model no longer inherits the base profile's
+context window. An override that names a key re-supplies it. `--lib-mode` remains the
+explicit "connect directly" for the session.
 
 ### Thinking and the reply budget
 
