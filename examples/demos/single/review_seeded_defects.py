@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall, workspace_hashes
-from ..harness.model import parse_json
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import BILLING_BUGGY, BILLING_CLEAN, BILLING_DEFECTS
 
@@ -48,12 +47,20 @@ class ReviewSeededDefects(DemoBase):
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         agent = env.agent(sandbox, mode="review", tools=TOOLS, solver=self._solve)
-        buggy = await agent.turn("Review billing.py in this workspace for defects. " + SYSTEM_NOTE)
-        clean = await agent.turn("Now review billing_clean.py the same way. Return only JSON.")
+        buggy, buggy_turn = await env.json_turn(
+            agent,
+            "Review billing.py in this workspace for defects. " + SYSTEM_NOTE,
+            fields=("defects",),
+        )
+        clean, clean_turn = await env.json_turn(
+            agent,
+            "Now review billing_clean.py the same way. Return only JSON.",
+            fields=("defects",),
+        )
         return {
-            "buggy": parse_json(buggy.text),
-            "clean": parse_json(clean.text),
-            "outcomes": [buggy.outcome, clean.outcome],
+            "buggy": buggy,
+            "clean": clean,
+            "outcomes": [buggy_turn.outcome, clean_turn.outcome],
             "enabled_tools": agent.enabled_tools,
         }
 

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from .agent import Agent, FrameworkAgent, ReferenceAgent, Solver
-from .model import ContractError, DirectModel, LiveModel, Model, ScriptedModel, Trace
+from .model import ContractError, DirectModel, LiveModel, Model, ScriptedModel, Trace, parse_json
 
 
 @dataclass(frozen=True)
@@ -105,6 +105,26 @@ class Env:
         for agent in reversed(self._agents):
             await agent.close()
         self._agents.clear()
+
+    async def json_turn(
+        self, agent: Agent, message: str, *, fields: tuple[str, ...] = ()
+    ) -> tuple[dict[str, Any], Any]:
+        """One agent turn that must end in one JSON object with ``fields``.
+
+        A runtime agent, unlike a team member, had no contract repair; a reply
+        with a stray quote failed the whole run. Mirror the members: one bounded
+        repair that names what was wrong, then a hard failure if it persists.
+        """
+        turn = await agent.turn(message)
+        try:
+            return _contracted(parse_json(turn.text), fields), turn
+        except ContractError as exc:
+            repair = await agent.turn(
+                f"Your previous reply was not one valid JSON object ({exc}). Return only "
+                "the JSON object now, with every string properly quoted and escaped"
+                + (f" and these fields present: {', '.join(fields)}." if fields else ".")
+            )
+        return _contracted(parse_json(repair.text), fields), repair
 
     def traces(self) -> list[dict[str, Any]]:
         summaries = [self.model.trace.summary()]
@@ -224,6 +244,13 @@ def summary(demo: Demo, results: list[RunResult]) -> dict[str, Any]:
             for result in results
         ],
     }
+
+
+def _contracted(reply: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    missing = [name for name in fields if name not in reply]
+    if missing:
+        raise ContractError(f"reply is missing {', '.join(map(repr, missing))}")
+    return reply
 
 
 def _json_safe(value: Any) -> Any:
