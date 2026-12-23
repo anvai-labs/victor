@@ -757,6 +757,12 @@ profiles:
 A request that enables thinking explicitly still wins over the profile default. Without
 either setting the API default applies.
 
+On the Sandhi transport the switch is sent only when the model's Sandhi descriptor
+declares configurable thinking; otherwise Victor warns once and the API default applies,
+because the binding rejects the intent for models it does not know that way. Models that
+reason by default but are not yet declared configurable in the Sandhi catalog therefore
+need a catalog update before `disable_thinking` takes effect on the runtime path.
+
 ### Provider Switching
 
 Switch models mid-conversation without losing context:
