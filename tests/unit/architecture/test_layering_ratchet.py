@@ -207,3 +207,49 @@ def test_exception_classes_are_concrete_coupling(fake_tree):
     fake_tree("victor/framework/errors.py", "class Paused(BaseException):\n    pass\n")
     f = fake_tree("victor/agent/catcher.py", "from victor.framework.errors import Paused\n")
     assert _leaks(fake_tree, [f]) == {("victor.agent.catcher", "victor.framework.errors")}
+
+
+def test_live_decision_modules_import_only_what_the_core_can_take():
+    assert set(ratchet.iter_unpure_imports()) == set()
+
+
+def test_a_pure_decision_may_take_stdlib_pydantic_and_its_own_leaves(fake_tree, monkeypatch):
+    monkeypatch.setattr(
+        ratchet, "PURE_DECISIONS", {"victor.agent.decide": frozenset({"victor.agent.types"})}
+    )
+    types = fake_tree("victor/agent/types.py", "pass\n")
+    decide = fake_tree(
+        "victor/agent/decide.py",
+        "from __future__ import annotations\n"
+        "import hashlib\n"
+        "from typing import TYPE_CHECKING\n"
+        "from pydantic import BaseModel\n"
+        "from victor.agent.types import State\n"
+        "if TYPE_CHECKING:\n"
+        "    from victor.agent.runtime import Intent\n",
+    )
+    # The rule is for decision modules only.
+    elsewhere = fake_tree("victor/agent/other.py", "from victor.agent.runtime import Intent\n")
+    assert set(ratchet.iter_unpure_imports([decide, types, elsewhere])) == set()
+
+
+@pytest.mark.parametrize(
+    "source,imported",
+    [
+        ("from victor.agent.runtime import Intent\n", "victor.agent.runtime"),
+        ("from .runtime import Intent\n", "victor.agent.runtime"),
+        ("import httpx\n", "httpx"),
+        ("def run():\n    from victor.agent.runtime import Intent\n", "victor.agent.runtime"),
+    ],
+    ids=["runtime", "relative", "third-party", "lazy"],
+)
+def test_a_pure_decision_importing_anything_else_fails(fake_tree, monkeypatch, source, imported):
+    monkeypatch.setattr(ratchet, "PURE_DECISIONS", {"victor.agent.decide": frozenset()})
+    decide = fake_tree("victor/agent/decide.py", source)
+    assert set(ratchet.iter_unpure_imports([decide])) == {("victor.agent.decide", imported)}
+
+
+def test_check_pure_decisions(capsys):
+    assert ratchet.check_pure_decisions(set()) == 0
+    assert ratchet.check_pure_decisions({("victor.agent.decide", "httpx")}) == 1
+    assert "PURE DECISION IMPORTS MORE: victor.agent.decide -> httpx" in capsys.readouterr().out

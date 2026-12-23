@@ -32,13 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set
 
 from victor.agent.action_authorizer import ActionIntent
-from victor.agent.search_novelty import NoveltyConfig, SearchNoveltyTracker
 from victor.agent.turn_policy import (
-    ContentRepetitionDetector,
-    NudgePolicy,
-    PlateauDetector,
-    SpinDetector,
-    SpinDetectorConfig,
     TurnConfig,
     TurnDecision,
     TurnEvaluationController,
@@ -161,27 +155,7 @@ def record_turn(
 
 def controller_with(config: TurnConfig) -> TurnEvaluationController:
     """A controller that decides with ``config`` and remembers nothing yet."""
-    return TurnEvaluationController(
-        spin_detector=SpinDetector(config=SpinDetectorConfig(**config.spin.model_dump())),
-        nudge_policy=NudgePolicy(SpinDetectorConfig(**config.nudge.model_dump())),
-        content_repetition=ContentRepetitionDetector(
-            min_content_len=config.repetition.min_content_len, history=config.repetition.history
-        ),
-        plateau=PlateauDetector(
-            window=config.plateau.window,
-            tolerance=config.plateau.tolerance,
-            ceiling=config.plateau.ceiling,
-        ),
-        search_novelty=SearchNoveltyTracker(config=NoveltyConfig(**config.novelty.model_dump())),
-        enable_budget_warning=config.enable_budget_warning,
-        enable_plateau_nudge=config.enable_plateau_nudge,
-        enable_search_novelty=config.enable_search_novelty,
-        min_iterations_before_force_complete=config.min_iterations_before_force_complete,
-        enable_fulfillment_complete=config.enable_fulfillment_complete,
-        fulfillment_summary_min_chars=config.fulfillment_summary_min_chars,
-        fulfillment_min_findings=config.fulfillment_min_findings,
-        min_iterations_before_fulfillment=config.min_iterations_before_fulfillment,
-    )
+    return TurnEvaluationController.from_config(config)
 
 
 # ---- trajectories -----------------------------------------------------------------------

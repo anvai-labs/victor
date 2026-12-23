@@ -38,6 +38,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   A run continued from a saved state decides the same way. The loop behaves as before;
   `SearchNoveltyTracker` now takes its thresholds by keyword only (`config=`). This is
   the first step of the shared-core plan ([FEP-0052](feps/fep-0052-shared-rust-core.md)).
+- The turn decision is one pure function, `decide`, over a saved state. Given the remembered
+  state, the turn's observation and the thresholds (`TurnConfig`), it returns the next state
+  and the decision and changes nothing else. The loop decides as before: 210 decisions
+  recorded from the previous implementation are kept as data
+  (`tests/fixtures/turn_decision/decisions.json`) and have to be reproduced. The layering
+  ratchet keeps the two decision modules free of runtime imports. This is the second step
+  of the shared-core plan ([FEP-0052](feps/fep-0052-shared-rust-core.md)).
 - Black, Ruff and MyPy are pinned in one place. CI now installs Black through
   `scripts/ci/release_contract.py black` (26.10.1; the workflow carried a separate,
   stale `26.3.1`), Ruff moves to 0.17.6, and `.pre-commit-config.yaml` mirrors the
