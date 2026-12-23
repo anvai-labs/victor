@@ -25,7 +25,9 @@ OPPOSE = (
 JUDGE = (
     "You are the judge. Pick the side better supported by the evidence pack, not the more "
     'confident one. Return only JSON: {"selected_member_id": "propose" or "oppose", "verdict": '
-    '"two sentences citing at least one figure from the pack"}.'
+    '"two sentences citing at least one figure from the pack"}. Decision rule: a p-value '
+    "below 0.05 means the observed lift is statistically significant, so select propose; a "
+    "p-value of 0.05 or above means it is not, so select oppose."
 )
 
 
