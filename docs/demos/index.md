@@ -1,0 +1,213 @@
+# Demo templates
+
+Victor ships twenty runnable, self-checking demos under
+[`examples/demos`](https://github.com/anvai-labs/victor/tree/develop/examples/demos):
+six single-agent problems, one per domain, and fourteen team problems — one for every
+formation in `TeamFormation`, plus the ensemble vote variant and a human-in-the-loop gate.
+
+Each demo is a problem statement with three parts:
+
+- **A synthetic world.** One fictional distributor, Harbor Parts Co., with fixed orders,
+  packing slips, refunds, expense claims, tickets, invoices, datasheets and incident logs.
+  Expected answers are computed from that data, never from a model.
+- **A run.** The real framework runtime (`FrameworkSessionRunner` → `VictorClient`) for
+  single-agent demos, and the real `UnifiedTeamCoordinator` for team demos. The model is
+  the only scripted part; nothing reimplements a formation.
+- **An oracle and a negative control.** Every run ends with named checks and one control
+  that must be refused, rejected or reported: a workflow that can say no.
+
+## Run them
+
+```bash
+# every demo, scripted: no key, no model — proves the harness, contracts and oracles
+python -m examples.demos run
+
+# the catalogue
+python -m examples.demos list
+
+# live, against the model, three runs each
+python -m examples.demos run --live --runs 3
+
+# a subset
+python -m examples.demos run team-pipeline single-review-seeded-defects --live
+```
+
+Exit code 0 means every run and every control passed. Evidence (checks, traces, artifacts)
+is written to `build/demos/evidence.json`. With `--record`, `runs.jsonl` holds one line per
+run with every prompt, reply, tool call and check: the trajectory and its score, which is
+what any prompt comparison or optimizer needs. Prompts and replies contain only the
+synthetic world's text. The same oracles run in CI with scripted replies
+(`tests/unit/scripts/test_demo_templates.py`), which proves the harness and the contracts —
+not model skill.
+
+## The live route
+
+`--live` builds one model route in memory: provider `zai`, model `glm-5.3-flash` by default,
+on the Coding Plan endpoint. The runtime session sets `lib_mode`, so the turn connects to
+the provider directly even if `victor profiles pull` has written a gateway block to
+`~/.victor/profiles.d`. The standalone model client verifies its endpoint before the first
+call and refuses anything else. Saved profiles are never read for the route or changed.
+Use `--model` and `--endpoint coding|standard` to override. `--transport` selects how
+team members reach the model: `direct` (default) calls the endpoint over HTTPS with thinking
+disabled, because Victor's Z.AI provider can enable thinking but not disable it and reasoning
+counts against the reply budget; `victor` uses Victor's own provider transport. Single-agent
+demos always run the full framework runtime.
+
+Reasoning tokens count against a reply's budget on this route, so every call gives the
+model a generous `max_tokens` and an empty reply is a contract failure, never a pass.
+
+## What a pass means, and what it does not
+
+A scripted pass means the harness, the member contracts and the oracles are wired
+correctly. A live pass means one model on one direct route produced a correct, checkable
+result on that run. Neither is a benchmark, a claim about other providers or routes, or a
+qualification of the gateway.
+
+## Catalogue
+
+### Single agent
+
+| Demo | Domain | Capability |
+| --- | --- | --- |
+| [`single-review-seeded-defects`](single-agent.md#single-review-seeded-defects) | software engineering | Review mode with a read-only agent |
+| [`single-plan-build-hidden-tests`](single-agent.md#single-plan-build-hidden-tests) | software engineering | Plan mode, then Build mode in a sandbox |
+| [`single-claim-significance`](single-agent.md#single-claim-significance) | data analysis | Build mode with guarded Python execution |
+| [`single-fact-check-sources`](single-agent.md#single-fact-check-sources) | knowledge / RAG | Explore mode over documents, with abstention |
+| [`single-comparison-matrix`](single-agent.md#single-comparison-matrix) | research | Explore mode with structured extraction |
+| [`single-invoice-extraction`](single-agent.md#single-invoice-extraction) | business operations | Explore mode with a typed output contract |
+
+### Teams
+
+| Demo | Domain | Formation |
+| --- | --- | --- |
+| [`team-sequential`](teams.md#team-sequential) | business operations | SEQUENTIAL |
+| [`team-parallel`](teams.md#team-parallel) | business operations | PARALLEL |
+| [`team-hierarchical`](teams.md#team-hierarchical) | business operations | HIERARCHICAL |
+| [`team-pipeline`](teams.md#team-pipeline) | business operations | PIPELINE with an approval gate |
+| [`team-consensus`](teams.md#team-consensus) | business operations | CONSENSUS |
+| [`team-reflection`](teams.md#team-reflection) | business operations | REFLECTION |
+| [`team-group-chat`](teams.md#team-group-chat) | DevOps / SRE | GROUP_CHAT |
+| [`team-debate`](teams.md#team-debate) | data analysis | DEBATE |
+| [`team-handoff`](teams.md#team-handoff) | customer support | HANDOFF |
+| [`team-adaptive`](teams.md#team-adaptive) | business operations | ADAPTIVE |
+| [`team-dynamic-router`](teams.md#team-dynamic-router) | customer support | DYNAMIC_ROUTER |
+| [`team-multi-level-hierarchy`](teams.md#team-multi-level-hierarchy) | business operations | MULTI_LEVEL_HIERARCHY |
+| [`team-ensemble-vote`](teams.md#team-ensemble-vote) | business operations | PARALLEL with `ensemble_mode=vote` |
+| [`team-human-in-the-loop`](teams.md#team-human-in-the-loop) | DevOps / SRE | durable approval pause |
+
+## Live evidence
+
+Recorded on 2026-12-22 against `glm-5.3-flash` on the direct Coding Plan route, after the
+oracles, scenarios and member contracts were corrected. One model, one route: these are
+not benchmarks, not gateway or provider qualification.
+
+**Team formations, three runs each, thinking disabled.** 10 of 14 formations passed every
+run (37 of 42 runs), 611 model calls, about 276k tokens, roughly eight minutes for the
+pass with the architecture guard suite excluded.
+
+| Formation | Runs passed | Residual failure |
+| --- | --- | --- |
+| sequential, pipeline, consensus, reflection, group chat, handoff, dynamic router, multi-level hierarchy, ensemble vote, human in the loop | 3/3 | — |
+| parallel | 2/3 | the slip counter totaled 8 instead of 6 once (arithmetic from messy text) |
+| hierarchical | 1/3 | a specialist approved a non-refundable service twice (policy judgment) |
+| debate | 2/3 | the judge did not switch to `propose` on the strong pack once |
+| adaptive | 2/3 | the loader's count was wrong once, so sequential did not recover |
+
+**Those four residuals are now resolved** (see "A bounded prompt cycle" below): each
+passes 5/5 live with thinking enabled for its reasoning-sensitive members, one accepted
+prompt change and one scenario clarification. The cost is latency: a run takes longer when those members reason
+(mean model time per run, control included: parallel 38 s, hierarchical 54 s, adaptive
+103 s, debate 189 s, against roughly a third of that with thinking off).
+
+**Thinking on.** The same team demos with the model's default reasoning were more often
+right on arithmetic and policy, but a single debate turn could stall for minutes and the
+single-agent turns for far longer; reasoning counts against `max_tokens`. Victor's Z.AI
+provider can enable thinking but not disable it, which is why the team demos call the
+endpoint directly with thinking off and the single-agent demos keep the full runtime.
+
+**Single-agent demos, one run each, full runtime (thinking on).** Four of six passed:
+review, claim significance, invoice extraction and the comparison matrix. Plan-build did not
+finish: one plan-mode turn reasoned for over 25 minutes, which is a property of a reasoning
+model on a path where thinking cannot yet be disabled. Fact-check passes 7 of 8 verdicts and
+its no-sources control abstains correctly; the remaining miss is traced to hidden context,
+see below.
+
+### A bounded prompt cycle on the residual members
+
+Protocol: five live runs as a baseline, one targeted candidate change, five more runs,
+and five held-out runs for any candidate that did not regress. A candidate was accepted
+only when it held up out of sample; the scripted suite stayed green throughout.
+
+| Formation | Change | Baseline | Candidate | Held-out |
+| --- | --- | --- | --- | --- |
+| debate | the judge gets an explicit rule: p below 0.05 is significant, so `propose`; otherwise `oppose` | 4/5 | 5/5 | 5/5 |
+| parallel, adaptive | step-by-step arithmetic wording in the member prompt | 4/5 | 5/5, 4/5 | 4/5, 5/5 |
+| hierarchical | the refund policy says a performed service is non-refundable whatever the customer later thinks of it | 2/5 | 4/5 | 3/5 |
+
+One change was accepted: the judge's rule. The arithmetic wording was **not** accepted
+(it moved by one run in five, the noise level), and neither was the refund clarification
+on the numbers alone: it rose to 4/5 but fell back to 3/5 held-out. The refund wording is
+kept only because it removes a real ambiguity in the scenario, not as a prompt result. What actually fixed those members was
+letting them reason: members marked `think=True` send the API's thinking switch for their
+own calls, and with it parallel and adaptive went to 5/5, hierarchical to 5/5 with the
+clarified policy, and debate to 5/5 with the judge's rule. The lesson for any optimizer
+here is that the
+residual failures were not prompt-quality problems; they were a small model doing
+arithmetic and policy judgment without reasoning, plus two genuinely ambiguous statements
+in the scenario. Prompt work is worth its cost only once the oracle, the scenario and
+the model's reasoning budget are right.
+
+### What the live passes changed
+
+- Oracles that rejected correct answers: a polite denial ("unable to refund"), a short
+  list returned as objects, a synthesis that arrived as prose, a legitimate QA bounce.
+- Scenarios that were genuinely ambiguous: a "wrong fit" return that reads as change of
+  mind; which of two duplicate claims is *the* duplicate; a mitigation that was valid but
+  not the one the oracle expected.
+- Formation contracts the model did not keep by habit: naming the next speaker in a group
+  chat, unescaped quotes inside JSON, prose around JSON. Members now answer in canonical
+  JSON with one bounded repair, and the coordinator keeps speaker selection.
+
+### Findings about the runtime, recorded for follow-up
+
+- A profile-less session clones the `default` profile, so a sibling provider's gateway,
+  context window and budget can travel with a provider switch. The flash profile avoids
+  it here; the structural fix is tracked in the agent-service plan.
+- `SessionConfig.max_iterations` and `tool_budget` did not reach the task tracker on this
+  path (it reported 500/50); the loop itself stayed bounded.
+- Resuming a paused team run from a new coordinator in the same asyncio task can inherit a
+  handled cancellation request and raise `CancelledError`; the harness runs each team run
+  in a fresh task.
+- `PROVIDER_INIT` logs the spec's default model (`glm-5.1`), not the session's model; no
+  runtime path uses that default, but the line misleads.
+- **Stale tool results across working directories (fixed in #2148).** A `read` of
+  `sources.md` in one sandbox returned another run's file: `ToolCache` keyed results by the
+  arguments' relative path, so the same file name anywhere shared one disk-persistent entry.
+  Capturing the exact requests showed the stale bytes arriving in the tool result, not in any
+  injected context. The cache now keys by the resolved file, and the harness disables the
+  tool cache for sandboxes. A per-run reference in every turn remains as a second guard.
+- The runtime shares one LLM response cache across sessions (`~/.victor/cache`) and reports
+  `cache_hit_rate` per turn; there is no switch to disable it for an isolated run.
+
+## Troubleshooting
+
+`team-human-in-the-loop` (or any team run) failing with `CancelledError: Member execution
+cancellation requested` points at an old `anyio`. Versions 4.2.0 and 4.3.0 can leave a
+task's cancellation counter raised after an HTTPS connect, and the team coordinator then
+refuses the rest of the run. Victor declares `anyio>=4.4.0`; check with
+`python -c "import importlib.metadata as m; print(m.version('anyio'))"`.
+
+## Design notes
+
+- **Members are small.** A member implements the framework's member contract (`id`,
+  `role`, `receive_message`, `execute_task`). The coordinator does all sequencing,
+  handoff, voting, delegation and pausing.
+- **Contracts are explicit.** A live member must answer in the JSON the formation expects;
+  a reply that breaks the contract is a failed member, never a silently empty one.
+- **No shell for the model.** When a demo needs code executed, the agent writes a file
+  and the operator side of the harness runs it under an import allow-list (static imports
+  plus a refusal of dynamic imports, `exec` and `eval`) and a time limit, then hands the
+  output back. It is a demo guard, not a sandbox: `open()` is a builtin, so it does not stop
+  file reads or writes.
+- **Scripted replies may react to the prompt.** A canned reply can be a callable of the
+  prompt, so offline runs can mirror a model whose answer depends on the evidence.

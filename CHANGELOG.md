@@ -42,6 +42,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The Textual app shows answers again. Its event loop starts tasks at once, which left the
+  default chat loop's turn waiting for ever (regression from #2141, never released).
 - Answers from Anthropic, Bedrock, DeepSeek, Mistral, Moonshot, OpenAI, Qwen, xAI and
   Z.ai arrive as the model wrote them. The old clean-up removed shell commands, JSON
   examples, tags and repeated code blocks from correct answers. Other providers keep it

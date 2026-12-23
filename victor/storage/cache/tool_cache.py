@@ -1,15 +1,47 @@
 import hashlib
 import json
+import os
 from typing import Any, Dict, Optional, Tuple
 
 from victor.storage.cache.tiered_cache import TieredCache
 from victor.storage.cache.config import CacheConfig
 
+# Arguments that name a filesystem location. They are keyed by the file they
+# identify, never by the spelling the model happened to use.
+_PATH_ARGUMENTS = frozenset({"path", "file_path", "file", "directory", "dir", "root", "target"})
+
+
+def _resolve_path(value: str) -> str:
+    """Absolute, symlink-resolved path: equal files hash equally, different files differ."""
+    try:
+        return os.path.realpath(os.path.abspath(os.path.expanduser(value)))
+    except Exception:  # noqa: BLE001 - an unresolvable spelling must never break the caller
+        return value
+
+
+def _normalize_args(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve path-like arguments against the current working directory.
+
+    A relative path such as ``notes.md`` names a different file in each working
+    directory. Without this, a result cached in one project could be replayed in
+    another that happens to use the same file name.
+    """
+    normalized = dict(args)
+    for key, value in list(normalized.items()):
+        if key in _PATH_ARGUMENTS and isinstance(value, str) and value:
+            normalized[key] = _resolve_path(value)
+    paths = normalized.get("paths")
+    if isinstance(paths, list):
+        normalized["paths"] = [
+            _resolve_path(item) if isinstance(item, str) and item else item for item in paths
+        ]
+    return normalized
+
 
 def _hash_args(args: Dict[str, Any]) -> str:
     """Create a stable hash for tool arguments."""
     try:
-        data = json.dumps(args, sort_keys=True, default=str)
+        data = json.dumps(_normalize_args(args), sort_keys=True, default=str)
     except Exception:
         data = str(args)
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
@@ -74,7 +106,8 @@ class ToolCache:
             path_values.append(args["root"])
         key_ref = f"{name}:{hashed}"
         for p in path_values:
-            self._path_index.setdefault(str(p), set()).add(key_ref)
+            if isinstance(p, str) and p:
+                self._path_index.setdefault(_resolve_path(p), set()).add(key_ref)
 
     def clear_all(self) -> None:
         """Clear all cached tool results."""
@@ -94,7 +127,7 @@ class ToolCache:
         """Invalidate cache entries associated with given paths."""
         keys_to_clear = set()
         for p in paths:
-            keys_to_clear.update(self._path_index.get(str(p), set()))
+            keys_to_clear.update(self._path_index.get(_resolve_path(p), set()))
         if not keys_to_clear:
             # fallback: clear key namespaces
             self.clear_namespaces(list(self.allowlist))
@@ -104,7 +137,7 @@ class ToolCache:
                 ns, key = full_key.split(":", 1)
                 self.cache.delete(key, namespace=ns)
         for p in paths:
-            self._path_index.pop(str(p), None)
+            self._path_index.pop(_resolve_path(p), None)
 
     def invalidate_by_tool(self, tool_name: str) -> None:
         """Invalidate all cached results for a specific tool.

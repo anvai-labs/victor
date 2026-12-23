@@ -736,6 +736,33 @@ clones the `default` profile, including any `gateway` extra it carries, so that
 gateway can travel with the switch. `--lib-mode` overrides it; the structural fix
 is tracked in the agent-service plan.
 
+### Thinking and the reply budget
+
+GLM-5.x models on Z.AI reason by default, and reasoning tokens count against
+`max_tokens`. A small budget can therefore be exhausted before the model writes any
+visible answer. Two controls apply:
+
+- `max_tokens` on the profile is the session's budget and is honored on every path.
+- `disable_thinking: true` as a profile extra sends the API's explicit off switch:
+
+```yaml
+profiles:
+  zai-glm53-flash-direct:
+    provider: zai
+    model: glm-5.3-flash
+    max_tokens: 32768
+    disable_thinking: true
+```
+
+A request that enables thinking explicitly still wins over the profile default. Without
+either setting the API default applies.
+
+On the Sandhi transport the switch is sent only when the model's Sandhi descriptor
+declares configurable thinking; otherwise Victor warns once and the API default applies,
+because the binding rejects the intent for models it does not know that way. Models that
+reason by default but are not yet declared configurable in the Sandhi catalog therefore
+need a catalog update before `disable_thinking` takes effect on the runtime path.
+
 ### Provider Switching
 
 Switch models mid-conversation without losing context:
