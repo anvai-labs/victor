@@ -5,13 +5,19 @@
 
 """Tests for GEPA v2 service, tier manager, and strategy adapter."""
 
+import asyncio
+import gc
+import time
+import weakref
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from victor.config.gepa_settings import GEPASettings
-from victor.framework.rl.gepa_service import GEPAService
+from victor.framework.rl.gepa_service import GEPAService, _get_background_loop
 from victor.framework.rl.gepa_tier_manager import GEPATierManager
+from victor.providers.zai_provider import ZAIProvider
 
 
 class TestGEPAService:
@@ -72,6 +78,315 @@ class TestGEPAService:
         result = GEPAService._strip_thinking(text)
         assert "internal reasoning" not in result
         assert "Actual output" in result
+
+
+class _RecordingProvider:
+    """Records each chat call's kwargs and answers the reasoning-effort capability query."""
+
+    def __init__(
+        self,
+        content="Better prompt guidance.",
+        *,
+        efforts=(),
+        query=True,
+        query_error=None,
+        query_delay=0.0,
+    ):
+        self.calls = []
+        self.queries = []
+        self._content = content
+        if query:
+
+            async def supports_reasoning_effort_async(model=None, *, effort=None):
+                self.queries.append(effort)
+                if query_delay:
+                    await asyncio.sleep(query_delay)
+                if query_error is not None:
+                    raise query_error
+                return effort in efforts
+
+            self.supports_reasoning_effort_async = supports_reasoning_effort_async
+
+    async def chat(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(content=self._content)
+
+
+class TestGEPAMutationReasoningEffort:
+    """The rewrite asks for a low reasoning effort when the model advertises one.
+
+    Without an intent a reasoning model runs at its default effort (glm-5.3: max),
+    reasoning counts against max_tokens, and the reply is cut off before its
+    first word; a larger budget only buys more reasoning.
+    """
+
+    @staticmethod
+    def _service(provider):
+        return GEPAService(provider=provider, model="test-model", tier="balanced")
+
+    def test_mutate_asks_for_a_low_effort_the_model_advertises(self):
+        provider = _RecordingProvider(efforts=("low", "high", "max"))
+
+        self._service(provider).mutate("old text", "reflection", "TEST")
+
+        assert provider.queries == ["low"]
+        assert provider.calls[0]["thinking"] == {"enabled": True, "effort": "low"}
+
+    def test_mutate_sends_no_effort_the_model_does_not_advertise(self):
+        provider = _RecordingProvider(efforts=("medium", "high"))
+
+        self._service(provider).mutate("old text", "reflection", "TEST")
+
+        assert "thinking" not in provider.calls[0]
+
+    def test_mutate_sends_no_effort_to_a_provider_without_the_capability(self):
+        provider = _RecordingProvider(query=False)
+
+        result = self._service(provider).mutate("old text", "reflection", "TEST")
+
+        assert result == "Better prompt guidance."
+        assert "thinking" not in provider.calls[0]
+
+    def test_a_failed_capability_lookup_does_not_stop_the_mutation(self):
+        provider = _RecordingProvider(
+            efforts=("low",), query_error=RuntimeError("catalog unreachable")
+        )
+
+        result = self._service(provider).mutate("old text", "reflection", "TEST")
+
+        assert result == "Better prompt guidance."
+        assert "thinking" not in provider.calls[0]
+
+    def test_the_capability_is_asked_once_per_provider_and_model(self):
+        provider = _RecordingProvider(efforts=("low", "max"))
+        service = self._service(provider)
+
+        service.mutate("old text", "reflection", "TEST")
+        service.mutate("old text", "other reflection", "TEST")
+
+        assert provider.queries == ["low"]
+        assert [call["thinking"] for call in provider.calls] == [
+            {"enabled": True, "effort": "low"},
+            {"enabled": True, "effort": "low"},
+        ]
+
+    def test_reflect_keeps_the_models_default_reasoning(self):
+        """Reflection is analysis; its reasoning is what the mutation is built on."""
+        provider = _RecordingProvider(efforts=("low", "max"))
+
+        self._service(provider).reflect("traces here", "TEST_SECTION", "current text")
+
+        assert provider.queries == []
+        assert "thinking" not in provider.calls[0]
+
+    def test_a_failover_resolves_the_effort_for_the_replacement_provider(self):
+        """A rotation can hand over the same model name on another provider."""
+        first = _RecordingProvider(efforts=("low",))
+        second = _RecordingProvider(efforts=("high",))
+
+        async def throttled(**kwargs):
+            first.calls.append(kwargs)
+            raise RuntimeError("rate limited (429)")
+
+        first.chat = throttled
+        service = GEPAService(
+            provider=first,
+            model="test-model",
+            tier="balanced",
+            failover=lambda model, error: (second, "test-model"),
+        )
+
+        result = service.mutate("old text", "reflection", "TEST")
+
+        assert result == "Better prompt guidance."  # the replacement answered
+        assert first.queries == ["low"] and second.queries == ["low"]
+        assert first.calls[0]["thinking"] == {"enabled": True, "effort": "low"}
+        assert "thinking" not in second.calls[0]  # asked anew, not inherited
+
+    def test_a_replaced_provider_is_not_pinned_by_the_cache(self):
+        first = _RecordingProvider(efforts=("low",))
+        second = _RecordingProvider(efforts=("high",))
+
+        async def throttled(**kwargs):
+            raise RuntimeError("rate limited (429)")
+
+        first.chat = throttled
+        service = GEPAService(
+            provider=first,
+            model="test-model",
+            tier="balanced",
+            failover=lambda model, error: (second, "test-model"),
+        )
+        service.mutate("old text", "reflection", "TEST")
+        replaced = weakref.ref(first)
+
+        del first, throttled
+        gc.collect()
+
+        assert replaced() is None  # the provider it replaced was released
+        assert len(service._thinking_intents) == 1  # and took its entry with it
+
+    def test_an_empty_answer_escalates_with_the_same_intent_then_asks_the_replacement(self):
+        """Empty at both budgets fails over to a peer, which is asked anew."""
+        first = _RecordingProvider(content="", efforts=("low",))
+        second = _RecordingProvider(efforts=("high",))
+        service = GEPAService(
+            provider=first,
+            model="test-model",
+            tier="balanced",
+            failover=lambda model, error: (second, "test-model"),
+        )
+
+        result = service.mutate("old text", "reflection", "TEST")
+
+        assert result == "Better prompt guidance."
+        assert [call["thinking"] for call in first.calls] == [
+            {"enabled": True, "effort": "low"},
+            {"enabled": True, "effort": "low"},
+        ]
+        assert second.queries == ["low"] and "thinking" not in second.calls[0]
+
+    def test_a_failed_lookup_is_asked_again_next_time(self):
+        """One transient failure must not silence the rewrite for the rest of a run."""
+        provider = _RecordingProvider(efforts=("low",))
+        answers = [RuntimeError("catalog unreachable"), True]
+
+        async def supports_reasoning_effort_async(model=None, *, effort=None):
+            provider.queries.append(effort)
+            answer = answers[len(provider.queries) - 1]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        provider.supports_reasoning_effort_async = supports_reasoning_effort_async
+        service = self._service(provider)
+
+        service.mutate("old text", "reflection", "TEST")
+        service.mutate("old text", "other reflection", "TEST")
+
+        assert provider.queries == ["low", "low"]
+        assert "thinking" not in provider.calls[0]
+        assert provider.calls[1]["thinking"] == {"enabled": True, "effort": "low"}
+
+    def test_a_timed_out_lookup_sends_no_intent_and_the_rewrite_still_runs(self):
+        provider = _RecordingProvider(efforts=("low",), query_delay=1.0)
+        service = GEPAService(
+            provider=provider, model="test-model", tier="balanced", capability_timeout_s=0.05
+        )
+
+        result = service.mutate("old text", "reflection", "TEST")
+
+        assert result == "Better prompt guidance."
+        assert "thinking" not in provider.calls[0]
+        service.mutate("old text", "other reflection", "TEST")
+        assert provider.queries == ["low", "low"]  # a timeout is not an answer; asked again
+
+    def test_the_intent_reaches_the_wire_through_the_real_provider_class(self):
+        """Bound to the provider's real query and catalog, not to a hand-written look-alike."""
+        provider = ZAIProvider(api_key="synthetic", base_url="https://api.z.ai/api/coding/paas/v4")
+        model = "glm-5.3"
+        if not provider.supports_reasoning_effort(model):
+            pytest.skip("the installed catalog advertises no reasoning effort for this model")
+        returned = []
+        real_query = provider.supports_reasoning_effort_async
+
+        async def query(m=None, *, effort=None):
+            returned.append(await real_query(m, effort=effort))
+            return returned[-1]
+
+        calls = []
+
+        async def chat(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(content="Better prompt guidance.")
+
+        provider.supports_reasoning_effort_async = query
+        provider.chat = chat
+
+        GEPAService(provider=provider, model=model, tier="balanced").mutate("old", "r", "T")
+
+        assert returned == [True]  # the real method took the call and said yes
+        assert calls[0]["thinking"] == {"enabled": True, "effort": "low"}
+
+    def test_the_same_provider_under_another_model_is_asked_again(self):
+        provider = _RecordingProvider(efforts=("low", "max"))
+
+        async def throttled(**kwargs):
+            raise RuntimeError("rate limited (429)")
+
+        provider.chat = throttled
+        service = GEPAService(
+            provider=provider,
+            model="test-model",
+            tier="balanced",
+            failover=lambda model, error: (provider, "second-model"),
+        )
+
+        service.mutate("old text", "reflection", "TEST")
+
+        assert provider.queries == ["low", "low"]
+
+    def test_a_provider_that_cannot_be_referenced_weakly_is_asked_every_time(self):
+        class Slotted:
+            __slots__ = ("calls", "queries")  # no __weakref__: the cache cannot hold it
+
+            def __init__(self):
+                self.calls = []
+                self.queries = []
+
+            async def supports_reasoning_effort_async(self, model=None, *, effort=None):
+                self.queries.append(effort)
+                return True
+
+            async def chat(self, **kwargs):
+                self.calls.append(kwargs)
+                return SimpleNamespace(content="Better prompt guidance.")
+
+        provider = Slotted()
+        service = GEPAService(provider=provider, model="test-model", tier="balanced")
+
+        service.mutate("old text", "reflection", "TEST")
+        service.mutate("old text", "other reflection", "TEST")
+
+        assert provider.queries == ["low", "low"]
+        assert all(
+            call["thinking"] == {"enabled": True, "effort": "low"} for call in provider.calls
+        )
+
+    def test_a_qwen_model_gets_the_intent_or_the_prefix_never_both(self):
+        """The /no_think prefix was the only off switch before the intent existed."""
+        intent_provider = _RecordingProvider(efforts=("low",))
+        plain_provider = _RecordingProvider(query=False)
+
+        GEPAService(provider=intent_provider, model="qwen3-max").mutate("old", "reflection", "T")
+        GEPAService(provider=plain_provider, model="qwen3-max").mutate("old", "reflection", "T")
+
+        assert intent_provider.calls[0]["thinking"] == {"enabled": True, "effort": "low"}
+        assert not intent_provider.calls[0]["messages"][1].content.startswith("/no_think")
+        assert "thinking" not in plain_provider.calls[0]
+        assert plain_provider.calls[0]["messages"][1].content.startswith("/no_think")
+
+
+class TestBackgroundLoop:
+    def test_a_timed_out_call_is_cancelled_not_left_running(self):
+        """The bound is on the work, not only on the wait: the loop is shared."""
+        outcome = []
+
+        async def slow():
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                outcome.append("cancelled")
+                raise
+
+        with pytest.raises(TimeoutError):
+            _get_background_loop().run(slow(), timeout=0.05)
+
+        for _ in range(100):
+            if outcome:
+                break
+            time.sleep(0.02)
+        assert outcome == ["cancelled"]
 
 
 class TestGEPATierManager:

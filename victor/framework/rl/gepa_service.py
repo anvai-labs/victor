@@ -15,7 +15,8 @@ import asyncio
 import logging
 import re
 import threading
-from typing import Any, Callable, Optional, Protocol, Tuple
+import weakref
+from typing import Any, Callable, Dict, Optional, Protocol, Tuple
 
 from victor.framework.rl.mutator_rotation import is_worth_another_provider
 
@@ -39,6 +40,22 @@ REASONING_TOKEN_BUDGET = 16384
 # 120s deadline would abort the retry before it answered, turning the escalation
 # into a slower way to fail.
 REASONING_TIMEOUT_S = 420.0
+
+# The rewrite asks for this effort when the model advertises it. A reasoning
+# model otherwise runs at its default effort, and that default can be "max":
+# glm-5.3 spent a whole budget on reasoning and was cut off before its first
+# word, at 8192 tokens and again at the 16384 the retry above allows, so the
+# larger budget bought only more reasoning. At a low effort the same prompt
+# returns a full rewrite in seconds. Reflection keeps the model's default: its
+# reasoning is the analysis the rewrite is built on.
+MUTATION_REASONING_EFFORT = "low"
+
+# Asking the provider whether the model advertises that effort is a metadata
+# lookup that precedes the call. In gateway mode it can refresh a token first
+# and fetch a catalog: a 20 s refresh, then a request whose connect, write and
+# read phases are each bounded at 5 s. The budget covers that whole chain with
+# room to spare, so the answer is not cut off as it arrives.
+CAPABILITY_LOOKUP_TIMEOUT_S = 40.0
 
 
 class _EmptyResponse(RuntimeError):
@@ -68,7 +85,13 @@ class _BackgroundLoop:
 
     def run(self, coro: Any, timeout: Optional[float] = None) -> Any:
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
-        return future.result(timeout=timeout)
+        try:
+            return future.result(timeout=timeout)
+        except TimeoutError:
+            # Bound the work, not only the wait: the loop is shared, and a call
+            # abandoned here would otherwise keep running beside the next one.
+            future.cancel()
+            raise
 
 
 _GEPA_LOOP: Optional[_BackgroundLoop] = None
@@ -181,6 +204,7 @@ class GEPAService:
         max_tokens: int = 1000,
         failover: Optional[MutatorFailover] = None,
         max_failovers: int = 3,
+        capability_timeout_s: float = CAPABILITY_LOOKUP_TIMEOUT_S,
     ):
         self._provider = provider
         self._model = model
@@ -190,9 +214,66 @@ class GEPAService:
         self._max_tokens = max_tokens
         self._failover = failover
         self._max_failovers = max(0, max_failovers)
+        self._capability_timeout_s = capability_timeout_s
+        # Keyed by the provider object, weakly: a provider that a failover
+        # replaces takes its entry with it instead of being pinned here.
+        self._thinking_intents: "weakref.WeakKeyDictionary[Any, Dict[str, dict]]" = (
+            weakref.WeakKeyDictionary()
+        )
 
     def get_tier(self) -> str:
         return self._tier
+
+    def _mutation_thinking_kwargs(self) -> dict:
+        """The reasoning intent for the rewrite, resolved once per provider and model.
+
+        Only an answer is kept. A lookup that failed or timed out is asked again
+        next time, so one transient failure does not silence the rewrite for the
+        rest of a run. An answer of no is final for the run, including one the
+        provider gave because it could not find out: a failed catalog discovery
+        in gateway mode is swallowed there and reported as no. A provider that
+        cannot be referenced weakly is asked every time rather than pinned.
+        """
+        try:
+            known = self._thinking_intents.get(self._provider)
+            weak = True
+        except TypeError:
+            known, weak = None, False
+        if known is not None and self._model in known:
+            return known[self._model]
+        intent = self._resolve_thinking_intent()
+        if intent is not None and weak:
+            self._thinking_intents.setdefault(self._provider, {})[self._model] = intent
+        return intent or {}
+
+    def _resolve_thinking_intent(self) -> Optional[dict]:
+        """A low effort when the model's metadata advertises it, and no intent when it
+        does not. None when the provider could not say: that is not an answer.
+
+        The provider is asked, never the model name: a provider without the
+        capability query, or a model without the label, is sent exactly what it
+        was sent before.
+        """
+        query = getattr(self._provider, "supports_reasoning_effort_async", None)
+        if not callable(query):
+            return {}
+        try:
+            supported = _get_background_loop().run(
+                query(self._model, effort=MUTATION_REASONING_EFFORT),
+                timeout=self._capability_timeout_s,
+            )
+        except Exception as error:
+            # Warning: a run that sends no intent for a model that needs one
+            # returns nothing for four minutes per section, and this is why.
+            logger.warning(
+                "GEPA: could not ask for a reasoning effort for %s; sending none: %r",
+                self._model,
+                error,
+            )
+            return None
+        if supported is True:
+            return {"enabled": True, "effort": MUTATION_REASONING_EFFORT}
+        return {}
 
     def reflect(self, traces_summary: str, section_name: str, current_text: str) -> str:
         """Analyze ASI traces and produce actionable reflection.
@@ -239,7 +320,12 @@ class GEPAService:
             f"Reflection on failures:\n{reflection}\n\n"
             f"Generate the improved version (under {limit} characters):"
         )
-        result = self._call_llm(system, user_prompt, max_tokens=self._max_tokens)
+        result = self._call_llm(
+            system,
+            user_prompt,
+            max_tokens=self._max_tokens,
+            with_thinking_intent=True,
+        )
         if not result:
             # Returning the seed is the right fallback, but it must not be
             # mistaken for a mutation: whatever runs after this sees "new" text
@@ -333,6 +419,7 @@ class GEPAService:
         system_prompt: str,
         user_prompt: str,
         max_tokens: Optional[int] = None,
+        with_thinking_intent: bool = False,
     ) -> Optional[str]:
         """Call the provider, failing over to another one if this one throttles.
 
@@ -349,8 +436,13 @@ class GEPAService:
         escalations_left = 1
 
         while True:
+            # Resolved per attempt: a failover changes the provider, and the
+            # replacement may not advertise the effort the previous one did.
+            thinking = self._mutation_thinking_kwargs() if with_thinking_intent else None
             try:
-                content = self._attempt_call(system_prompt, user_prompt, budget, deadline)
+                content = self._attempt_call(
+                    system_prompt, user_prompt, budget, deadline, thinking=thinking
+                )
             except Exception as e:
                 # Warning, not debug. This masqueraded as a strategy problem for
                 # two full runs because "rate limited (429)" was only visible at
@@ -430,13 +522,14 @@ class GEPAService:
         user_prompt: str,
         max_tokens: Optional[int],
         timeout_s: Optional[float] = None,
+        thinking: Optional[dict] = None,
     ) -> Optional[str]:
         """One provider call. Raises on transport failure; None means no content."""
         from victor.providers.base import Message
 
-        # Suppress thinking for Qwen models
+        # Suppress thinking for Qwen models that cannot be asked for an effort
         effective_user = user_prompt
-        if "qwen" in self._model.lower():
+        if "qwen" in self._model.lower() and not thinking:
             effective_user = f"/no_think\n{user_prompt}"
 
         messages = [
@@ -450,6 +543,7 @@ class GEPAService:
                 model=self._model,
                 max_tokens=max_tokens or self._max_tokens,
                 temperature=0.7,
+                **({"thinking": dict(thinking)} if thinking else {}),
             ),
             timeout=timeout_s or self._timeout_s,
         )
