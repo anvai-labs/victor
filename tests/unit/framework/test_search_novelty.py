@@ -93,7 +93,7 @@ def test_eight_files_over_many_searches_saturates():
 
 
 def test_config_tunes_force_complete_timing():
-    t = SearchNoveltyTracker(NoveltyConfig(consecutive_low_novelty_limit=2, min_search_turns=1))
+    t = SearchNoveltyTracker(config=NoveltyConfig(consecutive_low_novelty_limit=2, min_search_turns=1))
     t.record_turn(_same_five())  # turn 1 (warm-up, min_search_turns=1)
     t.record_turn(_same_five())  # turn 2: low #1
     assert t.record_turn(_same_five()).should_force_complete  # turn 3: low #2 -> force (limit=2)
