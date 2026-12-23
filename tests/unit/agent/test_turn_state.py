@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from victor.agent.search_novelty import NoveltyConfig, NoveltyHistory, SearchNoveltyTracker
 from victor.agent.turn_policy import (
+    MAX_ALL_BLOCKED,
     ContentRepetitionDetector,
     PlateauDetector,
     PlateauHistory,
@@ -19,6 +20,7 @@ from victor.agent.turn_policy import (
     SpinDetector,
     SpinDetectorConfig,
     SpinHistory,
+    SpinState,
     TurnEvaluationController,
     TurnObservation,
     TurnState,
@@ -79,6 +81,27 @@ def _shell(turn, content="Running the tests."):
     )
 
 
+def _use(turn, tool, *, call=None, blocked=False, content="", limit=20):
+    """A turn that made one call; ``call`` defaults to one no other turn makes."""
+    return TurnObservation(
+        content=content,
+        productive_count=0 if blocked else 1,
+        has_tool_calls=True,
+        all_blocked=blocked,
+        tool_names={tool},
+        tool_count=1,
+        tool_signatures={call or f"{tool}:{turn}"},
+        iteration=turn,
+        max_iterations=limit,
+    )
+
+
+def _similar(turn):
+    """Shares eight of twelve words with another turn's text: alike, but no near-duplicate."""
+    shared = "checking whether parser handles nested quotes inside comments"
+    return f"{shared} first{turn} second{turn}"
+
+
 def _idle(turn, content):
     return TurnObservation(content=content, iteration=turn, max_iterations=8)
 
@@ -86,7 +109,8 @@ def _idle(turn, content):
 FRESH = [_search("q1", "a.py", "b.py"), _search("q2", "c.py", "d.py")]
 SEEN = [_search("q3", "a.py", "b.py")]
 
-# (observations, the nudge kinds and stop reasons they must produce)
+# (observations, the nudge kinds and stop reasons they must produce). Between them the runs depend
+# on every remembered field; see test_forgetting_any_field_changes_what_is_decided.
 RUNS = {
     "search-saturation": (
         # Short answers, so that "enough findings and an answer" cannot end the run first.
@@ -133,24 +157,87 @@ RUNS = {
         set(),
         {"content_repetition"},
     ),
+    "repeated-short-answer": (
+        [_use(turn, "edit", content="All of the tests pass now.") for turn in (1, 2, 3)],
+        set(),
+        {"content_repetition"},
+    ),
+    "similar-answers": (
+        [_use(turn, "edit", content=_similar(turn)) for turn in (1, 2, 3)],
+        set(),
+        {"content_repetition"},
+    ),
+    "answered-early": (
+        [
+            _look(1, FRESH),
+            _look(2, FRESH, SHORT[1]),
+            _look(3, SEEN, SHORT[2]),
+            _look(4, SEEN, SHORT[3]),
+        ],
+        set(),
+        {"fulfilled"},
+    ),
+    "same-call": ([_use(turn, "shell", call="shell:same") for turn in (1, 2, 3)], set(), set()),
+    "all-blocked": (
+        [_use(turn, "shell", blocked=True) for turn in range(1, MAX_ALL_BLOCKED + 1)],
+        {"different_tools", "plateau"},
+        set(),
+    ),
+    "only-reading": ([_use(turn, "read") for turn in range(1, 6)], {"code_search"}, set()),
+    "reading-after-a-search": (
+        [_use(1, "code_search")] + [_use(turn, "read") for turn in range(2, 7)],
+        set(),
+        set(),
+    ),
 }
+
+# The runs that end because of the spin state, which the loop reads next to the decision.
+SPUN_OUT = {"same-call", "all-blocked", "spin-plateau-budget"}
+
+FIELDS = [
+    f"{section}.{name}"
+    for section, history in (
+        ("spin", SpinHistory),
+        ("content_repetition", RepetitionHistory),
+        ("plateau", PlateauHistory),
+        ("search_novelty", NoveltyHistory),
+    )
+    for name in history.model_fields
+] + ["best_content_len"]
 
 
 def _kinds(decisions):
-    return {decision.nudge_kind for decision in decisions if decision.nudge_kind}
+    return {decision.nudge_kind for decision, _ in decisions if decision.nudge_kind}
 
 
 def _stops(decisions):
-    return {decision.stop_reason for decision in decisions if decision.stop}
+    return {decision.stop_reason for decision, _ in decisions if decision.stop}
 
 
-def _run(observations, *, continue_from_saved, record_spin):
-    """Decide every turn, optionally rebuilding everything from the saved state first."""
+def _forget(state, field):
+    """``state`` with one remembered field back at its starting value."""
+    empty = TurnEvaluationController().snapshot()
+    section, _, name = field.rpartition(".")
+    if not section:
+        return state.model_copy(update={name: getattr(empty, name)})
+    start = getattr(getattr(empty, section), name)
+    return state.model_copy(
+        update={section: getattr(state, section).model_copy(update={name: start})}
+    )
+
+
+def _run(observations, *, continue_from_saved, record_spin, forget=None):
+    """Decide every turn, optionally rebuilding everything from the saved state first.
+
+    Returns each turn's decision with its spin state, and the state saved after it.
+    """
     controller = TurnEvaluationController()
     decisions, states = [], []
     for observation in observations:
         if continue_from_saved:
-            saved = controller.snapshot()
+            saved = TurnState.model_validate_json(controller.snapshot().model_dump_json())
+            if forget:
+                saved = _forget(saved, forget)
             spin = SpinDetector(
                 config=controller.spin_detector.config,
                 **saved.spin.model_dump(),
@@ -172,16 +259,35 @@ def _run(observations, *, continue_from_saved, record_spin):
                 tool_count=observation.tool_count,
                 tool_signatures=observation.tool_signatures,
             )
-        decisions.append(controller.evaluate(observation, record_spin=record_spin))
+        decision = controller.evaluate(observation, record_spin=record_spin)
+        decisions.append((decision, controller.spin_detector.state))
         states.append(controller.snapshot())
     return decisions, states
 
 
-def test_the_runs_reach_every_decision():
-    for observations, nudges, stops in RUNS.values():
-        decisions, _ = _run(observations, continue_from_saved=False, record_spin=True)
-        assert _kinds(decisions) == nudges
-        assert _stops(decisions) == stops
+@pytest.mark.parametrize("name", sorted(RUNS))
+def test_the_runs_reach_the_decisions_they_list(name):
+    observations, nudges, stops = RUNS[name]
+
+    decisions, _ = _run(observations, continue_from_saved=False, record_spin=True)
+
+    assert _kinds(decisions) == nudges
+    assert _stops(decisions) == stops
+    assert (SpinState.TERMINATED in {spin for _, spin in decisions}) == (name in SPUN_OUT)
+
+
+@pytest.mark.parametrize("field", FIELDS)
+def test_forgetting_any_field_changes_what_is_decided(field):
+    """So a detector that kept such a value outside its state would be caught below."""
+    changed = [
+        name
+        for name, (observations, _, _) in RUNS.items()
+        if _run(observations, continue_from_saved=True, record_spin=True, forget=field)[0]
+        != _run(observations, continue_from_saved=False, record_spin=True)[0]
+    ]
+
+    # Nothing decides on the total number of calls; it is only reported.
+    assert bool(changed) == (field != "spin.total_tool_calls")
 
 
 @pytest.mark.parametrize("record_spin", [True, False], ids=["controller-records", "loop-records"])
@@ -248,18 +354,41 @@ def test_state_round_trips_through_json():
     assert loaded.content_repetition.repetition_count >= 1
 
 
-def test_signatures_recorded_as_tuples_are_saved_as_sets():
-    """The loop hands the detector whatever the turn result holds, tuples included."""
+@pytest.mark.parametrize("container", [set, frozenset, tuple, list])
+def test_repeated_calls_are_noticed_after_a_restore_whatever_held_them(container):
+    controller = TurnEvaluationController()
+    states = []
+    for _ in range(3):
+        controller.restore(controller.snapshot())
+        states.append(
+            controller.spin_detector.record_turn(
+                has_tool_calls=True, tool_count=2, tool_signatures=container(["read:a", "b"])
+            )
+        )
+
+    assert states == [SpinState.NORMAL, SpinState.NORMAL, SpinState.TERMINATED]
+
+
+def test_the_detector_does_not_keep_the_callers_own_set():
     detector = SpinDetector()
-    controller = TurnEvaluationController(spin_detector=detector)
-    detector.record_turn(
-        has_tool_calls=True, tool_names={"read"}, tool_count=1, tool_signatures=("read:a", "b")
-    )
+    signatures = {"read:a"}
+    detector.record_turn(has_tool_calls=True, tool_signatures=signatures)
 
-    saved = controller.snapshot()
+    signatures.add("read:b")
 
-    assert saved.spin.turn_signatures == [{"read:a", "b"}]
-    assert TurnState.model_validate_json(saved.model_dump_json()) == saved
+    assert detector.turn_signatures == [{"read:a"}]
+
+
+def test_json_lists_sets_in_a_fixed_order():
+    names = [f"{letter}.py" for letter in "hgfedcba"]
+    controller = TurnEvaluationController()
+    controller.evaluate(_look(1, [_search("q", *names)]), record_spin=False)
+    controller.spin_detector.record_turn(has_tool_calls=True, tool_signatures=set(names))
+
+    data = json.loads(controller.snapshot().model_dump_json())
+
+    assert data["search_novelty"]["seen_files"] == sorted(names)
+    assert data["spin"]["turn_signatures"] == [sorted(names)]
 
 
 def test_restoring_an_earlier_state_replays_the_decision_made_after_it():
@@ -298,20 +427,47 @@ def test_restore_replaces_the_memory_and_leaves_the_thresholds_alone():
     )
 
 
+def test_restoring_from_live_detectors_does_not_bring_their_thresholds():
+    donor = SpinDetector(config=SpinDetectorConfig(max_no_tool_turns=99), total_tool_calls=4)
+    controller = TurnEvaluationController()
+
+    controller.restore(controller.snapshot().model_copy(update={"spin": donor}))
+
+    assert controller.spin_detector.total_tool_calls == 4
+    assert (
+        controller.spin_detector.config.max_no_tool_turns == SpinDetectorConfig().max_no_tool_turns
+    )
+
+
 @pytest.mark.parametrize(
     "change",
     [
         {"schema_version": "victor.turn.state.v2"},
         {"iteration": 4},
         {"spin": {"total_tool_calls": "many"}},
+        {"spin": {"total_tool_calls": "7"}},
+        {"spin": {"total_tool_calls": -1}},
+        {"spin": {"has_used_code_search": "yes"}},
+        {"spin": {"config": {}}},
+        {"best_content_len": True},
         {"search_novelty": {"seen_files": "a.py"}},
     ],
 )
 def test_state_that_does_not_match_the_schema_is_refused(change):
-    saved = TurnState().model_dump()
+    saved = json.loads(TurnEvaluationController().snapshot().model_dump_json())
+    TurnState.model_validate_json(json.dumps(saved))
 
     with pytest.raises(ValidationError):
-        TurnState.model_validate({**saved, **change})
+        TurnState.model_validate_json(json.dumps({**saved, **change}))
+
+
+@pytest.mark.parametrize("part", sorted(TurnState.model_fields))
+def test_state_with_a_missing_part_is_refused(part):
+    saved = json.loads(TurnEvaluationController().snapshot().model_dump_json())
+    del saved[part]
+
+    with pytest.raises(ValidationError):
+        TurnState.model_validate_json(json.dumps(saved))
 
 
 @pytest.mark.parametrize(

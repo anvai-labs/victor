@@ -34,10 +34,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Set, Tuple, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_serializer
 
 from victor.agent.action_authorizer import ActionIntent
 from victor.agent.search_novelty import (
+    Count,
     NoveltyHistory,
     SearchNoveltyTracker,
     synthesize_nudge_message,
@@ -122,23 +123,31 @@ def _remembered(detector: BaseModel, history: type[_H]) -> _H:
     return history(**{name: getattr(detector, name) for name in history.model_fields})
 
 
-def _remind(detector: BaseModel, history: _History) -> None:
-    """Make ``detector`` remember exactly ``history``. Its thresholds are left alone."""
-    copy = history.model_copy(deep=True)
-    for name in type(history).model_fields:
+def _remind(detector: BaseModel, history: type[BaseModel], remembered: BaseModel) -> None:
+    """Make ``detector`` remember exactly ``remembered``. Its thresholds are left alone.
+
+    ``history`` names the fields to copy. ``remembered`` may itself be a detector, whose
+    thresholds must not come along.
+    """
+    copy = remembered.model_copy(deep=True)
+    for name in history.model_fields:
         setattr(detector, name, getattr(copy, name))
 
 
 class SpinHistory(_History):
     """What :class:`SpinDetector` remembers between turns."""
 
-    consecutive_no_tool_turns: int = 0
-    consecutive_all_blocked: int = 0
-    consecutive_read_only_turns: int = 0
-    total_tool_calls: int = 0
-    has_used_code_search: bool = False
+    consecutive_no_tool_turns: Count = 0
+    consecutive_all_blocked: Count = 0
+    consecutive_read_only_turns: Count = 0
+    total_tool_calls: Count = 0
+    has_used_code_search: StrictBool = False
     turn_signatures: List[Set[str]] = Field(default_factory=list)
-    repetition_count: int = 0
+    repetition_count: Count = 0
+
+    @field_serializer("turn_signatures", when_used="json")
+    def _in_a_fixed_order(self, turns: List[Set[str]]) -> List[List[str]]:
+        return [sorted(signatures) for signatures in turns]
 
 
 class SpinDetector(SpinHistory):
@@ -220,10 +229,12 @@ class SpinDetector(SpinHistory):
 
             # Check for repetition across turns
             if tool_signatures:
+                # A set of our own: callers may pass any container and keep using it.
+                signatures = set(tool_signatures)
                 # Compare with previous turns
                 is_repetitive = False
                 for prev_signatures in self.turn_signatures[-2:]:  # Check last 2 turns
-                    if tool_signatures == prev_signatures:
+                    if signatures == prev_signatures:
                         is_repetitive = True
                         break
 
@@ -232,7 +243,7 @@ class SpinDetector(SpinHistory):
                 else:
                     self.repetition_count = 0
 
-                self.turn_signatures.append(tool_signatures)
+                self.turn_signatures.append(signatures)
                 if len(self.turn_signatures) > 10:
                     self.turn_signatures.pop(0)
         else:
@@ -587,7 +598,7 @@ class RepetitionHistory(_History):
     """What :class:`ContentRepetitionDetector` remembers between turns."""
 
     content_hashes: List[str] = Field(default_factory=list)
-    repetition_count: int = 0
+    repetition_count: Count = 0
     previous_content: str = ""
 
 
@@ -697,7 +708,7 @@ class PlateauDetector(PlateauHistory):
         self.scores = []
 
 
-TURN_STATE_SCHEMA_VERSION = "victor.turn.state.v1"
+TURN_STATE_SCHEMA_VERSION: Literal["victor.turn.state.v1"] = "victor.turn.state.v1"
 
 
 class TurnState(_History):
@@ -706,15 +717,19 @@ class TurnState(_History):
     A decision depends only on this, the turn's observation and the thresholds.
     :meth:`TurnEvaluationController.snapshot` and :meth:`TurnEvaluationController.restore`
     move it in and out of a controller, so a run continued later, or in another process,
-    decides the same way.
+    decides the same way. Every part is required: a missing version or section is refused
+    rather than read as an empty memory.
+
+    It holds the previous answer and recent tool arguments word for word, which may include
+    secrets. Filter it before writing it anywhere a turn record would be filtered.
     """
 
-    schema_version: Literal["victor.turn.state.v1"] = TURN_STATE_SCHEMA_VERSION
-    spin: SpinHistory = Field(default_factory=SpinHistory)
-    content_repetition: RepetitionHistory = Field(default_factory=RepetitionHistory)
-    plateau: PlateauHistory = Field(default_factory=PlateauHistory)
-    search_novelty: NoveltyHistory = Field(default_factory=NoveltyHistory)
-    best_content_len: int = 0
+    schema_version: Literal["victor.turn.state.v1"]
+    spin: SpinHistory
+    content_repetition: RepetitionHistory
+    plateau: PlateauHistory
+    search_novelty: NoveltyHistory
+    best_content_len: Count
 
 
 @dataclass(frozen=True)
@@ -826,6 +841,7 @@ class TurnEvaluationController:
     def snapshot(self) -> TurnState:
         """Copy everything this controller remembers, as plain data."""
         return TurnState(
+            schema_version=TURN_STATE_SCHEMA_VERSION,
             spin=_remembered(self.spin_detector, SpinHistory),
             content_repetition=_remembered(self.content_repetition, RepetitionHistory),
             plateau=_remembered(self.plateau, PlateauHistory),
@@ -835,10 +851,10 @@ class TurnEvaluationController:
 
     def restore(self, state: TurnState) -> None:
         """Forget the current run and remember ``state`` instead. Thresholds do not change."""
-        _remind(self.spin_detector, state.spin)
-        _remind(self.content_repetition, state.content_repetition)
-        _remind(self.plateau, state.plateau)
-        _remind(self.search_novelty, state.search_novelty)
+        _remind(self.spin_detector, SpinHistory, state.spin)
+        _remind(self.content_repetition, RepetitionHistory, state.content_repetition)
+        _remind(self.plateau, PlateauHistory, state.plateau)
+        _remind(self.search_novelty, NoveltyHistory, state.search_novelty)
         self._best_content_len = state.best_content_len
 
     @classmethod

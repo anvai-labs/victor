@@ -30,9 +30,12 @@ tool service), so both the headless and streaming loops can share one tracker vi
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Set
+from typing import Annotated, Any, Dict, List, Optional, Set
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
+
+Count = Annotated[int, Field(strict=True, ge=0)]
+"""A saved counter. Text, booleans and negative numbers are refused, not converted."""
 
 _SEARCH_TOOLS = frozenset({"code_search", "semantic_code_search", "grep", "search"})
 
@@ -95,8 +98,12 @@ class NoveltyHistory(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     seen_files: Set[str] = Field(default_factory=set)
-    consecutive_low: int = 0
-    search_turns: int = 0
+    consecutive_low: Count = 0
+    search_turns: Count = 0
+
+    @field_serializer("seen_files", when_used="json")
+    def _in_a_fixed_order(self, files: Set[str]) -> List[str]:
+        return sorted(files)
 
 
 class SearchNoveltyTracker(NoveltyHistory):

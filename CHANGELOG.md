@@ -35,7 +35,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - What the chat loop's turn decision remembers about a run is now one typed, serialisable
   object (`TurnState`): the spin, content-repetition, plateau and search-novelty history.
-  A run continued from a saved state decides the same way. This changes no behaviour; it is
+  A run continued from a saved state decides the same way. The loop behaves as before;
+  `SearchNoveltyTracker` now takes its thresholds by keyword only (`config=`). This is
   the first step of the shared-core plan ([FEP-0052](feps/fep-0052-shared-rust-core.md)).
 - Black, Ruff and MyPy are pinned in one place. CI now installs Black through
   `scripts/ci/release_contract.py black` (26.10.1; the workflow carried a separate,
