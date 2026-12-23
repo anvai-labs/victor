@@ -3818,7 +3818,7 @@ class AgenticLoop(TopologyPlanningMixin):
                 authority = TerminationAuthority.for_state(state)
                 spin_decision = authority.spin_decision(
                     consecutive_all_blocked=self.spin_detector.consecutive_all_blocked,
-                    repetition_count=getattr(self.spin_detector, "_repetition_count", 0),
+                    repetition_count=getattr(self.spin_detector, "repetition_count", 0),
                     consecutive_no_tool_turns=self.spin_detector.consecutive_no_tool_turns,
                     repetition_threshold=getattr(self.spin_detector, "REPETITION_THRESHOLD", 3),
                 )
