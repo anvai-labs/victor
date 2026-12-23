@@ -87,6 +87,7 @@ class ProviderLogger:
         key_source: Optional[str],
         non_interactive: bool,
         config: Dict[str, Any],
+        model_source: Optional[str] = None,
     ):
         """
         Log provider initialization.
@@ -96,13 +97,24 @@ class ProviderLogger:
             key_source: Where API key came from (or None)
             non_interactive: Whether running in non-interactive mode
             config: Provider configuration (sanitized)
+            model_source: Where ``model`` came from, e.g. ``"spec_default"`` when the
+                provider was built without a session model (the runtime sets the
+                model on each request); None when the model is the configured one
         """
+        # A provider built without a session model must not appear to run the
+        # spec's default: the runtime sets the model per request.
+        suffix = (
+            " (spec default; the session model is set per request)"
+            if model_source == "spec_default"
+            else ""
+        )
         self.logger.info(
-            f"PROVIDER_INIT provider={self.provider} model={model}",
+            f"PROVIDER_INIT provider={self.provider} model={model}{suffix}",
             extra={
                 "event": "PROVIDER_INIT",
                 "provider": self.provider,
                 "model": model,
+                "model_source": model_source,
                 "key_source": key_source,
                 "non_interactive": non_interactive,
                 "config": self._sanitize_config(config),

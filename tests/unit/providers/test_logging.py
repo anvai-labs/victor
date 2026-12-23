@@ -224,3 +224,29 @@ class TestStructuredLogging:
                     assert record.success is True
                     assert record.latency_ms == 5.2
                     assert "sources_attempted" in record.__dict__
+
+
+class TestProviderInitModelSource:
+    def test_a_spec_default_model_is_labelled_as_not_the_session_model(self, caplog):
+        """The runtime sets the model per request; the init log must not imply otherwise."""
+        with caplog.at_level(logging.INFO):
+            ProviderLogger("zai", "test_logger").log_provider_init(
+                model="glm-5.1",
+                key_source=None,
+                non_interactive=True,
+                config={},
+                model_source="spec_default",
+            )
+        record = next(r for r in caplog.records if getattr(r, "event", None) == "PROVIDER_INIT")
+        assert record.model == "glm-5.1" and record.model_source == "spec_default"
+        assert "spec default" in record.getMessage()
+        assert "session model" in record.getMessage()
+
+    def test_an_unlabelled_init_log_is_unchanged(self, caplog):
+        with caplog.at_level(logging.INFO):
+            ProviderLogger("deepseek", "test_logger").log_provider_init(
+                model="deepseek-chat", key_source=None, non_interactive=True, config={}
+            )
+        record = next(r for r in caplog.records if getattr(r, "event", None) == "PROVIDER_INIT")
+        assert record.model_source is None
+        assert "spec default" not in record.getMessage()

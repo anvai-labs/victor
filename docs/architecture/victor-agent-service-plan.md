@@ -600,6 +600,29 @@ edit. A mock test is not live provider or C5 evidence.
   human-in-the-loop demo went from 0/4 to 3/3 once the environment matched. Merged
   ([#2153](https://github.com/anvai-labs/victor/pull/2153), `d75d362ca`): GLM-5.4 exact-diff
   review PASS, identical squash tree.
+- **PROVIDER-sandhi-thinking-catalog — BLOCKED (cross-repo)** (owner: coding agent,
+  2026-12-23): the thinking off switch (#2149/#2150) cannot take effect on the runtime path
+  for `glm-5.3-flash` because the pinned Sandhi binding's embedded catalog is the only
+  source of model thinking descriptors. Inspected `sandhi_gateway.provider_descriptor_json("zai")`
+  in both 0.27.1 (this environment) and 0.28.0 (Victor's lock): ids are exactly
+  `glm-5.3`, `glm-4.6`, `glm-4.5-air`; `glm-5.3` declares `thinking: {supported: true,
+  effort: {low, high, max}}` without `can_disable`, and `glm-5.3-flash` is absent. The
+  binding rejects an unknown thinking intent with `400 model does not support configurable
+  thinking`, and swapping the runtime to the plain HTTP transport for this would be an
+  architecture decision, not a fix. Request for the Sandhi catalog: add `glm-5.3-flash`
+  and `can_disable: true` for the GLM-5.x entries. Until then `single-plan-build-hidden-tests`
+  stays unqualified live on the runtime (its plan turn completes; the build turn exceeds an
+  eight-minute cap under default reasoning). Unblock condition: a released binding whose
+  catalog declares both, then rerun that demo with `disable_thinking: true`.
+- **RUNTIME-init-log-and-runtime-json-repair — LOCAL_PASS** (owner: coding agent,
+  `fix/runtime-json-repair-and-init-log`, baseline `a457f87d6`): `PROVIDER_INIT` logged the
+  spec's default model (`glm-5.1`) for a provider built without a session model, which
+  misled the live review; it now labels that value as the spec default and states that the
+  session model is set per request (`model_source="spec_default"` in the structured field).
+  Runtime agents in the single-agent demos had no contract repair, so one stray quote in a
+  reply failed a whole run (seen live in the fact-check control); `Env.json_turn` gives them
+  the same single bounded repair team members get, then a hard failure. Next: exact review
+  and one hosted cycle.
 - **PROVIDER-transport-provider-bound — LOCAL_PASS** (owner: coding agent,
   `fix/provider-bound-transport`, baseline `c40b7b328`): `_apply_profile_overrides` clones a
   base profile so CLI/SDK overrides reach the profile creation path; the clone carried the
