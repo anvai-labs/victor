@@ -685,6 +685,10 @@ async def stream_with_events(
                     content=str(reply.get("content") or ""),
                     metadata=chunk_metadata,
                 )
+                # Whatever else this chunk carries is not part of the reply.
+                chunk_metadata = {
+                    key: value for key, value in chunk_metadata.items() if key != REPLY_METADATA_KEY
+                }
 
             status_message = chunk_metadata.get("status") or chunk_metadata.get("status_update")
             if status_message:

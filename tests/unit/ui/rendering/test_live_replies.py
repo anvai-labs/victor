@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 from rich.console import Console
 
-from victor.core.provider_messages import REPLY_METADATA_KEY
+from victor.core.provider_messages import REPLY_METADATA_KEY, StreamChunk
+from victor.framework._internal import stream_with_events
 from victor.framework.events import EventType
 from victor.ui.chat_app.event_mapping import RenderKind, map_event, map_wire_event
 from victor.ui.rendering.buffered import BufferedRenderer
@@ -188,3 +189,30 @@ async def test_the_answer_starts_on_a_line_of_its_own_after_reasoning():
 
     after = out.getvalue().split("First thought.")[1]
     assert "\n" in after[: after.index("The answer")]
+
+
+@pytest.mark.parametrize(
+    ("extra", "event"),
+    [
+        ({"metadata": {"status": "busy"}}, "milestone"),
+        ({"metadata": {"reasoning_content": "hm"}}, "thinking"),
+        ({"tool_calls": [{"id": "1", "name": "read", "arguments": {}}]}, "tool_call"),
+    ],
+)
+async def test_what_else_the_last_chunk_carries_does_not_repeat_the_reply(extra, event):
+    def chunk(text="", *, metadata=None, tool_calls=None, **reply):
+        metadata = {**(metadata or {}), REPLY_METADATA_KEY: {"id": "r", **reply}}
+        return StreamChunk(content=text, metadata=metadata, tool_calls=tool_calls)
+
+    class Runtime:
+        async def stream_chat(self, message, *, live_replies=False):
+            yield chunk(event="start")
+            yield chunk("Hello", event="delta")
+            yield chunk(event="end", outcome="completed", content="Hello", **extra)
+
+    events = [e async for e in stream_with_events(Runtime(), "q", live_replies=True)]
+    shown = await stream_response(_Agent(events), "q", Recorder())
+
+    assert shown == "Hello"
+    (other,) = [e for e in events if e.type.value == event]
+    assert REPLY_METADATA_KEY not in other.metadata
