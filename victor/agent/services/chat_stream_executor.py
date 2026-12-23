@@ -340,9 +340,12 @@ class StreamingChatExecutor:
                 normalize_direct_response_output,
             )
 
-            display_content = normalize_direct_response_output(
-                user_message, display_content
-            ).strip()
+            # Indentation of the first line belongs to the answer.
+            display_content = (
+                normalize_direct_response_output(user_message, display_content)
+                .strip("\r\n")
+                .rstrip()
+            )
             if not display_content:
                 return ""
 
@@ -354,7 +357,8 @@ class StreamingChatExecutor:
         if not display_content:
             return ""
 
-        display_content = self._visible_output_deduplicator.process(display_content).strip()
+        if not self.services.delivery.keeps_text:
+            display_content = self._visible_output_deduplicator.process(display_content).strip()
         if not display_content:
             return ""
 
@@ -389,11 +393,11 @@ class StreamingChatExecutor:
 
             sanitized = self.services.delivery.sanitize(normalized, optional=True)
             if isinstance(sanitized, str) and sanitized.strip():
-                return sanitized.strip(), source
+                return sanitized.strip("\r\n").rstrip(), source
 
             plain_text = self.services.delivery.strip_markup(normalized, optional=True)
             if isinstance(plain_text, str) and plain_text.strip():
-                return plain_text.strip(), source
+                return plain_text.strip("\r\n").rstrip(), source
 
         return "", None
 
@@ -1161,6 +1165,8 @@ class StreamingChatExecutor:
                         user_message=getattr(stream_ctx, "user_message", ""),
                     )
                 )
+                # Same text as just before: recorded, but not shown a second time.
+                repeated = self.services.delivery.keeps_text and not visible_content
                 if plain_text:
                     from victor.agent.conversation.types import (
                         MESSAGE_SOURCE_METADATA_KEY,
@@ -1176,10 +1182,13 @@ class StreamingChatExecutor:
                         metadata={MESSAGE_SOURCE_METADATA_KEY: MessageSource.AGENT_RESPONSE.value},
                     )
                     decision.assistant_content_yielded = True
-                    yield self.services.delivery.content_chunk(
-                        plain_text,
-                        is_final=_is_final_emit,
-                    )
+                    if not repeated:
+                        yield self.services.delivery.content_chunk(
+                            plain_text,
+                            is_final=_is_final_emit,
+                        )
+                    elif _is_final_emit:
+                        yield self.services.delivery.final_marker_chunk()
                     if _is_final_emit:
                         decision.disposition = TurnDisposition.COMPLETION_CANDIDATE
                         return
@@ -1564,6 +1573,8 @@ class StreamingChatExecutor:
         from victor.agent.services.streaming_act_adapter import StreamingActAdapter
         from victor.framework.agentic_loop import AgenticLoop
 
+        # The same answer to a new question is not a repeat.
+        self._prev_visible_content = ""
         runtime_owner = self._runtime_owner
         orch = runtime_owner._orchestrator
         # FOU-D5f soak finding: this wrapper kept a pre-loop refusal for the

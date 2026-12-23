@@ -65,6 +65,10 @@ __all__ = [
     "ProviderInvalidResponseError",
 ]
 
+# Marks reply text that holds only the answer, so a display shows it without searching it
+# for reasoning tags.
+VERBATIM_METADATA_KEY = "verbatim"
+
 
 class Message(BaseModel):
     """Standard message format across all providers."""

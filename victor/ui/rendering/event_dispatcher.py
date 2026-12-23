@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from victor.core.provider_messages import VERBATIM_METADATA_KEY
 from victor.framework.events import EventType
 from victor.ui.rendering.protocol import StreamRenderer
 from victor.ui.rendering.utils import (
@@ -115,7 +116,8 @@ class EventDispatcher:
                 self.renderer.on_status(f"\u26d4 Model refusal: {refusal_text}")
         # Plain content
         elif event_content:
-            self._handle_content(event_content)
+            verbatim = bool(event_metadata) and event_metadata.get(VERBATIM_METADATA_KEY) is True
+            self._handle_content(event_content, verbatim=verbatim)
 
     def _is_tool_progress_event(self, event_metadata: Any, event_type: Any) -> bool:
         """Check if the event is a tool progress event."""
@@ -276,12 +278,20 @@ class EventDispatcher:
         if event_content:
             self._handle_content(event_content)
 
-    def _handle_content(self, raw_content: str) -> None:
+    def _handle_content(self, raw_content: str, *, verbatim: bool = False) -> None:
         """Handle content through the streaming content filter.
 
         Manages transitions between thinking and normal content modes
-        for inline thinking markers.
+        for inline thinking markers. ``verbatim`` text is shown exactly as it is.
         """
+        if verbatim:
+            held = self.content_filter.flush()
+            if held.content and not held.is_thinking:
+                self.renderer.on_content(held.content)
+            self.flush_thinking()
+            self.renderer.on_content(raw_content)
+            return
+
         normalized_content = self.content_normalizer.consume(raw_content)
         if not normalized_content:
             return

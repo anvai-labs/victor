@@ -3546,7 +3546,6 @@ async def _run_cli_repl(
             use_streaming = stream and not enable_planning
 
             if use_streaming:
-                from victor.agent.response_sanitizer import sanitize_response
                 from victor.ui.rendering import (
                     LiveDisplayRenderer,
                     FormatterRenderer,
@@ -3572,13 +3571,12 @@ async def _run_cli_repl(
                 # Update binding target so Ctrl+O always refers to the current renderer
                 renderer_holder["ref"] = renderer
 
-                content_buffer = await stream_response(
+                await stream_response(
                     agent,
                     user_input,
                     renderer,
                     suppress_thinking=not show_reasoning,
                 )
-                content_buffer = sanitize_response(content_buffer)
 
                 # Renderers own streamed output. Re-printing the returned buffer here
                 # duplicates the assistant response for FormatterRenderer.

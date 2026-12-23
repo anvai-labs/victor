@@ -230,7 +230,7 @@ class TestCreateOrchestratorOverrides:
         return orch, recorded, sub
 
     def test_override_fields_flow_into_construction(self, monkeypatch):
-        provider_override = MagicMock(provider_name="zai")
+        provider_override = SimpleNamespace(name="zai")  # providers have no "provider_name"
         _, recorded, _ = self._run_create(
             monkeypatch,
             {

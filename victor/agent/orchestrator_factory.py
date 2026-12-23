@@ -33,6 +33,7 @@ Usage:
 from __future__ import annotations
 
 import logging
+import weakref
 from typing import Any, Dict, Optional, TYPE_CHECKING
 
 # Mode-aware mixin for consistent mode controller access
@@ -45,6 +46,7 @@ from victor.agent.factory.infrastructure_builders import InfrastructureBuildersM
 from victor.agent.factory.coordination_builders import CoordinationBuildersMixin
 
 if TYPE_CHECKING:
+    from victor.agent.reply_text import ReplyText
     from victor.config.settings import Settings
     from victor.providers.base import BaseProvider
     from victor.agent.tool_calling import (
@@ -147,6 +149,23 @@ class OrchestratorFactory(
     # -----------------------------------------------------------------
     # Core service creation (kept on facade for backward compatibility)
     # -----------------------------------------------------------------
+
+    def create_reply_text(self, owner: Any) -> "ReplyText":
+        """Create the reply-text policy, which follows the owner's current provider."""
+        from victor.agent.reply_text import ReplyText, keeps_reply_text
+
+        owner_ref = weakref.ref(owner)
+
+        def keeps_text() -> bool:
+            live = owner_ref()
+            return live is not None and keeps_reply_text(
+                getattr(live, "provider_name", None),
+                getattr(live, "tool_adapter", None),
+                getattr(live, "settings", None),
+                getattr(live, "provider", None),
+            )
+
+        return ReplyText(self.create_sanitizer(), keeps_text)
 
     def create_sanitizer(self) -> "ResponseSanitizer":
         """Create response sanitizer (from DI container with fallback)."""

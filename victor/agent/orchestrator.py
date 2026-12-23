@@ -307,6 +307,7 @@ class AgentOrchestrator(
                     name="turn_executor",
                 ),
                 planning_handler=self._get_planning_chat_runtime().run,
+                keeps_reply_text=lambda: self.sanitizer.keeps_text,
                 stream_chat_handler=chat_stream_adapter.stream_chat_under_turn_lock,
                 turn_runtime=bind_chat_turn_runtime(self),
                 stream_turn_lock=chat_stream_adapter.services.stream_turn_lock,
@@ -492,8 +493,8 @@ class AgentOrchestrator(
         self._init_manager = InitializationPhaseManager()
         self._init_manager.run_phase(self, "provider_runtime")
 
-        # Response sanitizer for cleaning model output (via factory - DI with fallback)
-        self.sanitizer = self._factory.create_sanitizer()
+        # Cleans model output only for providers whose text carries more than the answer.
+        self.sanitizer = self._factory.create_reply_text(self)
 
         # System prompt builder with vertical prompt contributors (via factory)
         self.prompt_builder = self._factory.create_system_prompt_builder(
