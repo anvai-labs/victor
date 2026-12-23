@@ -206,8 +206,15 @@ def test_a_loop_that_starts_tasks_at_once_does_not_hang_the_turn():
         results.append(([kind for kind, _ in items], turn_id.get()))
 
     # In a thread of its own, because the old behaviour never ended.
-    thread = threading.Thread(target=lambda: asyncio.run(turns()), daemon=True)
+    def run():
+        try:
+            asyncio.run(turns())
+        except Exception as error:
+            results.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
     thread.start()
     thread.join(timeout=10)
 
+    assert not thread.is_alive()
     assert results == [(["chunk", "chunk", "event"] * 2, "t1")]
