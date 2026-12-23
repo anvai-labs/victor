@@ -41,6 +41,7 @@ def _search_turn(**changes):
             "a result that is not a dict",
             SimpleNamespace(success=True),
             {"tool_name": "grep", "success": False, "result_items": [{"path": "seen.py"}]},
+            {"result_items": [{"path": "c.py"}, {"line": 3}]},
         ],
     )
     return TurnObservation(**{**observation.__dict__, **changes})
@@ -70,8 +71,10 @@ def test_the_saved_form_of_an_observation_decides_the_same():
         },
         {"tool_name": "read", "success": True, "result_items": []},
         {"tool_name": "grep", "success": False, "result_items": [{"path": "seen.py"}]},
+        # Neither a name nor an outcome: the policy counts it as a search that worked.
+        {"tool_name": "", "success": True, "result_items": [{"path": "c.py"}]},
     ]
-    assert from_saved.state.search_novelty.seen_files == {"a.py", "b.py"}
+    assert from_saved.state.search_novelty.seen_files == {"a.py", "b.py", "c.py"}
     # The intent is read from its value alone.
     assert from_saved.decision.nudge_kind == "budget_warning"
     assert "Make your edits NOW." in from_saved.decision.nudge_message
@@ -138,3 +141,13 @@ def test_a_decision_made_twice_is_the_same_decision():
         first.decision,
         first.notes,
     )
+
+
+def test_a_live_controller_counts_the_turn_unless_told_it_was_counted():
+    turn = TurnObservation(has_tool_calls=True, tool_names={"read"}, tool_count=1)
+    controller = TurnEvaluationController.from_config(TurnConfig())
+
+    controller.evaluate(turn)
+    assert controller.spin_detector.total_tool_calls == 1
+    controller.evaluate(turn, record_spin=False)
+    assert controller.spin_detector.total_tool_calls == 1

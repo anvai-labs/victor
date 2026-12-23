@@ -317,16 +317,21 @@ def write_baseline(pairs: set[str], path: Path = BASELINE_PATH) -> None:
 def iter_unpure_imports(
     files: Optional[Iterable[Path]] = None,
 ) -> Iterator[tuple[str, str]]:
-    """Yield (decision module, imported module) for each import a pure decision must not make."""
+    """Yield (decision module, imported module) for each import a pure decision must not make.
+
+    A listed module that does not exist is reported too: a rename would otherwise switch the
+    rule off. The rule limits imports. It cannot see that a decision reads a clock or a file.
+    """
+    if files is None:
+        for module in sorted(PURE_DECISIONS):
+            if _module_file(module) is None:
+                yield module, "(no such module; update PURE_DECISIONS)"
     for path in sorted(files if files is not None else PKG.rglob("*.py")):
         importer = _module_name(path)
         allowed = PURE_DECISIONS.get(importer)
         if allowed is None:
             continue
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-        except (SyntaxError, UnicodeDecodeError):
-            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         skip = _type_checking_lines(tree)
         is_pkg = path.name == "__init__.py"
         for node in ast.walk(tree):
@@ -336,12 +341,18 @@ def iter_unpure_imports(
                 modules = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
                 resolved = _resolve(importer, is_pkg, node)
-                modules = [resolved] if resolved else []
+                base = resolved or "." * node.level + (node.module or "")
+                # ``from package import module`` imports that module.
+                modules = [
+                    f"{base}.{alias.name}" if _module_file(f"{base}.{alias.name}") else base
+                    for alias in node.names
+                ]
             else:
                 continue
             for imported in modules:
                 root = imported.split(".")[0]
-                if (
+                # importlib could bring in anything, unseen by this scan.
+                if root != "importlib" and (
                     root in sys.stdlib_module_names
                     or root in PURE_DECISION_THIRD_PARTY
                     or imported == importer

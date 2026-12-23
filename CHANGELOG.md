@@ -40,7 +40,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the first step of the shared-core plan ([FEP-0052](feps/fep-0052-shared-rust-core.md)).
 - The turn decision is one pure function, `decide`, over a saved state. Given the remembered
   state, the turn's observation and the thresholds (`TurnConfig`), it returns the next state
-  and the decision and changes nothing else. The loop decides as before: 210 decisions
+  and the decision and changes nothing else. The loop decides as before: 299 decisions
   recorded from the previous implementation are kept as data
   (`tests/fixtures/turn_decision/decisions.json`) and have to be reproduced. The layering
   ratchet keeps the two decision modules free of runtime imports. This is the second step

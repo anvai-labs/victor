@@ -225,6 +225,7 @@ def test_a_pure_decision_may_take_stdlib_pydantic_and_its_own_leaves(fake_tree, 
         "from typing import TYPE_CHECKING\n"
         "from pydantic import BaseModel\n"
         "from victor.agent.types import State\n"
+        "from victor.agent import types\n"
         "if TYPE_CHECKING:\n"
         "    from victor.agent.runtime import Intent\n",
     )
@@ -240,13 +241,35 @@ def test_a_pure_decision_may_take_stdlib_pydantic_and_its_own_leaves(fake_tree, 
         ("from .runtime import Intent\n", "victor.agent.runtime"),
         ("import httpx\n", "httpx"),
         ("def run():\n    from victor.agent.runtime import Intent\n", "victor.agent.runtime"),
+        ("from victor.agent import runtime\n", "victor.agent.runtime"),
+        ("from . import runtime\n", "victor.agent.runtime"),
+        ("from .... import runtime\n", "...."),
+        ("import importlib\n", "importlib"),
     ],
-    ids=["runtime", "relative", "third-party", "lazy"],
+    ids=[
+        "runtime",
+        "relative",
+        "third-party",
+        "lazy",
+        "from-package",
+        "relative-from-package",
+        "relative-beyond-the-top",
+        "importlib",
+    ],
 )
 def test_a_pure_decision_importing_anything_else_fails(fake_tree, monkeypatch, source, imported):
     monkeypatch.setattr(ratchet, "PURE_DECISIONS", {"victor.agent.decide": frozenset()})
+    fake_tree("victor/agent/runtime.py", "class Intent:\n    pass\n")
     decide = fake_tree("victor/agent/decide.py", source)
     assert set(ratchet.iter_unpure_imports([decide])) == {("victor.agent.decide", imported)}
+
+
+def test_a_renamed_decision_module_does_not_switch_the_rule_off(fake_tree, monkeypatch):
+    monkeypatch.setattr(ratchet, "PURE_DECISIONS", {"victor.agent.decide": frozenset()})
+    fake_tree("victor/agent/decision.py", "import httpx\n")
+    [(module, problem)] = ratchet.iter_unpure_imports()
+    assert module == "victor.agent.decide"
+    assert "no such module" in problem
 
 
 def test_check_pure_decisions(capsys):

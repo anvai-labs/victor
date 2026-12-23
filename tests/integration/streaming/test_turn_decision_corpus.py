@@ -88,7 +88,7 @@ async def test_the_battery_still_makes_the_recorded_decisions(executor, scenario
         Path(directory, f"{executor}-{mode}-{scenario.id}.json").write_text(
             json.dumps(rows), encoding="utf-8"
         )
-        return
+        pytest.skip("recorded; tests/unit/agent/test_turn_decision_fixtures.py writes the corpus")
 
     recorded = _recorded()
     for row in rows:

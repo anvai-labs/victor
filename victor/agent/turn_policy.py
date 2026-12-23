@@ -1253,14 +1253,12 @@ class TurnConfig(_Frozen):
     @classmethod
     def of(cls, controller: "TurnEvaluationController") -> "TurnConfig":
         """The thresholds and switches ``controller`` decides with, as it is now."""
-        spin = getattr(controller.spin_detector, "config", None)
-        nudge = getattr(controller.nudge_policy, "config", None)
         repetition = controller.content_repetition
         plateau = controller.plateau
-        novelty = getattr(controller.search_novelty, "config", None)
+        novelty = controller.search_novelty.config
         return cls(
-            spin=_spin_thresholds(spin or SpinDetectorConfig()),
-            nudge=_spin_thresholds(nudge or SpinDetectorConfig()),
+            spin=_spin_thresholds(controller.spin_detector.config),
+            nudge=_spin_thresholds(controller.nudge_policy.config),
             repetition=RepetitionThresholds(
                 min_content_len=repetition.min_content_len, history=repetition.history
             ),
@@ -1268,10 +1266,7 @@ class TurnConfig(_Frozen):
                 window=plateau.window, tolerance=plateau.tolerance, ceiling=plateau.ceiling
             ),
             novelty=NoveltyThresholds(
-                **{
-                    name: getattr(novelty or NoveltyConfig(), name)
-                    for name in NoveltyThresholds.model_fields
-                }
+                **{name: getattr(novelty, name) for name in NoveltyThresholds.model_fields}
             ),
             enable_budget_warning=controller._enable_budget_warning,
             enable_plateau_nudge=controller._enable_plateau_nudge,

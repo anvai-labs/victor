@@ -1,25 +1,27 @@
 """The recorded turn decisions the shared core has to reproduce (FEP-0052 phase 1).
 
-``decisions.json`` is a JSON array with one decision per line, so a diff shows what changed: what the decision was given (the remembered
-state, the turn's observation and the thresholds) and what it answered. The rows come from
-two places:
+``decisions.json`` is a JSON array with one decision per line, so a diff shows what changed.
+A row holds what the decision was given (the remembered state, the turn's observation and the
+thresholds) and what it answered. There are three kinds:
 
 - ``parity`` rows are every decision of the parity battery
   (``tests/integration/streaming``), the scripted conversations both loop executors have to
   handle the same way. Rows with the same inputs are stored once and list their keys.
-- ``seeded`` rows are trajectories through one live controller each, chosen so that every
-  stop and every nudge the policy can answer with appears. Some follow a fixed script (the
-  same answer three times, five turns of reading, a search that keeps finding the same
+- ``seeded`` rows are whole runs through one live controller each. Some follow a fixed script
+  (the same answer three times, five turns of reading, a search that keeps finding the same
   files); the rest are drawn from a seeded generator over the kinds of turn a run contains.
+- ``edge`` rows are single decisions from a state written by hand
+  (``turn_decision_edges.py``), on and just beside each threshold the policy compares with.
 
-To record both kinds from the implementation as it is now, then look at the diff before
+To record all of them from the implementation as it is now, then look at the diff before
 committing it::
 
     VICTOR_RECORD_TURN_DECISIONS=$(mktemp -d) python -m pytest -q \\
         tests/integration/streaming/test_turn_decision_corpus.py \\
         tests/unit/agent/test_turn_decision_fixtures.py
 
-Recording replaces every row of a kind that was recorded; the other kind is kept.
+The seeded and edge rows come out the same in every run, and a test compares them with the
+file. The parity rows are only written when every case of the battery was recorded.
 """
 
 from __future__ import annotations
@@ -70,10 +72,11 @@ class Corpus:
     configs: Dict[str, Dict[str, Any]]
     parity: List[Dict[str, Any]]
     seeded: List[Dict[str, Any]]
+    edge: List[Dict[str, Any]]
 
     @property
     def rows(self) -> List[Dict[str, Any]]:
-        return [*self.parity, *self.seeded]
+        return [*self.parity, *self.seeded, *self.edge]
 
 
 class _Capture(logging.Handler):
@@ -251,7 +254,7 @@ def _observe(
         signatures = (
             set(previous["signatures"])
             if again
-            else {f"{name}:{rng.randint(0, 99)}" for name in names}
+            else {f"{name}:{rng.randint(0, 99)}" for name in sorted(names)}
         )
     productive = kind not in {"answer", "repeat", "overlap", "short", "failed", "blocked"}
     return TurnObservation(
@@ -479,7 +482,7 @@ def parity_rows(cases: Sequence[Sequence[Mapping[str, Any]]]) -> List[Dict[str, 
 def read_corpus(path: Path = CORPUS) -> Corpus:
     """The corpus, with each row's thresholds filled in from the table."""
     configs: Dict[str, Dict[str, Any]] = {}
-    kinds: Dict[str, List[Dict[str, Any]]] = {"parity": [], "seeded": []}
+    kinds: Dict[str, List[Dict[str, Any]]] = {"parity": [], "seeded": [], "edge": []}
     lines = path.read_text(encoding="utf-8").splitlines()
     if lines[0] != "[" or lines[-1] != "]":
         raise ValueError(f"{path}: not a turn decision corpus")
@@ -494,13 +497,14 @@ def read_corpus(path: Path = CORPUS) -> Corpus:
             kinds[record["kind"]].append(record)
         else:
             raise ValueError(f"{path}: unknown line kind {record['kind']!r}")
-    return Corpus(configs=configs, parity=kinds["parity"], seeded=kinds["seeded"])
+    return Corpus(configs=configs, **kinds)
 
 
 def write_corpus(
     path: Path,
     parity: Sequence[Mapping[str, Any]],
     seeded: Sequence[Mapping[str, Any]],
+    edge: Sequence[Mapping[str, Any]],
 ) -> None:
     """Write the corpus as a JSON array with one record per line, so a diff shows what
     changed. Each distinct set of thresholds is stored once, under an id."""
@@ -512,15 +516,14 @@ def write_corpus(
         line = {name: value for name, value in row.items() if name != "config"}
         return {**line, "config": configs[key]}
 
-    parity_lines = [stored(row) for row in parity]
-    seeded_lines = [stored(row) for row in seeded]
+    rows = [stored(row) for row in [*parity, *seeded, *edge]]
     lines: List[str] = ["[", json.dumps({"kind": "header", "schema": SCHEMA}) + ","]
     lines += [
         json.dumps({"kind": "config", "id": identifier, "config": json.loads(key)}, sort_keys=True)
         + ","
         for key, identifier in configs.items()
     ]
-    for line in parity_lines + seeded_lines:
+    for line in rows:
         lines.append(json.dumps(line, sort_keys=True) + ",")
     lines[-1] = lines[-1].rstrip(",")
     lines.append("]")
@@ -531,4 +534,6 @@ def write_corpus(
 def row_name(row: Mapping[str, Any]) -> str:
     if row.get("kind") == "parity":
         return f"parity {row['keys'][0]} (+{len(row['keys']) - 1} more)"
+    if row.get("kind") == "edge":
+        return f"edge case {row['name']!r}"
     return f"seeded run {row['trajectory']} ({row['name']}) turn {row['turn']}"

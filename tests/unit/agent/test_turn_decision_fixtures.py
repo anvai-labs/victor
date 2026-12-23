@@ -25,7 +25,6 @@ from .turn_decision_corpus import (
     COMPARED,
     CORPUS,
     RECORD_VARIABLE,
-    Corpus,
     controller_with,
     observation_to_json,
     parity_rows,
@@ -35,8 +34,11 @@ from .turn_decision_corpus import (
     seeded_rows,
     write_corpus,
 )
+from .turn_decision_edges import edge_rows
 
-KINDS = ("parity", "seeded")
+KINDS = ("parity", "seeded", "edge")
+#: The kinds this file can make again on its own, exactly.
+GENERATED = {"seeded": seeded_rows, "edge": edge_rows}
 STOPS = {"content_repetition", "search_saturated", "fulfilled"}
 REPETITION_ACTIONS = {"exact_repeat", "near_duplicate", "high_overlap"}
 # "use_tools" is not among them: the policy answers with it only from a WARNING state that
@@ -62,27 +64,38 @@ def _given(row):
     )
 
 
-def _record(kind: str) -> None:
-    """Replace the rows of ``kind`` with ones recorded now; keep the other kind."""
-    if kind == "parity":
-        directory = Path(os.environ[RECORD_VARIABLE])
-        cases = [
-            json.loads(path.read_text(encoding="utf-8"))
-            for path in sorted(directory.glob("*.json"))
-        ]
-        rows = parity_rows(cases)
-        assert rows, "record tests/integration/streaming/test_turn_decision_corpus.py first"
-    else:
-        rows = seeded_rows()
-    try:
-        current = read_corpus()
-    except (OSError, ValueError):
-        current = Corpus(configs={}, parity=[], seeded=[])
-    write_corpus(
-        CORPUS,
-        rows if kind == "parity" else current.parity,
-        rows if kind == "seeded" else current.seeded,
+def _recorded_battery(directory: Path):
+    """The battery's rows from ``directory``, which must hold every case of it."""
+    from integration.streaming.parity_harness import SCENARIOS
+    from integration.streaming.test_turn_decision_corpus import CAPTURE, EXECUTORS
+
+    wanted = {
+        f"{executor}-{mode}-{scenario.id}.json"
+        for executor in EXECUTORS
+        for mode in CAPTURE
+        for scenario in SCENARIOS
+    }
+    missing = wanted - {path.name for path in directory.glob("*.json")}
+    assert not missing, (
+        "record all of tests/integration/streaming/test_turn_decision_corpus.py first; "
+        f"missing: {sorted(missing)}"
     )
+    return parity_rows(
+        [json.loads((directory / name).read_text(encoding="utf-8")) for name in sorted(wanted)]
+    )
+
+
+def _record(kind: str) -> None:
+    """Replace the rows of ``kind`` with ones recorded now; keep the other kinds."""
+    if kind == "parity":
+        rows = _recorded_battery(Path(os.environ[RECORD_VARIABLE]))
+    else:
+        rows = GENERATED[kind]()
+    kept = {}
+    if CORPUS.exists():
+        corpus = read_corpus()
+        kept = {name: getattr(corpus, name) for name in KINDS}
+    write_corpus(CORPUS, **{**{name: [] for name in KINDS}, **kept, kind: rows})
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -129,7 +142,7 @@ def test_decide_changes_nothing_it_is_given_and_logs_nothing(caplog):
 def test_the_live_controller_makes_each_recorded_decision(kind):
     if os.environ.get(RECORD_VARIABLE):
         _record(kind)
-        return
+        pytest.skip(f"recorded the {kind} rows; run again without {RECORD_VARIABLE} to compare")
 
     rows = getattr(read_corpus(), kind)
     assert rows, f"the corpus has no {kind} rows"
@@ -142,6 +155,18 @@ def test_the_live_controller_makes_each_recorded_decision(kind):
 
         for name in COMPARED:
             assert live[name] == row[name], f"{row_name(row)}: {name} differs from the corpus"
+
+
+@pytest.mark.parametrize("kind", GENERATED)
+def test_the_generated_rows_come_out_the_same(kind):
+    """Otherwise recording again would change rows although the policy did not."""
+    assert json.loads(json.dumps(GENERATED[kind]())) == getattr(read_corpus(), kind)
+
+
+def test_a_partly_recorded_battery_is_refused(tmp_path):
+    (tmp_path / "standard-buffered-S1.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(AssertionError, match="missing: .*stategraph-streamed-S1"):
+        _recorded_battery(tmp_path)
 
 
 def test_the_seeded_runs_alone_reach_every_stop_and_every_nudge():
