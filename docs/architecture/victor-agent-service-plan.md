@@ -549,7 +549,8 @@ edit. A mock test is not live provider or C5 evidence.
   repository naming guard rejects. GLM-5.4 exact-diff review PASS; all applicable hosted
   gates passed on the head merged with develop after #2142;
   [identical squash tree](https://github.com/anvai-labs/victor/pull/2143#issuecomment-7970592561).
-- **DEMOS-01 — LOCAL_PASS** (owner: coding agent, `feat/demo-templates`, baseline `c8601920b`):
+- **DEMOS-01 — MERGED** ([#2145](https://github.com/anvai-labs/victor/pull/2145), `9090fe413`,
+  2026-12-22):
   twenty self-checking demo templates under `examples/demos`, published as `docs/demos` in the
   docs site: six single-agent problems, one per domain, on the real framework runtime, and
   fourteen team problems covering every `TeamFormation` plus the ensemble vote variant and a
@@ -564,10 +565,16 @@ edit. A mock test is not live provider or C5 evidence.
   passes 7/8 until its files stopped being served from another run's cached `read` result:
   `ToolCache` keyed by relative path (#2148 fixes the key; the harness now disables the
   tool cache for sandboxes). Live use drove the lib-mode and profile-budget fixes
-  above and surfaced four runtime findings recorded in `docs/demos/index.md`. The runtime shares one LLM response
-  cache across sessions with no off switch. Next: exact review and one hosted cycle; then
-  isolate hidden context before any prompt comparison, per-member thinking or a bounded GEPA cycle on the
-  residual members, using a JSONL run record as the trajectory store.
+  above and surfaced four runtime findings recorded in `docs/demos/index.md`. The runtime
+  shares one LLM response cache across sessions with no off switch. GLM-5.4 exact-diff
+  review: BLOCK on nested process-state restoration (fixed LIFO with a regression test),
+  then PASS twice. Hosted gates passed on the head merged with develop twice; squash tree
+  identical to the reviewed head. Plan-build on the full runtime remains unqualified live:
+  #2149 and #2150 let a profile disable thinking, but the Sandhi catalog does not yet
+  declare `glm-5.3-flash` thinking-configurable, so the runtime keeps the API's default
+  reasoning and one plan-mode call can run for many minutes (cross-repo follow-up: the
+  Sandhi model catalog). Next: the JSONL run record, then per-member thinking or a bounded
+  GEPA cycle on the residual members using that record as the trajectory store.
 
 - **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
   `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
