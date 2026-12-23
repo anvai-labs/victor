@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from victor.config.gepa_settings import GEPASettings
+from victor.framework.rl import prompt_hygiene
 from victor.framework.rl.gepa_service import GEPAService, _get_background_loop
 from victor.framework.rl.gepa_tier_manager import GEPATierManager
 from victor.providers.zai_provider import ZAIProvider
@@ -365,6 +366,76 @@ class TestGEPAMutationReasoningEffort:
         assert not intent_provider.calls[0]["messages"][1].content.startswith("/no_think")
         assert "thinking" not in plain_provider.calls[0]
         assert plain_provider.calls[0]["messages"][1].content.startswith("/no_think")
+
+
+def _varied_lines(count: int, first_word: int = 0) -> str:
+    """``count`` lines in which every word occurs once, so the gate sees no repetition."""
+    vocab = [f"w{n}" for n in range(1100)]
+    return "\n".join(
+        " ".join(vocab[first_word + 10 * i + k] for k in range(10)) + f" rule{i}."
+        for i in range(count)
+    )
+
+
+class TestGEPAMutateTarget:
+    """The rewrite is asked for what the growth gate will keep.
+
+    Three of the sections GEPA rewrites by default are shorter than the cap
+    minus the growth the gate allows. Asked for the cap, truncated to it, they
+    were then rejected.
+    """
+
+    SHORT_SEED = _varied_lines(15)  # 749 chars: the growth gate, not the cap, binds
+    LONG_SEED = _varied_lines(25)  # 1260 to 1500 chars: the cap binds
+    OVER_CAP_SEED = _varied_lines(40, 100)  # over 1500: the seed's own length is the limit
+    REWRITE = _varied_lines(60, 500)  # over 3500 chars of other words
+
+    @staticmethod
+    def _service(response_text: str) -> tuple:
+        provider = _RecordingProvider(response_text, query=False)
+        return GEPAService(provider=provider, model="test-model", tier="balanced"), provider
+
+    def test_a_short_section_is_asked_for_at_most_the_growth_over_its_length(self):
+        assert len(self.SHORT_SEED) < 1260
+        service, provider = self._service(self.REWRITE)
+        target = len(self.SHORT_SEED) + prompt_hygiene.MAX_GROWTH_CHARS
+
+        result = service.mutate(self.SHORT_SEED, "reflection", "TEST")
+
+        assert f"under {target} characters" in provider.calls[0]["messages"][0].content
+        assert result != self.SHORT_SEED  # offered text that the gate keeps
+        assert 0 < len(result) - len(self.SHORT_SEED) <= prompt_hygiene.MAX_GROWTH_CHARS
+
+    def test_a_long_section_keeps_the_cap(self):
+        assert 1260 <= len(self.LONG_SEED) <= 1500
+        service, provider = self._service(self.REWRITE)
+
+        service.mutate(self.LONG_SEED, "reflection", "TEST")
+
+        assert "under 1500 characters" in provider.calls[0]["messages"][0].content
+
+    def test_a_section_over_the_cap_is_asked_for_its_own_length(self):
+        """The cap is a bloat control: it can never sit below the seed."""
+        assert len(self.OVER_CAP_SEED) > 1500
+        service, provider = self._service(self.REWRITE)
+
+        result = service.mutate(self.OVER_CAP_SEED, "reflection", "TEST")
+
+        assert (
+            f"under {len(self.OVER_CAP_SEED)} characters"
+            in provider.calls[0]["messages"][0].content
+        )
+        assert len(result) <= len(self.OVER_CAP_SEED)
+
+    def test_the_ask_reads_the_gate_s_limit_when_called(self, monkeypatch):
+        """The limit is the gate's constant, read at call time, not a second copy of 240."""
+        monkeypatch.setattr(prompt_hygiene, "MAX_GROWTH_CHARS", 50)
+        service, provider = self._service(self.REWRITE)
+
+        service.mutate(self.SHORT_SEED, "reflection", "TEST")
+
+        target = len(self.SHORT_SEED) + 50
+        assert f"under {target} characters" in provider.calls[0]["messages"][0].content
 
 
 class TestBackgroundLoop:

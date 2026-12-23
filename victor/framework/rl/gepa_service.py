@@ -312,7 +312,17 @@ class GEPAService:
         # under 1500 and then truncated to fit — the cap, not the model, decided
         # the candidate. evolve() already floors its own cap this way; this path
         # did not, and it is the one that talks to the model.
-        limit = max(max_chars or self._max_prompt_chars, len(current_text))
+        cap = max(max_chars or self._max_prompt_chars, len(current_text))
+        from victor.framework.rl.prompt_hygiene import MAX_GROWTH_CHARS
+
+        # The growth gate below keeps a rewrite that adds at most MAX_GROWTH_CHARS
+        # over the seed. For a section shorter than the cap minus that, the cap
+        # is roomier than the gate: asked for the cap, truncated to it, the
+        # rewrite was then rejected as growth. So the ask is what will be kept.
+        # A later strategy in a chain is judged against this output while the
+        # candidate is persisted against the original seed, so a chain on a short
+        # section still has to share this growth between its steps.
+        limit = min(cap, len(current_text) + MAX_GROWTH_CHARS)
         system = MUTATE_SYSTEM.format(max_chars=limit, current_len=len(current_text))
         user_prompt = (
             f"Section: {section_name}\n\n"

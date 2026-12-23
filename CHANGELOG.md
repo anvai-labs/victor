@@ -60,6 +60,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `/prompt-optimize` and `victor benchmark evolve` discarded the rewrite of a short
+  section. The rewrite was asked for up to the 1500-character cap, truncated to it, and then
+  rejected for growing more than 240 characters over a section shorter than 1260 characters;
+  three of the sections GEPA rewrites by default are that short. It is now asked for at most
+  240 characters over the section, the most the growth gate keeps.
 - `/prompt-optimize` and `victor benchmark evolve` get a rewrite back from a reasoning model.
   The rewrite asked for the new text without a reasoning effort, so a model such as glm-5.3
   ran at its default (max), the reasoning used up the whole output budget, and the reply was
@@ -67,9 +72,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The rewrite now asks for a low effort when the model advertises one, and is sent as before
   otherwise. Reflection keeps the model's default. For a Qwen model the intent replaces
   the `/no_think` prefix when the model advertises a low effort, and an intent sent with a
-  request takes precedence over a provider built with thinking disabled. Whether a rewrite
-  is kept is still decided by the prompt-hygiene gates: one for a section shorter than about
-  1260 characters that grows to the 1500-character cap is rejected as growth, as before.
+  request takes precedence over a provider built with thinking disabled.
 - A run that uses up its iterations, or whose verification keeps failing, is no longer reported
   as a success by the default loop without streaming, and the error says why it stopped.
   Sub-agents, teams and plan steps now count such a run as failed.
