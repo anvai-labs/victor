@@ -15,8 +15,10 @@
 """Tests for agentic loop graph builder and executor."""
 
 import pytest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+from victor.framework.agentic_graph.state import create_initial_state
 from victor.framework.agentic_graph.state import (
     AgenticLoopStateModel,
 )
@@ -188,7 +190,7 @@ class TestAgenticLoopGraphExecutor:
         result = await executor.run("Hello")
 
         assert isinstance(result, LoopResult)
-        assert result.success is True
+        assert result.success is False  # stopped by the limit
         assert result.response == "Processed: Hello"
         assert result.iterations == 3
         assert result.termination_reason == "max_iterations"
@@ -232,7 +234,7 @@ class TestAgenticLoopGraphExecutor:
             conversation_history=history,
         )
 
-        assert result.success is True
+        assert result.success is False  # stopped by the limit
         assert result.metadata["final_state"]["conversation_history"] == history
 
     @pytest.mark.asyncio
@@ -541,3 +543,26 @@ class TestGraphIntegration:
             "act",
             "evaluate",
         ]
+
+
+@pytest.mark.parametrize(
+    ("iteration", "interrupted", "reason", "success"),
+    [
+        (4, False, "max_iterations", False),
+        (3, False, "unknown", True),
+        # Paused for an approval in its last iteration: neither finished nor failed.
+        (4, True, "unknown", True),
+    ],
+)
+def test_running_out_of_iterations_is_not_a_success(iteration, interrupted, reason, success):
+    state = create_initial_state(query="q", max_iterations=4).model_copy(
+        update={"iteration": iteration, "evaluation": {"decision": "continue"}}
+    )
+    result = LoopResult.from_graph_result(
+        SimpleNamespace(success=True, error=None, interrupted=interrupted, next_node="act"),
+        state,
+        thread_id="t",
+    )
+
+    assert (result.termination_reason, result.success) == (reason, success)
+    assert ("paused" in result.metadata) is interrupted

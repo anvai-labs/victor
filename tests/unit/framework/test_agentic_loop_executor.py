@@ -1,5 +1,7 @@
 """Executor resolution: one typed setting, explicit errors and concrete snapshots."""
 
+from functools import lru_cache
+
 import pytest
 
 from victor.framework.agentic_loop_executor import (
@@ -120,9 +122,9 @@ def test_the_older_loop_warns_once(monkeypatch, caplog, configured, flag, warnin
     from victor.framework import agentic_loop_executor
 
     monkeypatch.setattr("victor.core.feature_flags.is_feature_enabled", lambda _flag: flag)
-    agentic_loop_executor._warn_standard_is_deprecated.cache_clear()
+    warn = agentic_loop_executor._warn_standard_is_deprecated.__wrapped__
+    monkeypatch.setattr(agentic_loop_executor, "_warn_standard_is_deprecated", lru_cache(1)(warn))
     for _ in range(3):
         resolve_agentic_loop_executor(configured)
-    agentic_loop_executor._warn_standard_is_deprecated.cache_clear()
 
     assert sum("deprecated" in record.message for record in caplog.records) == warnings

@@ -24,8 +24,8 @@ def _warn_standard_is_deprecated() -> None:
     logger.warning(
         "The 'standard' agentic loop is deprecated and will be removed in the next minor "
         "release, together with its planning gate, paradigm routing and semantic response "
-        "cache. Remove 'agentic_loop.executor: standard' or "
-        "VICTOR_USE_STATEGRAPH_AGENTIC_LOOP=false to use the default loop."
+        "cache. To use the default loop, remove the setting that selects it, for example "
+        "'agentic_loop.executor: standard' or VICTOR_USE_STATEGRAPH_AGENTIC_LOOP=false."
     )
 
 

@@ -4496,10 +4496,9 @@ class AgenticLoop(TopologyPlanningMixin):
                 raise ValueError(
                     f"StateGraph state has invalid original intent: {original_intent_raw!r}"
                 ) from exc
-        iteration = int(graph_state.get("iteration", 0) or 0)
-        max_iterations = int(
-            graph_state.get("max_iterations", self.max_iterations) or self.max_iterations
-        )
+        # Read the graph's own counters: a caller's context may use the same names.
+        iteration = int(state.get("iteration", 0) or 0)
+        max_iterations = int(state.get("max_iterations") or self.max_iterations)
         outcome = await self.evaluate_completed_turn(
             typed_perception,
             live_action_result,

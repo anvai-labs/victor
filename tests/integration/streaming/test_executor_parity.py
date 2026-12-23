@@ -15,17 +15,20 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from victor.agent.services.turn_execution_runtime import TurnResult
+from victor.agent.search_novelty import synthesize_nudge_message
 from victor.agent.turn_policy import TurnDecision
 from victor.core.errors import ProviderConnectionError
 from victor.framework import agentic_loop_executor
 from victor.framework.agentic_loop import AgenticLoop
 from victor.framework.evaluation_nodes import EvaluationDecision, EvaluationResult
 from victor.providers.base import CompletionResponse, StreamChunk
+from victor.tools.base import ToolResult
 from victor.runtime.context import resolve_execution_context
 
 from .parity_harness import (
     SCENARIOS,
     ScriptedProvider,
+    ScriptedTool,
     TurnScript,
     build_streaming_orchestrator,
     capture_buffered_transcript,
@@ -218,14 +221,18 @@ class _ListeningProvider(ScriptedProvider):
 
     def __init__(self, turns):
         super().__init__(turns)
-        self.sent = []
+        self.sent, self.roles = [], []
+
+    def _listen(self, messages):
+        self.sent.append([message.content for message in messages])
+        self.roles.append([message.role for message in messages])
 
     async def chat(self, messages, **kwargs):
-        self.sent.append([message.content for message in messages])
+        self._listen(messages)
         return await super().chat(messages, **kwargs)
 
     async def stream(self, messages, **kwargs):
-        self.sent.append([message.content for message in messages])
+        self._listen(messages)
         async for chunk in super().stream(messages, **kwargs):
             yield chunk
 
@@ -292,3 +299,47 @@ async def test_no_message_is_left_behind_after_the_last_iteration(mode):
     history = " ".join(message.content or "" for message in orch.conversation.messages)
     stored = re.findall(r"NUDGE-\d+", history)
     assert sent and stored == sent[:-1]
+
+
+@pytest.mark.parametrize("mode", CAPTURE)
+@pytest.mark.parametrize("stategraph", [False, True], ids=["standard", "stategraph"])
+async def test_the_advice_to_stop_searching_keeps_the_system_prompt(stategraph, mode):
+    """It was a system message: streamed it was dropped, and Anthropic took it as the prompt."""
+    searches = [
+        TurnScript(
+            tool_calls=[{"name": "code_search", "id": f"s{i}", "arguments": {"query": f"q{i}"}}]
+        )
+        for i in range(4)
+    ]
+    provider = _ListeningProvider([*searches, TurnScript(content="It is in a.py.")])
+    found = {"results": [{"path": "a.py"}]}
+
+    with patch.object(
+        ScriptedTool, "execute", AsyncMock(return_value=ToolResult(success=True, output=found))
+    ):
+        await _run(
+            stategraph,
+            mode,
+            provider,
+            "Check the files.",
+            tool_names=["code_search"],
+        )
+
+    advice = synthesize_nudge_message()
+    assert [_count(sent, advice) for sent in provider.sent] == [0, 0, 0, 0, 1]
+    assert all(roles.count("system") == 1 for roles in provider.roles)
+
+
+@pytest.mark.parametrize("stategraph", [False, True], ids=["standard", "stategraph"])
+async def test_a_run_that_hits_its_limit_still_answers(stategraph):
+    """The StateGraph loop called it a success, so the user got a blank reply."""
+    files = [f"{index}.py" for index in range(4)]  # four turns is the limit for this question
+    provider = ScriptedProvider([*_looks(*files), TurnScript(content="It is in 3.py.")])
+    orch = build_streaming_orchestrator(provider, tool_names=["read"])
+    with patch.object(
+        agentic_loop_executor, "use_stategraph_executor", lambda _executor=None: stategraph
+    ):
+        response = await orch.chat("Where is it?")
+
+    assert response.content == "It is in 3.py."
+    assert response.metadata["agentic_loop_success"] is False

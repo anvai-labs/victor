@@ -48,6 +48,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A request that runs out of iterations is no longer reported as a success. Without streaming
+  the default loop also returned a blank reply; it now answers from what its tools found.
+- The advice to stop searching no longer replaces the system prompt on Anthropic models. In
+  streamed chat it never reached the model.
 - The default agentic loop tells the model why its claim to be finished was not accepted, and
   sends the budget and repetition messages. It worked them out before but dropped them.
 - Llama 3.2 and Qwen3 on Ollama deliver their replies as written. An example tool call in
