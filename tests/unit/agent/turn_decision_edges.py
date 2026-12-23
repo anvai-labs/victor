@@ -2,7 +2,7 @@
 
 A run rarely lands exactly on a threshold, so a port that compares with ``>`` where the policy
 compares with ``>=`` could replay every recorded run. Each case here starts from a state
-written by hand and differs from its neighbours in one respect only.
+written by hand, and most differ from their neighbours in one respect only.
 """
 
 from __future__ import annotations
@@ -91,14 +91,18 @@ def _repetition() -> Iterator[Dict[str, Any]]:
     # Overlap is shared words over all words: 8 of 10 is 0.8, and so on.
     for name, words in [
         ("overlap of exactly 0.8", 8),
-        ("overlap just under 0.8", 7),
+        ("overlap of 0.7", 7),
         ("overlap of 0.6", 6),
         ("overlap of exactly 0.5", 5),
         ("overlap of exactly 0.3", 3),
     ]:
         yield _case(name, ten, {"content": _words(words)})
-    sixteen = {"content_repetition": {"previous_content": _words(16), "repetition_count": 1}}
-    yield _case("overlap just above 0.3", sixteen, {"content": _words(5)})
+    for name, before, words in [
+        ("overlap just under 0.8", 19, 15),
+        ("overlap just above 0.3", 13, 4),
+    ]:
+        given = {"content_repetition": {"previous_content": _words(before), "repetition_count": 1}}
+        yield _case(name, given, {"content": _words(words)})
     first = {"content_repetition": {"previous_content": _words(10)}}
     yield _case("a first overlap of 0.6", first, {"content": _words(6)})
 
