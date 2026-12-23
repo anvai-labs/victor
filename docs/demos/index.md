@@ -113,6 +113,12 @@ pass with the architecture guard suite excluded.
 | debate | 2/3 | the judge did not switch to `propose` on the strong pack once |
 | adaptive | 2/3 | the loader's count was wrong once, so sequential did not recover |
 
+**Those four residuals are now resolved** (see "A bounded prompt cycle" below): each
+passes 5/5 live with thinking enabled for its reasoning-sensitive members, one accepted
+prompt change and one scenario clarification. The cost is latency: a run takes longer when those members reason
+(mean model time per run, control included: parallel 38 s, hierarchical 54 s, adaptive
+103 s, debate 189 s, against roughly a third of that with thinking off).
+
 **Thinking on.** The same team demos with the model's default reasoning were more often
 right on arithmetic and policy, but a single debate turn could stall for minutes and the
 single-agent turns for far longer; reasoning counts against `max_tokens`. Victor's Z.AI
@@ -125,6 +131,31 @@ finish: one plan-mode turn reasoned for over 25 minutes, which is a property of 
 model on a path where thinking cannot yet be disabled. Fact-check passes 7 of 8 verdicts and
 its no-sources control abstains correctly; the remaining miss is traced to hidden context,
 see below.
+
+### A bounded prompt cycle on the residual members
+
+Protocol: five live runs as a baseline, one targeted candidate change, five more runs,
+and five held-out runs for any candidate that did not regress. A candidate was accepted
+only when it held up out of sample; the scripted suite stayed green throughout.
+
+| Formation | Change | Baseline | Candidate | Held-out |
+| --- | --- | --- | --- | --- |
+| debate | the judge gets an explicit rule: p below 0.05 is significant, so `propose`; otherwise `oppose` | 4/5 | 5/5 | 5/5 |
+| parallel, adaptive | step-by-step arithmetic wording in the member prompt | 4/5 | 5/5, 4/5 | 4/5, 5/5 |
+| hierarchical | the refund policy says a performed service is non-refundable whatever the customer later thinks of it | 2/5 | 4/5 | 3/5 |
+
+One change was accepted: the judge's rule. The arithmetic wording was **not** accepted
+(it moved by one run in five, the noise level), and neither was the refund clarification
+on the numbers alone: it rose to 4/5 but fell back to 3/5 held-out. The refund wording is
+kept only because it removes a real ambiguity in the scenario, not as a prompt result. What actually fixed those members was
+letting them reason: members marked `think=True` send the API's thinking switch for their
+own calls, and with it parallel and adaptive went to 5/5, hierarchical to 5/5 with the
+clarified policy, and debate to 5/5 with the judge's rule. The lesson for any optimizer
+here is that the
+residual failures were not prompt-quality problems; they were a small model doing
+arithmetic and policy judgment without reasoning, plus two genuinely ambiguous statements
+in the scenario. Prompt work is worth its cost only once the oracle, the scenario and
+the model's reasoning budget are right.
 
 ### What the live passes changed
 
