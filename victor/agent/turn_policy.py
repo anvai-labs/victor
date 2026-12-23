@@ -32,7 +32,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Literal, Optional, Set, Tuple, TypeVar
+from typing import Annotated, Any, Dict, List, Literal, Optional, Set, Tuple, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_serializer
 
@@ -671,7 +671,7 @@ class PlateauResult:
 class PlateauHistory(_History):
     """What :class:`PlateauDetector` remembers between turns: one score per turn."""
 
-    scores: List[float] = Field(default_factory=list)
+    scores: List[Annotated[float, Field(strict=True)]] = Field(default_factory=list)
 
 
 class PlateauDetector(PlateauHistory):

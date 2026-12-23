@@ -191,6 +191,9 @@ RUNS = {
     ),
 }
 
+# The loop treats an answer differently once a tool was used, so one run ends without one.
+RUNS["answer-after-a-tool"] = ([_use(1, "edit"), _idle(2, "Here is the answer.")], set(), set())
+
 # The runs that end because of the spin state, which the loop reads next to the decision.
 SPUN_OUT = {"same-call", "all-blocked", "spin-plateau-budget"}
 
@@ -207,11 +210,11 @@ FIELDS = [
 
 
 def _kinds(decisions):
-    return {decision.nudge_kind for decision, _ in decisions if decision.nudge_kind}
+    return {decision.nudge_kind for decision, *_ in decisions if decision.nudge_kind}
 
 
 def _stops(decisions):
-    return {decision.stop_reason for decision, _ in decisions if decision.stop}
+    return {decision.stop_reason for decision, *_ in decisions if decision.stop}
 
 
 def _forget(state, field):
@@ -229,7 +232,8 @@ def _forget(state, field):
 def _run(observations, *, continue_from_saved, record_spin, forget=None):
     """Decide every turn, optionally rebuilding everything from the saved state first.
 
-    Returns each turn's decision with its spin state, and the state saved after it.
+    Returns, for each turn, everything the loop decides on (the decision, the spin state and
+    whether any tool was used so far), and the state saved after it.
     """
     controller = TurnEvaluationController()
     decisions, states = [], []
@@ -260,7 +264,8 @@ def _run(observations, *, continue_from_saved, record_spin, forget=None):
                 tool_signatures=observation.tool_signatures,
             )
         decision = controller.evaluate(observation, record_spin=record_spin)
-        decisions.append((decision, controller.spin_detector.state))
+        spin = controller.spin_detector
+        decisions.append((decision, spin.state, spin.total_tool_calls > 0))
         states.append(controller.snapshot())
     return decisions, states
 
@@ -273,7 +278,7 @@ def test_the_runs_reach_the_decisions_they_list(name):
 
     assert _kinds(decisions) == nudges
     assert _stops(decisions) == stops
-    assert (SpinState.TERMINATED in {spin for _, spin in decisions}) == (name in SPUN_OUT)
+    assert (SpinState.TERMINATED in {spin for _, spin, _ in decisions}) == (name in SPUN_OUT)
 
 
 @pytest.mark.parametrize("field", FIELDS)
@@ -286,8 +291,7 @@ def test_forgetting_any_field_changes_what_is_decided(field):
         != _run(observations, continue_from_saved=False, record_spin=True)[0]
     ]
 
-    # Nothing decides on the total number of calls; it is only reported.
-    assert bool(changed) == (field != "spin.total_tool_calls")
+    assert changed
 
 
 @pytest.mark.parametrize("record_spin", [True, False], ids=["controller-records", "loop-records"])
@@ -450,6 +454,7 @@ def test_restoring_from_live_detectors_does_not_bring_their_thresholds():
         {"spin": {"has_used_code_search": "yes"}},
         {"spin": {"config": {}}},
         {"best_content_len": True},
+        {"plateau": {"scores": ["1.5"]}},
         {"search_novelty": {"seen_files": "a.py"}},
     ],
 )
