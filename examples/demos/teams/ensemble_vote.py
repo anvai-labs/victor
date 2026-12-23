@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..harness.model import ContractError, parse_json
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, JsonMember, run_team
 from ..harness.world import INVOICE_TEXTS
@@ -42,19 +43,26 @@ class EnsembleVote(DemoBase):
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         members = [
-            JsonMember("extractor_a", env.model, EXTRACT),
-            JsonMember("extractor_b", env.model, EXTRACT),
+            JsonMember("extractor_a", env.model, EXTRACT, require=("vote_key", "answer")),
+            JsonMember("extractor_b", env.model, EXTRACT, require=("vote_key", "answer")),
             voter("extractor_c", {"vote_key": "2507.94", "answer": "$2,507.94"}),
         ]
         result = await run_team(
             TeamFormation.PARALLEL, members, TASK, context={"ensemble_mode": "vote"}
         )
         results = result["member_results"]
+        votes = {}
+        for key, value in results.items():
+            try:
+                votes[key] = str(parse_json(value.output).get("vote_key"))
+            except ContractError:
+                votes[key] = f"invalid proposal: {value.error or value.output[:60]}"
         return {
             "success": result["success"],
             "ok": [bool(value.metadata.get("ensemble_success")) for value in results.values()],
             "decision": str(next(iter(results.values())).metadata.get("ensemble_decision") or ""),
-            "votes": {key: json.loads(value.output)["vote_key"] for key, value in results.items()},
+            "error": str(next(iter(results.values())).metadata.get("ensemble_error") or ""),
+            "votes": votes,
         }
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
@@ -68,11 +76,11 @@ class EnsembleVote(DemoBase):
             Check(
                 "majority decision is $2,570.94",
                 "2570.94" in outcome["decision"].replace(",", ""),
-                outcome["decision"],
+                outcome,
             ),
             Check(
                 "the transposed vote is the minority",
-                sorted(outcome["votes"].values()).count("2507.94") == 1,
+                list(outcome["votes"].values()).count("2507.94") == 1,
                 str(outcome["votes"]),
             ),
         ]

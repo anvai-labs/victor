@@ -101,26 +101,40 @@ class JsonMember(LiveMember):
         *,
         lift: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         coerce: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        require: tuple[str, ...] = (),
         **options: Any,
     ) -> None:
         super().__init__(member_id, model, system, **options)
         self._lift = lift or (lambda reply: {})
         self._coerce = coerce or (lambda reply: reply)
+        # Fields the formation reads from this member's reply; a reply without
+        # them is repaired once, naming what is missing.
+        self._require = tuple(require)
 
     async def execute_task(self, task: Any, context: Mapping[str, Any]) -> dict[str, Any]:
         raw = await super().execute_task(task, context)
         text = raw["output"]
         try:
-            reply = parse_json(text)
+            reply = self._contracted(parse_json(text))
         except ContractError as exc:
             # One bounded repair: a broken contract is repaired or reported, never guessed.
             reply = await self._repair(task, context, exc)
             if reply is None:
                 return {"success": False, "output": text, "error": f"contract: {exc}"}
+            try:
+                reply = self._contracted(reply)
+            except ContractError as exc:
+                return {"success": False, "output": text, "error": f"contract: {exc}"}
         reply = self._coerce(reply)
         canonical = json.dumps(reply, ensure_ascii=False)
         self.outputs[-1] = canonical
         return {"success": True, "output": canonical, "metadata": self._lift(reply)}
+
+    def _contracted(self, reply: dict[str, Any]) -> dict[str, Any]:
+        missing = [name for name in self._require if name not in reply]
+        if missing:
+            raise ContractError(f"reply is missing {', '.join(map(repr, missing))}")
+        return reply
 
     async def _repair(
         self, task: Any, context: Mapping[str, Any], exc: ContractError
