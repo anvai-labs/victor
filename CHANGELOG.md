@@ -60,6 +60,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `/prompt-optimize` reflects on how many tokens the sessions used. Traces built from
+  `usage.jsonl` always reported zero tokens, so the reflection was told the sessions had used
+  nothing. Each completed stream's token count is now added to its session's trace, and a
+  session known from both the usage log and the conversation store keeps that count.
 - `/prompt-optimize` and `victor benchmark evolve` discarded the rewrite of a short
   section. The rewrite was asked for up to the 1500-character cap, truncated to it, and then
   rejected for growing more than 240 characters over a section shorter than 1260 characters;

@@ -2277,8 +2277,9 @@ class PromptOptimizerLearner(BaseLearner):
     ) -> List[ExecutionTrace]:
         """Merge multiple trace lists, deduplicating by session_id.
 
-        When the same session_id appears in multiple sources, the
-        version with more tool_call_details wins (richer data).
+        When the same session_id appears in multiple sources, the version with
+        more tool_call_details wins (richer data) and carries the larger token
+        usage.
         """
         return merge_traces(*trace_lists)
 
