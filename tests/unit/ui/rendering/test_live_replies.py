@@ -216,3 +216,13 @@ async def test_what_else_the_last_chunk_carries_does_not_repeat_the_reply(extra,
     assert shown == "Hello"
     (other,) = [e for e in events if e.type.value == event]
     assert REPLY_METADATA_KEY not in other.metadata
+
+
+async def test_a_thinking_event_outside_a_live_reply_is_not_part_of_the_answer():
+    event = SimpleNamespace(
+        type=EventType.THINKING, content="hm", metadata={"reasoning_content": "hm"}, tool_name=None
+    )
+    renderer = BufferedRenderer(show_reasoning=True)
+
+    assert await stream_response(_Agent([event]), "q", renderer) == ""
+    assert renderer._reasoning_chunks == ["hm"]

@@ -111,7 +111,9 @@ class EventDispatcher:
             self._handle_edit_preview(event_metadata)
         # Reasoning content (DeepSeek API)
         elif event_metadata and "reasoning_content" in event_metadata:
-            self._handle_reasoning_content(event_metadata, event_content)
+            # A thinking event repeats the reasoning as its content; it is not answer text.
+            answer = "" if event_type == EventType.THINKING else event_content
+            self._handle_reasoning_content(event_metadata, answer)
         # Model refusal (sandhi refusal_delta -> metadata.refusal): a refusal is
         # the model's user-facing outcome for the turn — never swallow it.
         elif event_metadata and "refusal" in event_metadata:
