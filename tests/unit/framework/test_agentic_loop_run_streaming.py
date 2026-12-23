@@ -1344,7 +1344,10 @@ async def test_graph_evaluation_keeps_its_counters_between_turns():
         seen.append(live_state.get("low_confidence_retries", 0))
         live_state["low_confidence_retries"] = seen[-1] + 1
         live_state["iteration"] = 99  # owned by the graph, must not leak into later turns
-        return SimpleNamespace(evaluation=EvaluationResult(EvaluationDecision.RETRY, 0.1, "low"))
+        return SimpleNamespace(
+            evaluation=EvaluationResult(EvaluationDecision.RETRY, 0.1, "low"),
+            turn_decision=TurnDecision(),
+        )
 
     loop.evaluate_completed_turn = evaluate
     for _ in range(3):

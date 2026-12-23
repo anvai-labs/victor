@@ -9,6 +9,7 @@ executor is the default. This battery pins the executor and compares the two.
 """
 
 import asyncio
+import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -210,3 +211,84 @@ async def test_a_crashed_buffered_graph_run_reports_its_cause():
 
     assert result.success is False
     assert "bug" in result.metadata["error"]
+
+
+class _ListeningProvider(ScriptedProvider):
+    """Remember what the model was sent on each call."""
+
+    def __init__(self, turns):
+        super().__init__(turns)
+        self.sent = []
+
+    async def chat(self, messages, **kwargs):
+        self.sent.append([message.content for message in messages])
+        return await super().chat(messages, **kwargs)
+
+    async def stream(self, messages, **kwargs):
+        self.sent.append([message.content for message in messages])
+        async for chunk in super().stream(messages, **kwargs):
+            yield chunk
+
+
+def _looks(*paths):
+    call = {"name": "read", "arguments": {"path": "a.py"}}
+    return [
+        TurnScript(tool_calls=[{**call, "id": path, "arguments": {"path": path}}]) for path in paths
+    ]
+
+
+def _count(sent, text):
+    return sum(text in content for content in sent)
+
+
+@pytest.mark.parametrize("mode", CAPTURE)
+@pytest.mark.parametrize("stategraph", [False, True], ids=["standard", "stategraph"])
+async def test_the_model_reads_the_message_of_the_turn_controller(stategraph, mode):
+    """The StateGraph loop worked the message out and dropped it."""
+    provider = _ListeningProvider([*_looks("a.py", "b.py"), TurnScript(content="Both are fine.")])
+    decisions = iter([TurnDecision(nudge_message="NUDGE-1", nudge_role="user")])
+
+    with patch(
+        "victor.agent.turn_policy.TurnEvaluationController.evaluate",
+        lambda *_args, **_kwargs: next(decisions, TurnDecision()),
+    ):
+        await _run(stategraph, mode, provider, "Check a.py and b.py.", tool_names=["read"])
+
+    assert [_count(sent, "NUDGE-1") for sent in provider.sent] == [0, 1, 1]
+
+
+@pytest.mark.parametrize("mode", CAPTURE)
+@pytest.mark.parametrize("stategraph", [False, True], ids=["standard", "stategraph"])
+async def test_the_model_is_told_why_its_completion_was_refused(stategraph, mode):
+    provider = _ListeningProvider([TurnScript(content="I fixed a.py. The task is complete.")])
+    refused = EvaluationResult(
+        decision=EvaluationDecision.RETRY,
+        score=0.5,
+        reason="no effect",
+        metadata={"completion_without_effect": True, "expected_effect_class": "file edit"},
+    )
+    accepted = EvaluationResult(decision=EvaluationDecision.COMPLETE, score=1.0, reason="done")
+    with patch.object(AgenticLoop, "_evaluate", AsyncMock(side_effect=[refused, accepted])):
+        await _run(stategraph, mode, provider, "Fix a.py.", tool_names=["read"])
+
+    told = [_count(sent, "no verifiable effect on record") for sent in provider.sent]
+    assert told == [0, 1]
+
+
+@pytest.mark.parametrize("mode", CAPTURE)
+async def test_no_message_is_left_behind_after_the_last_iteration(mode):
+    """No model turn follows that could read it, but it would stay in the conversation."""
+    provider = _ListeningProvider(_looks("a.py", "b.py", "c.py", "d.py"))
+    orch = build_streaming_orchestrator(provider, tool_names=["read"], max_iterations=2)
+    sent = []
+
+    def _nudge(*_args, **_kwargs):
+        sent.append(f"NUDGE-{len(sent)}")
+        return TurnDecision(nudge_message=sent[-1], nudge_role="user")
+
+    with patch("victor.agent.turn_policy.TurnEvaluationController.evaluate", _nudge):
+        await CAPTURE[mode](orch, "Check the files.")
+
+    history = " ".join(message.content or "" for message in orch.conversation.messages)
+    stored = re.findall(r"NUDGE-\d+", history)
+    assert sent and stored == sent[:-1]

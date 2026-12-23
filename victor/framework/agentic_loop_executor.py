@@ -10,7 +10,23 @@ STATEGRAPH are explicit selections and never consult process-wide flags.
 
 from __future__ import annotations
 
+import logging
+from functools import lru_cache
+
 from victor.config.agentic_loop_settings import AgenticLoopExecutor as AgenticLoopExecutor
+
+logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=1)
+def _warn_standard_is_deprecated() -> None:
+    """Say once per process that the older loop goes away."""
+    logger.warning(
+        "The 'standard' agentic loop is deprecated and will be removed in the next minor "
+        "release, together with its planning gate, paradigm routing and semantic response "
+        "cache. Remove 'agentic_loop.executor: standard' or "
+        "VICTOR_USE_STATEGRAPH_AGENTIC_LOOP=false to use the default loop."
+    )
 
 
 def resolve_agentic_loop_executor(
@@ -22,15 +38,17 @@ def resolve_agentic_loop_executor(
     admission checks. Pass the returned selection through the run's owned config.
     """
     selected = AgenticLoopExecutor.parse(executor)
-    if selected is not AgenticLoopExecutor.AUTO:
-        return selected
-    from victor.core.feature_flags import FeatureFlag, is_feature_enabled
+    if selected is AgenticLoopExecutor.AUTO:
+        from victor.core.feature_flags import FeatureFlag, is_feature_enabled
 
-    return (
-        AgenticLoopExecutor.STATEGRAPH
-        if is_feature_enabled(FeatureFlag.USE_STATEGRAPH_AGENTIC_LOOP)
-        else AgenticLoopExecutor.STANDARD
-    )
+        selected = (
+            AgenticLoopExecutor.STATEGRAPH
+            if is_feature_enabled(FeatureFlag.USE_STATEGRAPH_AGENTIC_LOOP)
+            else AgenticLoopExecutor.STANDARD
+        )
+    if selected is AgenticLoopExecutor.STANDARD:
+        _warn_standard_is_deprecated()
+    return selected
 
 
 def use_stategraph_executor(

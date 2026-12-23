@@ -110,3 +110,19 @@ def test_executor_without_durable_checkpointer_keeps_framework_default(monkeypat
 
     executor = executor_module.AgenticLoopGraphExecutor(execution_context=Mock())
     assert executor.compiled._config.checkpoint.checkpointer is None
+
+
+@pytest.mark.parametrize(
+    ("configured", "flag", "warnings"),
+    [("standard", True, 1), ("auto", False, 1), ("auto", True, 0), ("stategraph", False, 0)],
+)
+def test_the_older_loop_warns_once(monkeypatch, caplog, configured, flag, warnings):
+    from victor.framework import agentic_loop_executor
+
+    monkeypatch.setattr("victor.core.feature_flags.is_feature_enabled", lambda _flag: flag)
+    agentic_loop_executor._warn_standard_is_deprecated.cache_clear()
+    for _ in range(3):
+        resolve_agentic_loop_executor(configured)
+    agentic_loop_executor._warn_standard_is_deprecated.cache_clear()
+
+    assert sum("deprecated" in record.message for record in caplog.records) == warnings

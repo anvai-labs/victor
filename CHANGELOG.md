@@ -40,8 +40,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   keep the `ci` and `dev` pins and the pre-commit revisions equal, so a bump of one
   of these tools moves all three in the same change.
 
+### Deprecated
+
+- `agentic_loop.executor: standard`, the older agentic loop. The next minor release removes
+  it, together with its planning gate, paradigm routing and semantic response cache. The
+  default loop has never used those three.
+
 ### Fixed
 
+- The default agentic loop tells the model why its claim to be finished was not accepted, and
+  sends the budget and repetition messages. It worked them out before but dropped them.
 - Llama 3.2 and Qwen3 on Ollama deliver their replies as written. An example tool call in
   an answer is shown instead of run (FEP-0053).
 - The Textual app shows answers again. Its event loop starts tasks at once, which left the
