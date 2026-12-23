@@ -61,3 +61,63 @@ def test_a_non_boolean_flag_is_refused_rather_than_coerced():
 
     with pytest.raises(ValueError, match="disable_thinking must be a boolean"):
         ZAIProvider(api_key="synthetic-key", model="glm-5.3-flash", disable_thinking="false")
+
+
+_CONFIGURABLE = {"thinking": {"supported": True, "can_disable": True}}
+_NOT_CONFIGURABLE = {"thinking": {"supported": True, "can_disable": False}}
+
+
+def _request(monkeypatch, descriptor, **kwargs):
+    from victor.core.provider_messages import Message
+
+    provider = ZAIProvider(api_key="synthetic-key", model="glm-5.3-flash", disable_thinking=True)
+    monkeypatch.setattr(provider, "_sandhi_model_descriptor", lambda model: descriptor)
+    return provider._neutral_request(  # noqa: SLF001
+        [Message(role="user", content="hi")], "glm-5.3-flash", 0.0, 4096, None, **kwargs
+    )
+
+
+def test_the_off_switch_reaches_the_sandhi_request_payload(monkeypatch):
+    """The runtime uses the Sandhi transport, which reads a portable thinking intent
+    from the request kwargs rather than ``_get_provider_params``."""
+    assert _request(monkeypatch, _CONFIGURABLE)["thinking"] == {"enabled": False}
+
+
+def test_a_request_level_thinking_intent_is_never_overridden(monkeypatch):
+    assert _request(monkeypatch, _CONFIGURABLE, thinking=True)["thinking"] == {"enabled": True}
+
+
+def test_an_unconfigurable_model_keeps_the_api_default_and_warns_once(monkeypatch, caplog):
+    import logging
+
+    from victor.core.provider_messages import Message
+
+    provider = ZAIProvider(api_key="synthetic-key", model="glm-5.3-flash", disable_thinking=True)
+    monkeypatch.setattr(provider, "_sandhi_model_descriptor", lambda model: _NOT_CONFIGURABLE)
+    with caplog.at_level(logging.WARNING, logger="victor.providers.zai_provider"):
+        for _ in range(2):
+            request = provider._neutral_request(  # noqa: SLF001
+                [Message(role="user", content="hi")], "glm-5.3-flash", 0.0, 4096, None
+            )
+            assert "thinking" not in request
+    warnings = [r for r in caplog.records if "disable_thinking is set" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "does not declare configurable thinking" in warnings[0].getMessage()
+
+
+def test_an_endpoint_suffixed_model_name_is_looked_up_by_its_model(monkeypatch):
+    seen = []
+
+    def descriptor(model):
+        seen.append(model)
+        return _CONFIGURABLE
+
+    from victor.core.provider_messages import Message
+
+    provider = ZAIProvider(api_key="synthetic-key", model="glm-5.3-flash:uk", disable_thinking=True)
+    monkeypatch.setattr(provider, "_sandhi_model_descriptor", descriptor)
+    request = provider._neutral_request(  # noqa: SLF001
+        [Message(role="user", content="hi")], "glm-5.3-flash:uk", 0.0, 4096, None
+    )
+    assert seen == ["glm-5.3-flash"]
+    assert request["thinking"] == {"enabled": False}
