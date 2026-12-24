@@ -851,7 +851,8 @@ class TestAgenticLoop:
         )
         loop.runtime_intelligence.record_topology_outcome = MagicMock()
 
-        result = await loop.run("Fix the bug")
+        context = {"planning_events": [], "topology_events": []}
+        result = await loop.run("Fix the bug", context=context)
 
         assert result.success is True
         turn_kwargs = turn_executor.execute_turn.await_args.kwargs
@@ -860,6 +861,8 @@ class TestAgenticLoop:
         assert turn_kwargs["runtime_context_overrides"]["provider_hint"] == "smart-router"
         assert result.metadata["topology_events"][0]["action"] == "team_plan"
         assert result.metadata["topology_events"][0]["formation"] == "parallel"
+        assert len(result.metadata["planning_events"]) == 1
+        assert context == {"planning_events": [], "topology_events": []}, "changed by the run"
         assert result.final_state["topology_plan"]["execution_mode"] == "team_execution"
         assert result.final_state["tool_budget"] == 4
         topology_context = loop.paradigm_router.build_topology_input.call_args.kwargs["context"]

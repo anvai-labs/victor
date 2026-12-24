@@ -596,6 +596,12 @@ class TurnEvaluationOutcome:
 _UNSET_INTENT: Any = object()
 
 
+def _add_event(state: Dict[str, Any], key: str, event: Dict[str, Any]) -> None:
+    """Record ``event`` in a new list under ``key``. The list ``state`` holds may belong
+    to the caller's run context, or to a graph state, which is a value object."""
+    state[key] = [*(state.get(key) or []), event]
+
+
 @dataclass
 class _GraphEvaluatorAdapter:
     """Adapt the loop's shared evaluation seam to the graph dependency contract."""
@@ -1260,7 +1266,9 @@ class AgenticLoop(TopologyPlanningMixin):
                     elif not use_llm_planning:
                         planning_selection_policy = "heuristic_fast_path"
 
-                    state.setdefault("planning_events", []).append(
+                    _add_event(
+                        state,
+                        "planning_events",
                         {
                             "selection_policy": planning_selection_policy,
                             "used_llm_planning": bool(use_llm_planning),
@@ -1282,7 +1290,7 @@ class AgenticLoop(TopologyPlanningMixin):
                             "experiment_support": planning_routing_hints.get(
                                 "planning_experiment_support"
                             ),
-                        }
+                        },
                     )
 
                     logger.info(
@@ -1519,7 +1527,7 @@ class AgenticLoop(TopologyPlanningMixin):
                         state["_topology_plan_obj"],
                         outcome=outcome,
                     )
-                    state.setdefault("topology_events", []).append(topology_event.to_dict())
+                    _add_event(state, "topology_events", topology_event.to_dict())
                     await _loop_guards.run(lambda: emit_topology_telemetry_event(topology_event))
                     if hasattr(self.runtime_intelligence, "record_topology_outcome"):
                         try:
@@ -1780,7 +1788,9 @@ class AgenticLoop(TopologyPlanningMixin):
             return evaluation, decision
 
         reason = decision.stop_reason or "turn_controller_stop"
-        state.setdefault("degradation_events", []).append(
+        _add_event(
+            state,
+            "degradation_events",
             {
                 "source": "agentic_loop",
                 "kind": reason,
@@ -1791,7 +1801,7 @@ class AgenticLoop(TopologyPlanningMixin):
                 "recovered": False,
                 "adaptation_cost": float(iteration),
                 "degradation_reasons": [reason],
-            }
+            },
         )
         logger.warning("Turn controller stopped run (%s) at iteration %d", reason, iteration)
         return (
@@ -2797,7 +2807,7 @@ class AgenticLoop(TopologyPlanningMixin):
             "failure_streak_after": after.get("failure_streak"),
             "success_streak_after": after.get("success_streak"),
         }
-        state.setdefault("degradation_events", []).append(event)
+        _add_event(state, "degradation_events", event)
         state["_provider_degradation_after"] = after
         state["_provider_degradation_recorded"] = True
 
@@ -4511,6 +4521,9 @@ class AgenticLoop(TopologyPlanningMixin):
         context = graph_state.get("context")
         if isinstance(context, dict):
             graph_state.update(context)
+            # The run's own events: a caller's context may use the same name.
+            if "degradation_events" in state:
+                graph_state["degradation_events"] = state["degradation_events"]
         # Evaluation keeps counters and evidence in the state it is given. The graph's
         # state is a value object, so carry them here or every turn starts from zero.
         graph_state.update(self._graph_evaluation_state)
@@ -4552,25 +4565,50 @@ class AgenticLoop(TopologyPlanningMixin):
         # Read the graph's own counters: a caller's context may use the same names.
         iteration = int(state.get("iteration", 0) or 0)
         max_iterations = int(state.get("max_iterations") or self.max_iterations)
-        outcome = await self.evaluate_completed_turn(
-            typed_perception,
-            live_action_result,
-            graph_state,
-            original_intent=original_intent,
-            iteration=iteration,
-            max_iterations=max_iterations,
-        )
-        self._graph_evaluation_state.update(
-            {
-                key: value
-                for key, value in graph_state.items()
-                if key not in state and (key not in before or before[key] is not value)
-            }
-        )
+        try:
+            outcome = await self.evaluate_completed_turn(
+                typed_perception,
+                live_action_result,
+                graph_state,
+                original_intent=original_intent,
+                iteration=iteration,
+                max_iterations=max_iterations,
+            )
+        finally:
+            # Also when evaluation fails: the graph goes on, and what the turn's tools
+            # found before that still counts.
+            self._carry_evaluation_state(before, graph_state, state)
         # After the last iteration no model turn follows that could read the message.
         if iteration < max_iterations:
             self._inject_decide_nudges(outcome.evaluation, outcome.turn_decision)
         return outcome.evaluation
+
+    def _carry_evaluation_state(
+        self,
+        before: Dict[str, Any],
+        after: Dict[str, Any],
+        state: Dict[str, Any],
+    ) -> None:
+        """Keep what evaluating a turn added to its state for the next turn.
+
+        The graph owns the fields of its own state, so those are not carried, unless the
+        caller declared a criterion of that name: its entries add up over the run. The
+        events go back in ``state``, from where the graph node puts them in the next one.
+        """
+        from victor.framework.criteria_gate import _declared_minimums
+
+        declared = _declared_minimums(after.get("criteria"))
+        changed = {
+            key: value
+            for key, value in after.items()
+            if key not in before or before[key] is not value
+        }
+        events = changed.pop("degradation_events", None)
+        if events is not None:
+            state["degradation_events"] = events
+        self._graph_evaluation_state.update(
+            {key: value for key, value in changed.items() if key not in state or key in declared}
+        )
 
     @staticmethod
     def _reconstruct_perception_from_state(payload: Any) -> Optional[Perception]:
