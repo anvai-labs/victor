@@ -64,6 +64,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - All three deployment locks pin `sandhi-gateway==0.28.2` (the floor stays `>=0.26.0`). The
   release adds nothing but catalogue entries for Z.AI `glm-5.3-flash` and `glm-5.4`; the
   gateway behaves as in 0.28.1.
+- Starting a chat reads only the evaluation results that changed since the last start.
+  Building a chat loop calibrated its thresholds from every saved result on each start:
+  165 ms with 750 results after ten months, and growing with the history. A small derived
+  index now sits beside the results (`.runtime_feedback_answers.json` and
+  `.runtime_feedback_payloads.json` in `~/.victor/evaluations`), which brings a start to
+  about 5 ms with the same answer. The first start in a folder pays the old cost once and
+  writes the index. Both files are safe to delete: they are rebuilt, and never read in
+  place of a result.
 
 ### Deprecated
 
@@ -164,6 +172,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   All three deployment locks pin `sandhi-gateway==0.28.1` (the floor stays `>=0.26.0`). A
   `timings` object that holds anything but numbers is still refused. A transport test against
   the real binding covers the recorded llama-server shapes.
+
 
 ### Upgrade notes
 

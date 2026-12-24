@@ -9,14 +9,19 @@ from __future__ import annotations
 
 import json
 import hashlib
+import locale
 import math
+import os
 import re
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional
 
+from victor_contracts import runtime_evaluation
 from victor_contracts.runtime_evaluation import RuntimeEvaluationFeedback
+from victor.evaluation import runtime_feedback_index
 
 RUNTIME_EVALUATION_FEEDBACK_FILENAME = "runtime_evaluation_feedback.json"
 VALIDATED_RUNTIME_FEEDBACK_SOURCES = {
@@ -96,6 +101,16 @@ RUNTIME_FEEDBACK_SOURCE_TRUST = {
     AGGREGATED_SESSION_TOPOLOGY_RUNTIME_FEEDBACK_SOURCE: 0.35,
 }
 RUNTIME_TOPOLOGY_FEEDBACK_FILENAME_PREFIX = "runtime_topology_feedback"
+# What a load reads from a feedback directory: every validated result, the scoped
+# live-topology artifacts, and the canonical file a directory without results falls
+# back to. One list, so the read and the index that remembers it agree on it.
+FEEDBACK_RESULT_PATTERN = "eval_*.json"
+SESSION_TOPOLOGY_FEEDBACK_PATTERN = f"{RUNTIME_TOPOLOGY_FEEDBACK_FILENAME_PREFIX}.*.json"
+_DIRECTORY_READ_PATTERNS = (
+    FEEDBACK_RESULT_PATTERN,
+    SESSION_TOPOLOGY_FEEDBACK_PATTERN,
+    RUNTIME_EVALUATION_FEEDBACK_FILENAME,
+)
 TOPOLOGY_RUNTIME_FEEDBACK_SOURCES = {
     *VALIDATED_RUNTIME_FEEDBACK_SOURCES,
     AGGREGATED_RUNTIME_FEEDBACK_SOURCE,
@@ -1388,21 +1403,55 @@ def _resolve_feedback_directory(target_path: Path) -> Optional[Path]:
     return None
 
 
-def _load_feedback_payloads_from_directory(base_dir: Path) -> list[dict[str, Any]]:
-    payloads: list[dict[str, Any]] = []
-    for result_path in sorted(base_dir.glob("eval_*.json")):
-        payload = _load_feedback_payload_file(result_path)
-        if payload is not None:
-            payloads.append(payload)
-    if payloads:
-        return payloads
+class _DirectoryFiles:
+    """The feedback files of one directory, read from disk on every question."""
 
-    canonical_path = base_dir / RUNTIME_EVALUATION_FEEDBACK_FILENAME
-    if canonical_path.exists():
-        payload = _load_feedback_payload_file(canonical_path)
-        if payload is not None:
-            payloads.append(payload)
+    def __init__(self, base_dir: Path) -> None:
+        self._base_dir = base_dir
+
+    def names(self, pattern: str) -> list[str]:
+        return sorted(path.name for path in self._base_dir.glob(pattern))
+
+    def payload(self, name: str) -> Optional[dict[str, Any]]:
+        return _load_feedback_payload_file(self._base_dir / name)
+
+
+class _NamedFileAlone:
+    """The file a caller named, read from disk. Of the directory around it nothing is known."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    def names(self, pattern: str) -> list[str]:
+        return []
+
+    def payload(self, name: str) -> Optional[dict[str, Any]]:
+        return _load_feedback_payload_file(self._path) if name == self._path.name else None
+
+
+def _present(
+    payloads: Iterable[Optional[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    return [payload for payload in payloads if payload is not None]
+
+
+def _feedback_payloads(files: runtime_feedback_index.FeedbackFiles) -> list[dict[str, Any]]:
+    """Every validated result among ``files``; with none, the canonical file alone.
+
+    ``files`` answers what a load reads: the directory itself, or the index that
+    remembers earlier reads of it.
+    """
+    payloads = _present(files.payload(name) for name in files.names(FEEDBACK_RESULT_PATTERN))
+    if not payloads:
+        payloads = _present([files.payload(RUNTIME_EVALUATION_FEEDBACK_FILENAME)])
     return payloads
+
+
+def _session_topology_payloads(
+    files: runtime_feedback_index.FeedbackFiles,
+) -> list[dict[str, Any]]:
+    """The persisted scoped live-topology artifacts among ``files``."""
+    return _present(files.payload(name) for name in files.names(SESSION_TOPOLOGY_FEEDBACK_PATTERN))
 
 
 def _source_trust_weight(source: Optional[str]) -> float:
@@ -2349,19 +2398,6 @@ def _aggregate_feedback_payloads(
     )
 
 
-def _load_session_topology_feedback_payloads_from_directory(
-    base_dir: Path,
-) -> list[dict[str, Any]]:
-    """Load persisted scoped live-topology artifacts from the feedback directory."""
-    payloads: list[dict[str, Any]] = []
-    pattern = f"{RUNTIME_TOPOLOGY_FEEDBACK_FILENAME_PREFIX}.*.json"
-    for result_path in sorted(base_dir.glob(pattern)):
-        payload = _load_feedback_payload_file(result_path)
-        if payload is not None:
-            payloads.append(payload)
-    return payloads
-
-
 def _has_topology_runtime_metadata(metadata: Mapping[str, Any]) -> bool:
     """Return whether metadata carries any topology-routing statistics."""
     return any(
@@ -2665,39 +2701,205 @@ def refresh_runtime_evaluation_feedback_aggregate(base_dir: Path) -> Optional[Pa
     return canonical_path
 
 
+_NOT_KEPT = object()
+_INDEX_LOGIC: Optional[str] = None
+
+
+def _index_logic() -> str:
+    """Identify what the index remembers the results by, once per process.
+
+    That is the code that reads and aggregates them, including the helpers the
+    aggregation calls, and the encoding a result file is decoded with. A digest of
+    it makes a change to any of them invalidate every remembered file and answer,
+    without anyone having to raise a version by hand.
+    """
+    global _INDEX_LOGIC
+    if _INDEX_LOGIC is None:
+        # The modules the helpers are defined in, not the package that re-exports
+        # them: a digest of a package covers its ``__init__`` alone.
+        _INDEX_LOGIC = runtime_feedback_index.logic_digest(
+            sys.modules[__name__],
+            runtime_evaluation,
+            runtime_feedback_index,
+            sys.modules[_clamp.__module__],
+            sys.modules[_coerce_text_list.__module__],
+            sys.modules[_extract_value.__module__],
+            note=locale.getpreferredencoding(False),
+        )
+    return _INDEX_LOGIC
+
+
+_FEEDBACK_FIELDS = frozenset(
+    {
+        "completion_threshold",
+        "enhanced_progress_threshold",
+        "minimum_supported_evidence_score",
+        "metadata",
+    }
+)
+
+
+def _is_normalized_payload(value: Any) -> bool:
+    """Whether ``value`` is what reading a result produces, or nothing.
+
+    The index uses a remembered read in place of reading the file, without the
+    normalisation a read goes through. So it is held to the shape the aggregation
+    relies on: a threshold that is a real number or absent, and a mapping of metadata.
+    """
+    if value is None:
+        return True
+    if not isinstance(value, dict) or set(value) != _FEEDBACK_FIELDS:
+        return False
+    if not isinstance(value["metadata"], dict):
+        return False
+    return all(
+        value[field] is None
+        or (isinstance(value[field], (int, float)) and not isinstance(value[field], bool))
+        for field in (
+            "completion_threshold",
+            "enhanced_progress_threshold",
+            "minimum_supported_evidence_score",
+        )
+    )
+
+
+def _kept_answer(
+    feedback: Optional[RuntimeEvaluationFeedback],
+) -> Optional[dict[str, Any]]:
+    """``feedback`` as data that reads back equal to it, or None when it would not.
+
+    The process remembers the object itself. A file can only hold JSON, so an answer
+    with a value JSON changes (a tuple, a path, a number it cannot carry) is remembered
+    in the process alone.
+    """
+    if feedback is None:
+        return {"feedback": None}
+    payload = feedback.to_dict()
+    try:
+        restored = RuntimeEvaluationFeedback.from_dict(
+            json.loads(json.dumps(payload, allow_nan=False))
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+    return {"feedback": payload} if restored == feedback else None
+
+
+def _answer_from_kept(kept: Any) -> Any:
+    """The answer read back from the index, or ``_NOT_KEPT`` if that is not what was kept.
+
+    Only an answer written whole is read: anything else in its place is treated as
+    absent, and the question is answered again from the files.
+    """
+    if not isinstance(kept, dict) or set(kept) != {"feedback"}:
+        return _NOT_KEPT
+    payload = kept["feedback"]
+    if payload is None:
+        return None
+    if not isinstance(payload, dict) or set(payload) != _FEEDBACK_FIELDS:
+        return _NOT_KEPT
+    if not isinstance(payload["metadata"], dict):
+        return _NOT_KEPT
+    try:
+        return RuntimeEvaluationFeedback.from_dict(payload)
+    except (KeyError, TypeError, ValueError):
+        return _NOT_KEPT
+
+
+def _aggregate_feedback_directory(
+    files: runtime_feedback_index.FeedbackFiles,
+    target_path: Path,
+    scope: Optional[Any],
+) -> Optional[RuntimeEvaluationFeedback]:
+    """Aggregate what a feedback directory holds, for the scope it is asked for.
+
+    It follows from the files and the scope alone. The freshness weights take their
+    reference time from the newest result, and reading a result always gives it a
+    time: its own, or that of its file when it carries none.
+    """
+    payloads = _feedback_payloads(files)
+    topology_payloads = _session_topology_payloads(files)
+    topology_metadata = _aggregate_topology_feedback_metadata(
+        payloads + topology_payloads,
+        scope=scope,
+    )
+    aggregate = _aggregate_feedback_payloads(
+        payloads,
+        scope=scope,
+    )
+    if aggregate is not None:
+        return _merge_runtime_feedback_with_topology_metadata(aggregate, topology_metadata)
+    # The file a caller named is one of the directory's, and is asked of ``files`` as
+    # every other is: one that cannot be examined is left out here too.
+    payload = files.payload(target_path.name)
+    if payload is not None:
+        return _merge_runtime_feedback_with_topology_metadata(
+            RuntimeEvaluationFeedback.from_dict(payload),
+            topology_metadata,
+        )
+    if topology_metadata is not None:
+        return RuntimeEvaluationFeedback(metadata=dict(topology_metadata))
+    return None
+
+
+def _load_feedback_directory(
+    feedback_dir: Path,
+    target_path: Path,
+    scope: Optional[Any],
+) -> Optional[RuntimeEvaluationFeedback]:
+    """Answer one question about one feedback directory, remembering the answer.
+
+    The question is the file a caller named and the scope it asked for. The answer is
+    remembered with the state of the directory: a result added, replaced or removed
+    makes the next load read what changed and aggregate again. A result that carries
+    no path of its own gets the absolute path of its file.
+    """
+    question = (
+        f"{os.path.normcase(os.path.abspath(target_path))}"
+        f"|{_runtime_feedback_scope_storage_key(scope)}"
+    )
+    with runtime_feedback_index.feedback_index(
+        feedback_dir,
+        patterns=_DIRECTORY_READ_PATTERNS,
+        read=_load_feedback_payload_file,
+        others=(target_path,),
+        logic=_index_logic(),
+        accept=_is_normalized_payload,
+    ) as index:
+        if not index.listed:
+            # The directory could not be listed in full, so nothing in it can be answered
+            # for and nothing is remembered of this load. The file a caller named is
+            # still read for what it holds, as a load without the index reads it.
+            return _aggregate_feedback_directory(_NamedFileAlone(target_path), target_path, scope)
+        remembered, answer = index.answer_remembered(question)
+        if remembered:
+            return answer
+        kept, kept_answer = index.answer_kept(question)
+        if kept:
+            answer = _answer_from_kept(kept_answer)
+            if answer is not _NOT_KEPT:
+                index.remember(question, answer)
+                return answer
+        answer = _aggregate_feedback_directory(index, target_path, scope)
+        index.remember(question, answer, _kept_answer(answer))
+        return answer
+
+
 def load_runtime_evaluation_feedback(
     path: Optional[Path] = None,
     *,
     scope: Optional[Any] = None,
 ) -> Optional[RuntimeEvaluationFeedback]:
-    """Load persisted runtime calibration feedback when available."""
+    """Load persisted runtime calibration feedback when available.
+
+    A directory is read through its index
+    (:mod:`victor.evaluation.runtime_feedback_index`): a file is read again only when it
+    is new or has changed since an earlier load read it, and the aggregated answer is
+    remembered for the state of the directory and the scope it was computed for.
+    """
     target_path = Path(path) if path is not None else get_runtime_evaluation_feedback_path()
     feedback_dir = _resolve_feedback_directory(target_path)
     if feedback_dir is not None:
-        payloads = _load_feedback_payloads_from_directory(feedback_dir)
-        topology_metadata = _aggregate_topology_feedback_metadata(
-            payloads + _load_session_topology_feedback_payloads_from_directory(feedback_dir),
-            scope=scope,
-        )
-        aggregate = _aggregate_feedback_payloads(
-            payloads,
-            scope=scope,
-        )
-        if aggregate is not None:
-            return _merge_runtime_feedback_with_topology_metadata(
-                aggregate,
-                topology_metadata,
-            )
-        if target_path.exists():
-            payload = _load_feedback_payload_file(target_path)
-            if payload is not None:
-                return _merge_runtime_feedback_with_topology_metadata(
-                    RuntimeEvaluationFeedback.from_dict(payload),
-                    topology_metadata,
-                )
-        if topology_metadata is not None:
-            return RuntimeEvaluationFeedback(metadata=dict(topology_metadata))
-        return None
+        return _load_feedback_directory(feedback_dir, target_path, scope)
 
     if not target_path.exists():
         return None
