@@ -31,8 +31,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import yaml
-
+from victor.core.yaml_utils import safe_load as yaml_safe_load
 from victor.processing.serialization.strategy import (
     SerializationFormat,
     SerializationConfig,
@@ -160,7 +159,7 @@ class ToolSerializationRegistry:
         try:
             if self._config_path.exists():
                 with open(self._config_path, "r") as f:
-                    full_config = yaml.safe_load(f) or {}
+                    full_config = yaml_safe_load(f) or {}
                     self._config = full_config.get("tool_serialization", {})
                 logger.debug(f"Loaded tool serialization config from {self._config_path}")
 

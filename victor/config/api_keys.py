@@ -52,6 +52,8 @@ from typing import Dict, Optional, Any
 
 import yaml
 
+from victor.core.yaml_utils import safe_load as yaml_safe_load
+
 
 def _get_registry_path() -> Path:
     """Get the path to the API keys registry YAML file."""
@@ -72,7 +74,7 @@ def _load_registry() -> Dict[str, Any]:
     if registry_path.exists():
         try:
             with open(registry_path, "r") as f:
-                _REGISTRY_CACHE = yaml.safe_load(f) or {}
+                _REGISTRY_CACHE = yaml_safe_load(f) or {}
                 return _REGISTRY_CACHE
         except Exception as e:
             logging.getLogger(__name__).warning(f"Failed to load registry: {e}")

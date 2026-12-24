@@ -31,8 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
-import yaml
-
+from victor.core.yaml_utils import safe_load as yaml_safe_load
 from victor.processing.serialization.strategy import (
     SerializationFormat,
     SerializationConfig,
@@ -126,7 +125,7 @@ class CapabilityRegistry:
         try:
             if self._config_path.exists():
                 with open(self._config_path, "r") as f:
-                    self._config = yaml.safe_load(f) or {}
+                    self._config = yaml_safe_load(f) or {}
                 logger.debug(f"Loaded serialization config from {self._config_path}")
             else:
                 logger.warning(f"Config file not found: {self._config_path}")
