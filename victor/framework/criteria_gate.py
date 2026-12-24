@@ -79,6 +79,10 @@ def mirror_criteria_state(state: Dict[str, Any], tool_results: Any) -> Dict[str,
 
     Victor stays generic: the framework never interprets what a declared key
     collects; the consumer declares the key and shapes its tool payloads.
+    ``state`` gets new lists and dicts. The ones it held may belong to the
+    caller's run context, and a caller that uses that context for a second run
+    must not start it with the entries of the first.
+
     Returns ``{key: entry_count_or_marker}`` for observability of what was
     mirrored.
     """
@@ -104,15 +108,19 @@ def mirror_criteria_state(state: Dict[str, Any], tool_results: Any) -> Dict[str,
             for payload in payloads:
                 value = payload.get(key)
                 if isinstance(value, list):
-                    entries = state.setdefault(key, [])
+                    entries = [] if state.get(key) is None else state[key]
                     if isinstance(entries, list):
-                        entries.extend(item for item in value if item not in entries)
-                        mirrored[key] = len(entries)
+                        collected = list(entries)
+                        for item in value:
+                            if item not in collected:
+                                collected.append(item)
+                        state[key] = collected
+                        mirrored[key] = len(collected)
                 elif isinstance(value, dict):
-                    entries = state.setdefault(key, {})
+                    entries = {} if state.get(key) is None else state[key]
                     if isinstance(entries, dict):
-                        entries.update(value)
-                        mirrored[key] = len(entries)
+                        state[key] = {**entries, **value}
+                        mirrored[key] = len(state[key])
         if marker is not None:
             for payload in payloads:
                 if payload.get(marker):

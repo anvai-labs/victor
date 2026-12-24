@@ -192,7 +192,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   All three deployment locks pin `sandhi-gateway==0.28.1` (the floor stays `>=0.26.0`). A
   `timings` object that holds anything but numbers is still refused. A transport test against
   the real binding covers the recorded llama-server shapes.
-
+- A run no longer adds to the lists in its caller's context. Entries collected for a criterion were
+  added to the caller's own list, so a second run with the same context could complete on what
+  the first had found. The collected entries are therefore no longer visible in that list after
+  a run; without such a list in the context they never were.
 
 ### Upgrade notes
 

@@ -557,11 +557,14 @@ async def evaluate_node(
                 embedded = eval_action_result.get("_turn_result")
                 if embedded is not None:
                     eval_action_result = embedded
+            evaluated_state = state.to_dict()
             eval_result = await evaluator.evaluate(
                 perception=state.perception,
                 action_result=eval_action_result,
-                state=state.to_dict(),
+                state=evaluated_state,
             )
+            # Evaluation reports a degraded run through the copy it was given.
+            degradation_events = list(evaluated_state.get("degradation_events") or [])
 
             decision = getattr(eval_result, "decision", "continue")
             evaluation = {
@@ -589,6 +592,7 @@ async def evaluate_node(
             "stage": "evaluate",
             "evaluation": evaluation,
             "progress_scores": progress_scores,
+            "degradation_events": degradation_events,
         }
 
         # Optional fulfillment check. FOU-D5f soak finding: this node called a
