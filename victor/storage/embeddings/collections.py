@@ -137,12 +137,26 @@ class StaticEmbeddingCollection:
         self._embeddings: Optional[np.ndarray] = None
         self._item_ids: List[str] = []  # Maps index to item ID
         self._items_hash: Optional[str] = None
+        self._read_from_cache = False
         self._initialization_lock = asyncio.Lock()
 
     @property
     def is_initialized(self) -> bool:
         """Check if collection is initialized."""
         return self._embeddings is not None and len(self._items) > 0
+
+    @property
+    def awaits_model(self) -> bool:
+        """Whether the first search will have to load the embedding model.
+
+        True for items read from the cache while the model is not loaded. Items just
+        embedded are not: that loaded the model, or tried to and failed.
+        """
+        return (
+            self.is_initialized
+            and self._read_from_cache
+            and getattr(self.embedding_service, "is_loaded", None) is False
+        )
 
     @property
     def size(self) -> int:
@@ -232,15 +246,20 @@ class StaticEmbeddingCollection:
             if type(embeddings) is not np.ndarray or embeddings.dtype.kind not in "fiu":
                 return invalid(delete=True, reason="invalid embedding dtype")
 
-            expected_dim = self.embedding_service.dimension
             if len(embeddings.shape) != 2:
                 logger.warning(
                     f"Collection '{self.name}': embeddings have wrong shape: {embeddings.shape}"
                 )
                 return invalid(delete=True, reason="invalid shape")
+            if embeddings.size and not np.any(embeddings):
+                # Written by a version that remembered the zeros of a failed embedding.
+                return invalid(delete=True, reason="nothing was embedded")
 
+            # Compared with the model's width only when that is known without loading
+            # the model. A model not loaded yet is compared at the first search.
+            expected_dim = self._known_dimension()
             cached_dim = embeddings.shape[1]
-            if cached_dim != expected_dim:
+            if expected_dim is not None and cached_dim != expected_dim:
                 logger.debug(
                     f"Collection '{self.name}': embedding dimension mismatch "
                     f"(cached: {cached_dim}, expected: {expected_dim})"
@@ -299,16 +318,77 @@ class StaticEmbeddingCollection:
         self._embeddings = cache_data.get("embeddings")
         self._item_ids = item_ids
         self._items_hash = items_hash
+        self._read_from_cache = True
 
         logger.debug(f"Collection '{self.name}': loaded {len(self._items)} items from cache")
         return True
+
+    def _known_dimension(self) -> Optional[int]:
+        """The width of the model's vectors, when the service knows it without loading.
+
+        Loading the model takes seconds, and a start that only checks what it
+        remembers against the model must not pay that. A service that does not
+        say, or does not say a number, leaves the width unknown.
+        """
+        known = getattr(self.embedding_service, "known_dimension", None)
+        if isinstance(known, int) and not isinstance(known, bool) and known > 0:
+            return known
+        return None
+
+    def _fits(self, query_embedding: Any) -> bool:
+        """Whether a query's vector can be compared with the ones held."""
+        return (
+            self._embeddings is not None
+            and np.shape(query_embedding)[0] == self._embeddings.shape[1]
+        )
+
+    def _must_embed_again(self) -> bool:
+        """Whether the vectors held are of another width than the loaded model's.
+
+        They were remembered under the model's name, and are compared with it once it
+        is loaded. The query says nothing about them: where the model could not be
+        loaded it is a stand-in vector of the default width.
+        """
+        known = self._known_dimension()
+        return (
+            self._embeddings is not None
+            and known is not None
+            and known != self._embeddings.shape[1]
+        )
+
+    def _held_texts(self) -> List[str]:
+        return [self._items[item_id].text for item_id in self._item_ids]
+
+    def _hold_again(self, embeddings: np.ndarray) -> None:
+        """Hold and remember new vectors for the items already held."""
+        logger.info(
+            f"Collection '{self.name}': the model gives vectors of another width than the "
+            "ones remembered; computed them again"
+        )
+        self._embeddings = embeddings
+        if self._items_hash is not None:
+            self._save_to_cache(self._items_hash)
+
+    def _hold_nothing(self) -> None:
+        """Hold no items. Nothing is asked of the embedding model: there is nothing to
+        embed, and loading the model to learn a width would cost seconds."""
+        self._items = {}
+        self._embeddings = None
+        self._item_ids = []
+        self._items_hash = None
 
     def _save_to_cache(self, items_hash: str) -> None:
         """Save collection to cache with full metadata for robust validation.
 
         Args:
             items_hash: Hash of items
+
+        Vectors that are all zero are not saved: the service returns them where it
+        could not embed, and saved ones would pass for the real ones from then on.
         """
+        if self._embeddings is not None and not np.any(self._embeddings):
+            logger.debug(f"Collection '{self.name}': nothing was embedded, cache not written")
+            return
         cache_data = {
             "cache_version": self.CACHE_VERSION,
             "items_hash": items_hash,
@@ -346,11 +426,7 @@ class StaticEmbeddingCollection:
         _ensure_numpy()
         async with self._initialization_lock:
             if not items:
-                dimension = self.embedding_service.dimension
-                self._items = {}
-                self._embeddings = np.empty((0, dimension), dtype=np.float32)
-                self._item_ids = []
-                self._items_hash = None
+                self._hold_nothing()
                 return
 
             items_hash = self._calculate_items_hash(items)
@@ -365,6 +441,7 @@ class StaticEmbeddingCollection:
             self._item_ids = item_ids
             self._embeddings = embeddings
             self._items_hash = items_hash
+            self._read_from_cache = False
             self._save_to_cache(items_hash)
             logger.debug(f"Collection '{self.name}': initialized with {len(items)} items")
 
@@ -381,12 +458,7 @@ class StaticEmbeddingCollection:
             raise RuntimeError("Cannot initialize synchronously during asynchronous initialization")
         _ensure_numpy()
         if not items:
-            logger.debug(f"Collection '{self.name}': initialized with empty items")
-            dimension = self.embedding_service.dimension
-            self._items = {}
-            self._embeddings = np.empty((0, dimension), dtype=np.float32)
-            self._item_ids = []
-            self._items_hash = None
+            self._hold_nothing()
             return
 
         # Calculate hash to check cache validity
@@ -407,6 +479,7 @@ class StaticEmbeddingCollection:
         texts = [item.text for item in items]
         self._embeddings = self.embedding_service.embed_batch_sync(texts)
         self._items_hash = items_hash
+        self._read_from_cache = False
 
         # Save to cache
         self._save_to_cache(items_hash)
@@ -418,6 +491,14 @@ class StaticEmbeddingCollection:
     ):
         """Shared similarity computation for sync/async search."""
         _ensure_numpy()
+        if self._embeddings is None:
+            return []
+        if not self._fits(query_embedding):
+            logger.debug(
+                f"Collection '{self.name}': the query's vector is of another width than the "
+                "ones held; returning empty results"
+            )
+            return []
         if use_weighted_similarity:
             corpus_texts = [self._items[pid].text for pid in self._item_ids]
             similarities = EmbeddingService.weighted_cosine_similarity(
@@ -463,6 +544,11 @@ class StaticEmbeddingCollection:
 
         # Get query embedding
         query_embedding = await self.embedding_service.embed_text(query)
+        if self._must_embed_again():
+            async with self._initialization_lock:
+                # Another search may have done it while this one waited.
+                if self._must_embed_again():
+                    self._hold_again(await self.embedding_service.embed_batch(self._held_texts()))
 
         return self._compute_similarities(
             query_embedding, query, top_k, threshold, use_weighted_similarity
@@ -494,6 +580,8 @@ class StaticEmbeddingCollection:
 
         # Get query embedding
         query_embedding = self.embedding_service.embed_text_sync(query)
+        if self._must_embed_again():
+            self._hold_again(self.embedding_service.embed_batch_sync(self._held_texts()))
 
         return self._compute_similarities(
             query_embedding, query, top_k, threshold, use_weighted_similarity
