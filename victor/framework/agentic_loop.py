@@ -201,6 +201,7 @@ if TYPE_CHECKING:
         TurnExecutor,
         TurnResult,
     )
+    from victor.framework.loop_state import LoopState
     from victor.storage.memory.unified import UnifiedMemoryCoordinator
     from victor.framework.verification import VerificationResult
 
@@ -893,20 +894,71 @@ class AgenticLoop(TopologyPlanningMixin):
         raise RuntimeError("Runtime intelligence did not produce a perception snapshot")
 
     def _reset_run_state(self) -> None:
-        """Reset run-owned evaluation state for buffered and token-streamed execution."""
-        self._progress_scores = []
-        self._score_history = []
-        self._verify_retries = 0  # FEP-0018: reset per run
-        self._last_lsp_signature = None  # FEP-0019 Phase 3: reset per run
+        """Reset run-owned evaluation state for buffered and token-streamed execution.
+
+        A new run and a run continued from an empty saved state start the same way, so the
+        reset restores ``LoopState.empty()``. The keys evaluation adds to the run's state
+        are not part of the saved loop state; they are cleared here.
+        """
+        from victor.framework.loop_state import LoopState
+
         self._graph_evaluation_state = {}
-        self.turn_evaluation_controller.reset()  # resets spin_detector + content-repetition + plateau
-        self.criteria_builder.reset()
-        # Both collaborators exist even when disabled; their state belongs to this run.
-        self.effect_gate.reset()
+        self.restore_loop_state(LoopState.empty())
+
+    def snapshot_loop_state(self) -> LoopState:
+        """Copy what the loop itself remembers about the current run, as plain data.
+
+        That is the turn decision's memory, the three gates, the collected criteria and the
+        loop's own counters; not the run's state (see :mod:`victor.framework.loop_state`).
+        The copy does not change when the run goes on.
+        """
+        from victor.framework.loop_state import (
+            LOOP_STATE_SCHEMA_VERSION,
+            CriteriaGateHistory,
+            LoopCounters,
+            LoopState,
+        )
+
+        # Like _evaluate, which works without the criteria gate on a loop built without one.
+        criteria_gate = getattr(self, "criteria_gate", None)
+        return LoopState(
+            schema_version=LOOP_STATE_SCHEMA_VERSION,
+            turn=self.turn_evaluation_controller.snapshot(),
+            effect_gate=self.effect_gate.snapshot(),
+            criteria_gate=(
+                criteria_gate.snapshot() if criteria_gate is not None else CriteriaGateHistory()
+            ),
+            per_turn_auditor=self.per_turn_auditor.snapshot(),
+            criteria_builder=self.criteria_builder.snapshot(),
+            counters=LoopCounters(
+                progress_scores=list(self._progress_scores),
+                score_history=list(self._score_history),
+                verify_retries=self._verify_retries,
+                last_lsp_signature=self._last_lsp_signature,
+            ),
+        )
+
+    def restore_loop_state(self, state: LoopState) -> None:
+        """Forget the current run and remember ``state`` instead.
+
+        Thresholds and other configuration do not change. A disabled effect gate keeps
+        nothing, as after its reset, so its saved section is dropped while the gate is off.
+        Restoring does not touch the run's state.
+        """
+        from victor.framework.loop_state import LoopState
+
+        remembered = LoopState.model_validate(state)
+        self.turn_evaluation_controller.restore(remembered.turn)
+        self.criteria_builder.restore(remembered.criteria_builder)
+        self.effect_gate.restore(remembered.effect_gate)
         criteria_gate = getattr(self, "criteria_gate", None)
         if criteria_gate is not None:
-            criteria_gate.reset()
-        self.per_turn_auditor.reset()
+            criteria_gate.restore(remembered.criteria_gate)
+        self.per_turn_auditor.restore(remembered.per_turn_auditor)
+        self._progress_scores = list(remembered.counters.progress_scores)
+        self._score_history = list(remembered.counters.score_history)
+        self._verify_retries = remembered.counters.verify_retries  # FEP-0018: one count per run
+        self._last_lsp_signature = remembered.counters.last_lsp_signature  # FEP-0019 Phase 3
 
     async def evaluate_completed_turn(
         self,

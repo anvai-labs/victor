@@ -45,6 +45,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`tests/fixtures/turn_decision/decisions.json`) and have to be reproduced. The layering
   ratchet keeps the two decision modules free of runtime imports. This is the second step
   of the shared-core plan ([FEP-0052](feps/fep-0052-shared-rust-core.md)).
+- What the chat loop itself remembers about a run beyond that is saved in one typed object
+  (`LoopState`): the effect, criteria and per-turn auditor gates, the collected criteria and
+  the loop's own scores and retry counts. `AgenticLoop.snapshot_loop_state()` returns it and
+  `restore_loop_state()` continues from it. Starting a run is a restore of the empty state, so
+  a new run and a continued one begin the same way. The loop decides as before. The run's own
+  state is not part of it yet: the low-confidence retry budget and the other keys evaluation
+  adds to a run's state still need a typed home. The record keeps file names, shell commands,
+  tool errors and the previous answer word for word, so filter it before writing it anywhere.
+  A score that JSON cannot carry (NaN or infinity) is refused when a state is saved. This is
+  the third step of the shared-core plan ([FEP-0052](feps/fep-0052-shared-rust-core.md)).
 - Black, Ruff and MyPy are pinned in one place. CI now installs Black through
   `scripts/ci/release_contract.py black` (26.10.1; the workflow carried a separate,
   stale `26.3.1`), Ruff moves to 0.17.6, and `.pre-commit-config.yaml` mirrors the

@@ -589,6 +589,38 @@ class FulfillmentCriteriaBuilder:
         self._doc_files.clear()
         self._errors.clear()
 
+    def snapshot(self) -> CriteriaBuilderHistory:
+        """Copy what the builder has collected, as plain data."""
+        return CriteriaBuilderHistory(
+            written_files=list(self._written_files),
+            edited_files=list(self._edited_files),
+            test_files=list(self._test_files),
+            doc_files=list(self._doc_files),
+            errors=list(self._errors),
+        )
+
+    def restore(self, history: CriteriaBuilderHistory) -> None:
+        """Forget what was collected and hold ``history`` instead."""
+        remembered = CriteriaBuilderHistory.model_validate(history)
+        self._written_files[:] = remembered.written_files
+        self._edited_files[:] = remembered.edited_files
+        self._test_files[:] = remembered.test_files
+        self._doc_files[:] = remembered.doc_files
+        self._errors[:] = remembered.errors
+
+
+class CriteriaBuilderHistory(_History):
+    """What :class:`FulfillmentCriteriaBuilder` remembers between turns.
+
+    File names and tool errors are kept word for word, so they may include secrets.
+    """
+
+    written_files: List[str] = Field(default_factory=list)
+    edited_files: List[str] = Field(default_factory=list)
+    test_files: List[str] = Field(default_factory=list)
+    doc_files: List[str] = Field(default_factory=list)
+    errors: List[str] = Field(default_factory=list)
+
 
 # =============================================================================
 # Shared per-turn evaluation: content-repetition, plateau, and the controller
@@ -700,7 +732,10 @@ class PlateauResult:
 class PlateauHistory(_History):
     """What :class:`PlateauDetector` remembers between turns: one score per turn."""
 
-    scores: List[Annotated[float, Field(strict=True)]] = Field(default_factory=list)
+    # A score JSON cannot carry (NaN or infinity) is refused when the state is saved.
+    scores: List[Annotated[float, Field(strict=True, allow_inf_nan=False)]] = Field(
+        default_factory=list
+    )
 
 
 class PlateauDetector(PlateauHistory):
@@ -759,6 +794,18 @@ class TurnState(_History):
     plateau: PlateauHistory
     search_novelty: NoveltyHistory
     best_content_len: Count
+
+    @classmethod
+    def empty(cls) -> TurnState:
+        """The memory of a run that has not started."""
+        return cls(
+            schema_version=TURN_STATE_SCHEMA_VERSION,
+            spin=SpinHistory(),
+            content_repetition=RepetitionHistory(),
+            plateau=PlateauHistory(),
+            search_novelty=NoveltyHistory(),
+            best_content_len=0,
+        )
 
 
 @dataclass(frozen=True)
