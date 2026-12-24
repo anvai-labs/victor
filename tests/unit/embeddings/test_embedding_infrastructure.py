@@ -334,7 +334,7 @@ class TestStaticEmbeddingCollection:
             assert collection._item_ids == ["second"]
             await collection.initialize([])
             assert collection._items_hash is None
-            assert collection._embeddings.shape == (0, 384)
+            assert collection._embeddings is None
             assert collection.size == 0
         finally:
             for task in (first, second):

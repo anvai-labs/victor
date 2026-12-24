@@ -81,6 +81,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   shipped file and compares it with the pure loader's result. In a fresh
   process the first agent took 1.67 s to build before and 1.25 s after, on an idle machine
   and with a stand-in for the provider; agents after the first were already fast.
+- Starting a chat no longer loads the embedding model. Every start built the collection of the
+  skill matcher and, with no skill to embed, asked the model for its width, which imports torch
+  and loads the weights on the event loop. An empty collection now asks nothing, and remembered
+  embeddings are checked against the model only once it is loaded. Where there are skills to
+  match, the model loads in a worker thread while the chat starts, and a first message sent
+  before that is done waits for the rest. A one-shot chat that embeds nothing went from about
+  10 s to 5.3 s and from about 1.2 GB to 225 MB of memory. If a search finds that the
+  remembered embeddings do not fit the loaded model, it computes them again, and the zeros that
+  stand in for a failed embedding are no longer remembered. Loading the model no longer
+  replaces `sys.stderr` for the whole process, which could lose what was written to it while
+  the UI was running.
 
 ### Deprecated
 

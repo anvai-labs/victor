@@ -435,6 +435,7 @@ def test_similarity_reporting_selects_real_store_and_native_integration(source):
                 "tests/unit/framework/test_skill_matcher.py",
                 "tests/unit/framework/test_skill_matcher_multi.py",
                 "tests/unit/framework/test_skill_registry_wiring.py",
+                "tests/unit/storage/embeddings/test_collections.py",
             ],
         ),
         (
@@ -444,6 +445,7 @@ def test_similarity_reporting_selects_real_store_and_native_integration(source):
                 "tests/unit/embeddings/test_embedding_infrastructure.py",
                 "tests/unit/embeddings/test_import_guards.py",
                 "tests/unit/processing/test_graph_embeddings_batch.py",
+                "tests/unit/storage/embeddings/test_service_dimension.py",
             ],
         ),
         (
