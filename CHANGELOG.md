@@ -51,6 +51,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   same versions (it was at Black 26.3.1, Ruff 0.15.20 and MyPy 1.14.1). Guard tests
   keep the `ci` and `dev` pins and the pre-commit revisions equal, so a bump of one
   of these tools moves all three in the same change.
+- All three deployment locks pin `sandhi-gateway==0.28.2` (the floor stays `>=0.26.0`). The
+  release adds nothing but catalogue entries for Z.AI `glm-5.3-flash` and `glm-5.4`; the
+  gateway behaves as in 0.28.1.
 
 ### Deprecated
 
