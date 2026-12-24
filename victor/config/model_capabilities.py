@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 import yaml
+from victor.core.yaml_utils import safe_load as yaml_safe_load
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,7 @@ def _load_tool_capable_patterns_from_yaml(
     model_caps_path = config_dir / "model_capabilities.yaml"
     if model_caps_path.exists():
         try:
-            model_caps_data = yaml.safe_load(model_caps_path.read_text()) or {}
+            model_caps_data = yaml_safe_load(model_caps_path.read_text()) or {}
             _extract_tool_capable_patterns(model_caps_data, result)
             logger.debug(f"Loaded model capabilities from {model_caps_path}")
         except Exception as e:

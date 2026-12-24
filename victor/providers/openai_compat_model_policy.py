@@ -29,6 +29,8 @@ import json
 
 import yaml
 
+from victor.core.yaml_utils import safe_load as yaml_safe_load
+
 try:
     import sandhi_gateway as _sandhi_gateway  # type: ignore[import-untyped]
 except Exception as exc:  # pragma: no cover - installation is validated by provider creation
@@ -119,7 +121,7 @@ def _optional_bool(config: Mapping[str, Any], key: str, path: str, default: bool
 
 def _load_specs(path: Path = _CONFIG_PATH) -> Mapping[str, OpenAICompatProviderSpec]:
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        raw = yaml_safe_load(path.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError) as exc:
         raise OpenAICompatConfigError(f"failed to load {path}: {exc}") from exc
 

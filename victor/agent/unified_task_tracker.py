@@ -45,7 +45,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, TYPE_CHECKING
 
-import yaml
 
 from victor.agent.action_authorizer import build_write_tool_set
 from victor.core.loop_thresholds import (
@@ -55,6 +54,7 @@ from victor.core.loop_thresholds import (
 from victor.tools.tool_names import ToolNames, get_canonical_name
 from victor.tools.metadata_registry import get_signature_params
 from victor.protocols.mode_aware import ModeAwareMixin
+from victor.core.yaml_utils import safe_load as yaml_safe_load
 
 if TYPE_CHECKING:
     from victor.agent.unified_classifier import ClassificationResult
@@ -478,7 +478,7 @@ class UnifiedTaskConfigLoader:
         if task_config_path.exists():
             try:
                 with open(task_config_path) as f:
-                    task_config = yaml.safe_load(f) or {}
+                    task_config = yaml_safe_load(f) or {}
 
                 # Restructure to match our expected format
                 self._config = {

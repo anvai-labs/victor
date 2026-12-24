@@ -72,6 +72,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   about 5 ms with the same answer. The first start in a folder pays the old cost once and
   writes the index. Both files are safe to delete: they are rebuilt, and never read in
   place of a result.
+- Starting a chat no longer loads the OpenAI SDK unless an OpenAI client is built, and ten
+  loaders that read shipped YAML at a start use PyYAML's C loader. The SDK takes about a
+  quarter of a second to import and was pulled in, while the first agent was built, by the
+  provider module that the Sandhi transport builds on. The C loader gives the same data as
+  the pure one for every file Victor ships. Nine of the loaders catch their
+  own errors and continue with built-in defaults, so each now has a test that reads the
+  shipped file and compares it with the pure loader's result. In a fresh
+  process the first agent took 1.67 s to build before and 1.25 s after, on an idle machine
+  and with a stand-in for the provider; agents after the first were already fast.
 
 ### Deprecated
 
