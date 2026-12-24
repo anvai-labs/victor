@@ -24,6 +24,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from pydantic import BaseModel, ConfigDict, Field
+
+from victor.agent.search_novelty import Count
 from victor.framework.evaluation_nodes import EvaluationDecision, EvaluationResult
 
 
@@ -159,6 +162,15 @@ class CriteriaGateConfig:
     max_downgrades: int = 2
 
 
+class CriteriaGateHistory(BaseModel):
+    """What :class:`CriteriaGate` remembers between turns: plain, serialisable data."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    downgrades: Count = 0
+    last_unmet: List[str] = Field(default_factory=list)
+
+
 class CriteriaGate:
     """Downgrade an ungrounded COMPLETE while caller criteria are unmet,
     bounded; annotate the final decision with any unmet minimums.
@@ -177,6 +189,16 @@ class CriteriaGate:
     def reset(self) -> None:
         self._downgrades = 0
         self.last_unmet: List[str] = []
+
+    def snapshot(self) -> CriteriaGateHistory:
+        """Copy what the gate remembers, as plain data."""
+        return CriteriaGateHistory(downgrades=self._downgrades, last_unmet=list(self.last_unmet))
+
+    def restore(self, history: CriteriaGateHistory) -> None:
+        """Forget the current run and remember ``history`` instead."""
+        remembered = CriteriaGateHistory.model_validate(history)
+        self._downgrades = remembered.downgrades
+        self.last_unmet = list(remembered.last_unmet)
 
     @staticmethod
     def _count_state_entries(state: Dict[str, Any], key: str) -> int:

@@ -28,8 +28,15 @@ import asyncio
 import pytest
 
 from victor.agent.action_authorizer import ActionIntent
-from victor.agent.turn_policy import SpinDetector, TurnDecision, TurnEvaluationController
+from victor.agent.turn_policy import (
+    FulfillmentCriteriaBuilder,
+    SpinDetector,
+    TurnDecision,
+    TurnEvaluationController,
+)
 from victor.framework.agentic_loop import AgenticLoop, AgenticLoopConfig
+from victor.framework.effect_gate import EffectGate
+from victor.framework.per_turn_auditor import PerTurnAuditor
 from victor.framework.evaluation_nodes import EvaluationDecision, EvaluationResult
 from victor.providers.base import StreamChunk
 
@@ -71,11 +78,11 @@ def _loop(port, *, evaluations, turn_executor=None):
     loop.turn_evaluation_controller = TurnEvaluationController(
         spin_detector=loop.spin_detector, enable_plateau_nudge=False, enable_budget_warning=False
     )
-    loop.criteria_builder = SimpleNamespace(
-        reset=lambda: None, record_tool_result=lambda result: None
-    )
-    loop.effect_gate = SimpleNamespace(reset=lambda: None)
-    loop.per_turn_auditor = SimpleNamespace(reset=lambda: None)
+    # The run reset now saves and restores the memory of these three, so they are the real
+    # (disabled) objects; a stand-in with only a reset would not do.
+    loop.criteria_builder = FulfillmentCriteriaBuilder()
+    loop.effect_gate = EffectGate()
+    loop.per_turn_auditor = PerTurnAuditor()
     loop.nudge_policy = SimpleNamespace(
         evaluate=lambda spin: SimpleNamespace(should_inject=False),
         budget_warning=lambda i, m: SimpleNamespace(should_inject=False),
