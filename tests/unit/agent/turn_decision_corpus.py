@@ -68,7 +68,7 @@ _MAX_ITERATIONS = [4, 8, 20]
 
 
 @dataclass(frozen=True)
-class Corpus:
+class DecisionCorpus:
     configs: Dict[str, Dict[str, Any]]
     parity: List[Dict[str, Any]]
     seeded: List[Dict[str, Any]]
@@ -479,7 +479,7 @@ def parity_rows(cases: Sequence[Sequence[Mapping[str, Any]]]) -> List[Dict[str, 
     return [merged[key] for key in sorted(merged)]
 
 
-def read_corpus(path: Path = CORPUS) -> Corpus:
+def read_corpus(path: Path = CORPUS) -> DecisionCorpus:
     """The corpus, with each row's thresholds filled in from the table."""
     configs: Dict[str, Dict[str, Any]] = {}
     kinds: Dict[str, List[Dict[str, Any]]] = {"parity": [], "seeded": [], "edge": []}
@@ -497,7 +497,7 @@ def read_corpus(path: Path = CORPUS) -> Corpus:
             kinds[record["kind"]].append(record)
         else:
             raise ValueError(f"{path}: unknown line kind {record['kind']!r}")
-    return Corpus(configs=configs, **kinds)
+    return DecisionCorpus(configs=configs, **kinds)
 
 
 def write_corpus(
