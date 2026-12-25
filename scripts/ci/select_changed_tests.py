@@ -1660,7 +1660,9 @@ RELATED_TESTS = {
     "pyproject.toml": (
         "tests/unit/config/test_dependencies.py",
         "tests/unit/providers/test_sandhi_pin_alignment.py",
+        "tests/unit/scripts/test_security_workflow_contract.py",
     ),
+    ".pre-commit-config.yaml": ("tests/unit/scripts/test_security_workflow_contract.py",),
     "requirements.txt": (
         "tests/unit/config/test_dependencies.py",
         "tests/unit/providers/test_sandhi_pin_alignment.py",

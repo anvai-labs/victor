@@ -69,7 +69,7 @@ dev = [
     "pytest-benchmark>=5.3.1",
     "black==26.12.0",
     "ruff>=0.5",
-    "mypy==2.4.1",
+    "mypy==2.5.0",
 ]
 native-dev = [
     "maturin==1.16.0",  # Build Rust extensions

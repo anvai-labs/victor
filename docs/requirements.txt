@@ -23,6 +23,6 @@ furo>=2025.12.19
 sphinx-autobuild>=2025.8.25
 
 # Type validation (optional, for better docs)
-mypy==2.4.1
+mypy==2.5.0
 types-requests>=2.33.0.20261030
 types-aiofiles>=25.1.0.20261107
