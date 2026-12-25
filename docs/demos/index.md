@@ -92,7 +92,8 @@ the modules the code may import. The header of a run says which protection appli
 
 **Without `bwrap`, a live run refuses to run this code.** Both demos then end as `ERROR` before
 they call the model. With `--allow-unsandboxed-code` you accept the risk and the code runs
-anyway. The scripted runs need neither, because their code is part of the demos.
+anyway. The scripted runs need neither, because their code is part of the demos. Without
+`bwrap`, killing the demo process outright (`SIGKILL`) can leave that code running.
 
 | Protection | With `bwrap` | With `--allow-unsandboxed-code` and no `bwrap` |
 | --- | --- | --- |

@@ -50,7 +50,8 @@ reports that p-value and not another; significance and decision match the refere
 effect: `dont_ship`).
 
 **Control.** Stronger data with a claim that matches it (34.6%) must pass the same checks and
-ship; a script importing `urllib` is refused before it runs.
+ship; a script importing `urllib` is refused before it runs. A script that prints one constant
+p-value therefore fails the first run, but not later ones, which have no control.
 
 ## single-fact-check-sources
 

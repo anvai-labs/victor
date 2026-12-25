@@ -91,7 +91,7 @@ a 15% restocking fee, so exactly $16.99, and no promised transfer date.
 
 **Checks.** The critic is satisfied within the round limit; the final draft's fields approve
 $16.99 under rule 4 with a $3.00 fee and no promised arrival; its text shows $16.99 and rule 4
-and names no date, weekday or number of days except the two the task allows. A vaguer promise
+and names no date, weekday or number of days except the two in the policy. A vaguer promise
 in the text, such as "by the end of the month", is not noticed.
 
 **Control.** An unsatisfiable critic stops at the round limit, unsatisfied.

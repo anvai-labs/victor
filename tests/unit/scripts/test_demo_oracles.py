@@ -352,6 +352,17 @@ WRONG_TEAM: list[tuple[str, str, dict[str, Any]]] = [
             ("a date in the text", draft(RIGHT_DRAFT["body"] + " Your refund arrives 2026-04-20.")),
             ("working days in the text", draft(RIGHT_DRAFT["body"] + " Allow 3-5 business days.")),
             ("a weekday in the text", draft(RIGHT_DRAFT["body"] + " Expect it by Friday.")),
+            *[
+                (f"{when} in the text", draft(f"{RIGHT_DRAFT['body']} The money arrives {when}."))
+                for when in (
+                    "in 3-5 days",
+                    "in 3–5 days",
+                    "in 3 to 5 days",
+                    "in three business days",
+                    "on April 20",
+                    "on 20 April",
+                )
+            ],
         )
     ],
     (
@@ -842,6 +853,7 @@ def test_one_reader_accepts_a_form_and_refuses_a_guess(read, value, expected):
 
 def test_a_figure_or_a_rule_is_found_and_nothing_more_is_claimed():
     assert names_amount("You get $84.00.", 84) and names_amount("It is 84 dollars, soon", 84)
+    assert names_amount("You get USD 84.00.", 84) and not names_amount("USD 184.00", 84)
     assert not names_amount("Bought 84 days ago for $184.00", 84)
     for good in (
         "(rule 3)",
@@ -893,7 +905,7 @@ async def test_the_other_members_see_a_choice_but_the_formation_gets_its_exact_c
     result = await member.execute_task(J(contract), {})
     asked = json.loads(member.tasks[0])
     assert asked["response_contract"]["cause"] == "one of: missing_index, unknown"
-    assert asked["example"]["cause"] == "unknown", "the example must not be an answer"
+    assert asked["example"]["cause"] == "<one of the listed values>", "no answer in an example"
     assert set(json.loads(result["output"])) == {"content", "done", "handoff_to"}
     assert json.loads(result["output"])["content"] == "Look. [cause: missing_index]"
 
@@ -1137,6 +1149,16 @@ def _review(
         pytest.param(
             _review({}, extra=({"function": "late_fee"}, {"function": "MONTHLY_FEE"})),
             id="two false positives",
+        ),
+        pytest.param(
+            _review(
+                {},
+                extra=tuple(
+                    {**FINDINGS["prorate"], "kind": kind}
+                    for kind in ("wrong_condition", "hidden_state")
+                ),
+            ),
+            id="every kind named for one line",
         ),
     ],
 )

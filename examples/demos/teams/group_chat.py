@@ -178,25 +178,35 @@ class GroupChatWarRoom(DemoBase):
         ]
 
     async def controls(self, inputs: Inputs, sandbox: Path, env: Env) -> list[Check]:
-        def vague(task: Any, context: dict[str, Any]) -> str:
-            return json.dumps(
-                {"content": "Still looking at the dashboard.", "done": False, "handoff_to": None}
-            )
+        # All three speak and two are right, but one blames the network until the end.
+        reports: dict[str, list[dict[str, str]]] = {name: [] for name in PROMPTS}
 
-        members = [FunctionMember(name, vague) for name in ("on_call", "database", "network")]
+        def engineer(name: str) -> FunctionMember:
+            cause = "network_fault" if name == "network" else RIGHT_CAUSE
+
+            def speak(task: Any, context: dict[str, Any]) -> str:
+                reports[name].append({"cause": cause, "mitigation": "rollback_release"})
+                return json.dumps(
+                    {"content": f"I still say {cause}.", "done": False, "handoff_to": None}
+                )
+
+            return FunctionMember(name, speak)
+
+        members = [engineer(name) for name in PROMPTS]
         result = await run_team(
             TeamFormation.GROUP_CHAT,
             members,
             TASK,
             context={
                 "conversation_max_turns": MAX_TURNS,
-                "termination_func": lambda transcript: resolved({}),
+                "termination_func": lambda transcript: resolved(reports),
             },
         )
         return [
             Check(
-                "a chat that never converges ends at max_turns as a failure",
+                "a chat with a disputed cause ends at max_turns as a failure",
                 result["success"] is False
+                and all(reports.values())
                 and all(
                     value.metadata.get("conversation_termination") == "max_turns"
                     for value in result["member_results"].values()

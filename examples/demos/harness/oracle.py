@@ -130,7 +130,9 @@ def refund_problems(items: list[dict[str, Any]], ids: list[str], *, rule: bool =
     return problems
 
 
-_DOLLARS = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)|\b(\d[\d,]*(?:\.\d+)?) ?(?:usd|dollars)\b")
+_DOLLARS = re.compile(
+    r"(?:\$|\busd)\s?(\d[\d,]*(?:\.\d+)?)|\b(\d[\d,]*(?:\.\d+)?) ?(?:usd|dollars)\b"
+)
 
 
 def names_amount(statement: str, dollars: float) -> bool:

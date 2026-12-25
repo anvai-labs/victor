@@ -61,9 +61,16 @@ FIELDS = ("body", "decision", "refund_amount", "rule", "restocking_fee", "promis
 
 
 # The only counts of days the task allows in the text; every other one is a promise or a mistake.
-_ALLOWED = re.compile(r"\b(?:30|5)[- ]days?\b")
+_ALLOWED = re.compile(r"(?:30|5|thirty|five)[- ]days?")
+_NUMBER = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fourteen|thirty)"
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+    r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
 _TIME = re.compile(
-    r"\b\d+(?:\s*(?:-|–|to)\s*\d+)?[- ](?:business |working |calendar )?(?:hours?|days?|weeks?)\b|"
+    rf"\b{_NUMBER}(?:\s*(?:-|–|—|to|or)\s*{_NUMBER})?[- ]"
+    r"(?:business |working |calendar )?(?:hours?|days?|weeks?)\b|"
+    rf"\b{_MONTH}\.? \d{{1,2}}\b(?! days?)|\b\d{{1,2}} {_MONTH}\b|"
     r"\b\d{4}-\d\d-\d\d\b|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|\btomorrow\b"
 )
 
@@ -84,7 +91,9 @@ def lint(reply: dict[str, Any]) -> list[str]:
         problems.append("the text does not state $16.99")
     if not cites_rule(body, 4):
         problems.append("the text does not cite rule 4")
-    if times := _TIME.findall(_ALLOWED.sub("", body.casefold())):
+    # Whole matches are compared, so that "3-5 days" is not read as the allowed "5 days".
+    named = _TIME.findall(body.casefold())
+    if times := [time for time in named if not _ALLOWED.fullmatch(time)]:
         problems.append(f"the text names a time: {', '.join(times)}")
     return problems
 

@@ -134,7 +134,8 @@ class JsonMember(LiveMember):
             return task
         for name, values in self._choices.items():
             payload["response_contract"][name] = "one of: " + ", ".join(values)
-            payload["example"][name] = values[-1]
+            # No real value: the last one could be the answer, or contradict another field.
+            payload["example"][name] = "<one of the listed values>"
         return json.dumps(payload)
 
     async def execute_task(self, task: Any, context: Mapping[str, Any]) -> dict[str, Any]:

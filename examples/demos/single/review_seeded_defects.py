@@ -132,7 +132,15 @@ class ReviewSeededDefects(DemoBase):
                     json.dumps(findings)[:240],
                 )
             )
-        extra = sorted(set(found) - {item["function"] for item in BILLING_DEFECTS})
+        seeded = {item["function"]: item for item in BILLING_DEFECTS}
+        extra = sorted(set(found) - set(seeded))
+        # Naming every kind for a faulty line is guessing, so a wrong one counts as well.
+        extra += [
+            f"{name}: {word(item.get('kind'))}"
+            for name, defect in seeded.items()
+            for item in found.get(name, [])
+            if not _finds(item, defect)
+        ]
         checks.append(Check("at most one false positive", len(extra) <= 1, ", ".join(extra)))
         checks.append(
             Check(
