@@ -105,6 +105,8 @@ class PromptCandidateBenchmarkDecision:
     benchmark_score: float = 0.0
     benchmark_runs: int = 0
     promoted: bool = False
+    # Worse than the seed by the paired test, which withdraws an earlier approval.
+    worse: bool = False
     # None when the suite carried no baseline arm — an observation, not a contrast.
     paired_contrast: Optional[Any] = None
 
@@ -136,6 +138,7 @@ class PromptCandidateBenchmarkSyncResult:
                     "benchmark_score": decision.benchmark_score,
                     "benchmark_runs": decision.benchmark_runs,
                     "promoted": decision.promoted,
+                    "worse": decision.worse,
                     "paired_contrast": (
                         decision.paired_contrast.to_dict()
                         if decision.paired_contrast is not None

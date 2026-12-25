@@ -134,9 +134,11 @@ def _auto_evolve_prompt_candidate(
     learner: Any,
     *,
     model_name: str,
-    metrics: dict[str, Any],
 ) -> Optional[tuple[Any, str]]:
-    """Seed one post-run prompt candidate from benchmark outcomes."""
+    """Evolve one prompt candidate after a run.
+
+    The run's results are not credited to it: no task was sent its text.
+    """
     baseline_text = _get_prompt_section_baselines(["ASI_TOOL_EFFECTIVENESS_GUIDANCE"]).get(
         "ASI_TOOL_EFFECTIVENESS_GUIDANCE"
     )
@@ -152,11 +154,6 @@ def _auto_evolve_prompt_candidate(
     if candidate is None:
         return None
 
-    for _ in range(int(metrics.get("passed", 0) or 0)):
-        candidate.update(True)
-    for _ in range(int(metrics.get("failed", 0) or 0) + int(metrics.get("errors", 0) or 0)):
-        candidate.update(False)
-    learner._save_candidate(candidate)
     return candidate, provider
 
 
@@ -513,6 +510,8 @@ def _print_prompt_optimizer_sync_summary(sync_result) -> None:
             status_parts.append("missing")
         if getattr(decision, "passed", False):
             status_parts.append("approved")
+        if getattr(decision, "worse", False):
+            status_parts.append("worse than the baseline, not approved")
         if getattr(decision, "promoted", False):
             status_parts.append("promoted")
         # The paired result is the one that decides approval, so it leads. An
@@ -1097,6 +1096,7 @@ def run_benchmark(
 
         get_feature_flag_manager().disable(FeatureFlag.USE_EDGE_MODEL)
 
+    from victor.evaluation.harness import refuse_parallel_bound_run
     from victor.evaluation.protocol import EvaluationConfig
 
     _metadata, bench_type, runner = _resolve_benchmark_target(benchmark, dataset_path)
@@ -1130,6 +1130,11 @@ def run_benchmark(
         docker_image_override=docker_image_override,
         swebench_image_source=swebench_image_source,
     )
+    try:
+        refuse_parallel_bound_run(config)
+    except ValueError as exc:
+        console.print(f"[bold red]Error:[/] {exc}")
+        raise typer.Exit(1) from exc
     _attach_manifest_metadata(config, runner)
     if benchmark.startswith("swe-bench") and config.eval_backend != "docker":
         # Host verification cannot reproduce the official harness: it depends on
@@ -1239,13 +1244,12 @@ def run_benchmark(
                 evolved = _auto_evolve_prompt_candidate(
                     learner,
                     model_name=config.model or "",
-                    metrics=metrics,
                 )
                 if evolved:
                     candidate, provider = evolved
                     console.print(
                         f"\n[dim]Auto-evolved prompt gen-{candidate.generation} "
-                        f"for {provider} (mean={candidate.mean:.2f})[/]"
+                        f"for {provider} (not measured yet)[/]"
                     )
         except Exception as e:
             logger.debug("Auto-evolve skipped: %s", e)
@@ -2421,6 +2425,10 @@ async def _run_prompt_candidate_suite_async(
         bind_prompt_candidate_evaluation_config,
     )
     from victor.evaluation.agent_adapter import PromptOptimizationBinding, VictorAgentAdapter
+    from victor.evaluation.harness import refuse_parallel_bound_run
+
+    for spec in candidate_specs:
+        refuse_parallel_bound_run(bind_prompt_candidate_evaluation_config(base_config, spec))
 
     providers = dict.fromkeys(provider_override or spec.provider for spec in candidate_specs)
     for arm_provider in providers:

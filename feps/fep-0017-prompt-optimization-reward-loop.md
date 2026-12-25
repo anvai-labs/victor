@@ -64,7 +64,8 @@ whether to serve a recommendation:
 serve = rec.metadata["benchmark_passed"]
 ```
 
-A candidate reaches an ordinary chat only after a benchmark suite approved it. A
+A candidate reaches an ordinary chat only after a benchmark suite approved it by
+the current rule, and only until a later suite shows it to be worse (FEP-0025). A
 suite binds an unapproved candidate by its exact hash, which bypasses this gate.
 
 **Superseded (2026-12-25): proven and explored candidates.** The gate also served a
@@ -72,6 +73,10 @@ candidate with `confidence > 0.6`, which it had earned from the agent's own scor
 and any other in a share of chats (`exploration_enabled`, `exploration_epsilon`).
 Chats no longer reward a candidate, so neither route has evidence behind it. The two
 settings still load and have no effect.
+
+Query-aware few-shot examples are not candidates and do not pass this gate. They are
+rendered from logged runs for each query, have no stored text or hash, and so cannot be
+measured or approved one by one. An evolved `FEW_SHOT_EXAMPLES` candidate does pass it.
 
 ### Attribution (`PROMPT_CANDIDATE_USED`)
 

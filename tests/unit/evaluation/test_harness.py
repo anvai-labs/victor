@@ -1892,3 +1892,19 @@ class TestHarnessErrorHandling:
         # (can't easily test without mocking subprocess)
 
         await env.cleanup()
+
+
+@pytest.mark.parametrize("bound, parallel", [(True, 1), (False, 4)])
+def test_only_a_bound_parallel_run_is_refused(bound, parallel):
+    """One task at a time, or no candidate, is as before."""
+    from victor.evaluation.harness import refuse_parallel_bound_run
+    from victor.evaluation.protocol import BenchmarkType, EvaluationConfig
+
+    refuse_parallel_bound_run(
+        EvaluationConfig(
+            benchmark=BenchmarkType.HUMAN_EVAL,
+            model="m",
+            parallel_tasks=parallel,
+            prompt_candidate_hash="h" if bound else None,
+        )
+    )

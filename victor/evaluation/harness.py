@@ -123,6 +123,8 @@ class PairedContrast:
     baseline_only_pass: int
     both_pass: int
     both_fail: int
+    #: Tasks left out because one arm or both gave no verdict on them.
+    omitted: int = 0
 
     @property
     def discordant(self) -> int:
@@ -159,13 +161,32 @@ class PairedContrast:
         """
         return _fair_coin_tail(self.variant_only_pass, self.discordant)
 
+    @property
+    def worst_case_p(self) -> float:
+        """``one_sided_p`` if the variant had lost every omitted task.
+
+        Tasks are not left out at random: a prompt that makes an agent run into
+        rate limits or errors would drop its own losses. Counting them against
+        the variant means no pattern of missing tasks can produce a win.
+        """
+        return _fair_coin_tail(self.variant_only_pass, self.discordant + self.omitted)
+
+    def loses_to_baseline(self, level: float = APPROVAL_LEVEL) -> bool:
+        """Whether the variant is worse, by the same test in the other direction.
+
+        Judged on the pairs that have a verdict. Withdrawing an approval on them
+        only puts the shipped prompt back.
+        """
+        return _fair_coin_tail(self.baseline_only_pass, self.discordant) <= level
+
     def beats_baseline(self, level: float = APPROVAL_LEVEL) -> bool:
         """Whether the variant is better by the exact paired test at ``level``.
 
+        The win must hold even if every omitted task had been a loss.
         A useless variant passes with probability at most ``level``. The rule this
         replaces, a lead of one standard deviation, let 11-25% through.
         """
-        return self.one_sided_p <= level
+        return self.worst_case_p <= level
 
     @classmethod
     def from_results(
@@ -207,15 +228,17 @@ class PairedContrast:
             baseline_only_pass=counts["bb"],
             both_pass=counts["both"],
             both_fail=counts["neither"],
+            omitted=len(_task_ids(baseline) | _task_ids(variant)) - len(shared),
         )
 
     def summary(self) -> str:
         """One line for the CLI: the effect, the split it rests on, and the p."""
         sign = "+" if self.effect >= 0 else ""
+        omitted = f", {self.omitted} omitted, p={self.worst_case_p:.3f} if lost"
         return (
             f"{sign}{self.effect}/{self.n_paired} "
             f"(disc {self.variant_only_pass}/{self.baseline_only_pass}, "
-            f"one-sided p={self.one_sided_p:.3f})"
+            f"one-sided p={self.one_sided_p:.3f}{omitted if self.omitted else ''})"
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -229,7 +252,26 @@ class PairedContrast:
             "effect": self.effect,
             "mcnemar_p": self.mcnemar_p,
             "one_sided_p": self.one_sided_p,
+            "omitted": self.omitted,
+            "worst_case_p": self.worst_case_p,
         }
+
+
+def refuse_parallel_bound_run(config: EvaluationConfig) -> None:
+    """Refuse to run the tasks of a bound prompt candidate at the same time.
+
+    The tasks share one agent, whose record of its requests could then credit one
+    task with what another one sent.
+
+    Raises:
+        ValueError: If a candidate is bound and more than one task would run at once
+    """
+    if getattr(config, "prompt_candidate_hash", None) and config.parallel_tasks > 1:
+        raise ValueError(
+            f"A run bound to a prompt candidate cannot use --parallel {config.parallel_tasks}: "
+            "its tasks share one agent, so what each of them was sent could not be told apart. "
+            "Run it with --parallel 1."
+        )
 
 
 def was_throttled(task: Any) -> bool:
@@ -253,10 +295,34 @@ def was_throttled(task: Any) -> bool:
     return is_rate_limit(haystack)
 
 
+def gave_verdict(task: Any) -> bool:
+    """Whether a task ended in a verdict on the agent's work.
+
+    An error, a failed environment or a refusing provider says nothing about the
+    prompt. Running out of time does: the prompt decides how the agent spends it.
+    """
+    status = getattr(task, "status", None)
+    if status == TaskStatus.PASSED:
+        return True
+    return (
+        status in (TaskStatus.FAILED, TaskStatus.TIMEOUT)
+        and getattr(task, "failure_category", None) != BenchmarkFailureCategory.ENVIRONMENT_ERROR
+        and not was_throttled(task)
+    )
+
+
+def _task_ids(result: Any) -> set[str]:
+    return {
+        task.task_id
+        for task in getattr(result, "task_results", []) or []
+        if getattr(task, "task_id", "")
+    }
+
+
 def _passed_by_task(result: "EvaluationResult") -> dict[str, bool]:
     """Map task id to whether it passed, for one arm.
 
-    Throttled tasks are omitted, which drops the whole pair — a task only
+    Tasks without a verdict are omitted, which drops the whole pair — a task only
     counts when *both* arms got a real attempt at it. Running three arms back to
     back exhausted one provider's quota and the last arm recorded 0/24 in 128
     seconds: ten explicit 429s and an agent that never received a response. That
@@ -276,7 +342,7 @@ def _passed_by_task(result: "EvaluationResult") -> dict[str, bool]:
         task.task_id: task.status == TaskStatus.PASSED
         for task in getattr(result, "task_results", []) or []
         if getattr(task, "task_id", "")
-        and not was_throttled(task)
+        and gave_verdict(task)
         and (not bound or served_bound_prompt(task, config))
     }
 
@@ -1297,6 +1363,7 @@ class EvaluationHarness:
             run_source_scope(RunSource.BENCHMARK),
             durable_evaluation_conversations(),
         ):
+            refuse_parallel_bound_run(config)
             return await self._run_evaluation(
                 config,
                 runner,

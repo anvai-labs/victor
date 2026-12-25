@@ -160,9 +160,10 @@ class TestBenchmarkGateHasAnExit:
         rec = _recommend(learner)
         assert should_serve_candidate(rec) is True
 
-    def test_a_validated_candidate_is_never_displaced_by_a_pending_one(self, learner):
+    @pytest.mark.parametrize("active", [False, True])
+    def test_a_validated_candidate_is_never_displaced_by_a_pending_one(self, learner, active):
         """An approved candidate must keep priority — pending is a fallback, not a peer."""
-        _fresh_candidate(learner, requires_benchmark=True, benchmark_passed=False)
+        _fresh_candidate(learner, is_active=active, requires_benchmark=True, benchmark_passed=False)
         approved = PromptCandidate(
             section_name=SECTION,
             provider=PROVIDER,

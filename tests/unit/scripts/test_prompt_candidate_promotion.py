@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 
+from victor.framework.rl.learners.candidate_repository import APPROVED_BY_PAIRED_TEST
 from victor.core.completion_markers import (
     BLOCKED_MARKER,
     FILE_DONE_MARKER,
@@ -351,7 +352,7 @@ class TestSeverityCountsDefectsNotAdvisories:
             "requires_benchmark": 0,
             # The real candidate was gate-approved on 1 run, which is why it
             # read as "unproven" rather than "failed benchmark".
-            "benchmark_passed": 1,
+            "benchmark_passed": APPROVED_BY_PAIRED_TEST,
             "benchmark_runs": 1,
             "benchmark_score": 0.67,
             "strategy_chain": "gepa",
@@ -366,6 +367,13 @@ class TestSeverityCountsDefectsNotAdvisories:
         assert verdict == "HOLD", "only defects decide severity"
         assert any("unproven" in r for r in reasons)
         assert any("SERVABLE" in r for r in reasons), "the advisory is still shown"
+
+    def test_an_approval_of_an_earlier_rule_is_not_called_servable(self):
+        """The runtime does not serve it, and it is one defect, not grounds to purge."""
+        verdict, reasons = pc._verdict(self.candidate(benchmark_passed=1), pc._baselines())
+        assert verdict == "HOLD"
+        assert not any("SERVABLE" in r for r in reasons)
+        assert any("not approved" in r for r in reasons)
 
     def test_the_advisory_is_reported_but_never_counted(self):
         """Shown to the operator, absent from the severity arithmetic."""

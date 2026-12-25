@@ -1320,6 +1320,7 @@ class TestPromptOptimizerLearner:
                 {"task_id": "task-1", "status": "passed", "metadata": served},
                 {"task_id": "task-2", "status": "failed", "metadata": served},
                 {"task_id": "never-sent", "status": "error", "metadata": {}},
+                {"task_id": "broke", "status": "error", "metadata": served},
             ],
         }
         eval_path = tmp_path / "eval_swe_bench_test.json"
@@ -1374,6 +1375,7 @@ class TestPromptOptimizerLearner:
                 {"task_id": "dr3-1", "status": "passed", "metadata": served},
                 {"task_id": "dr3-2", "status": "failed", "metadata": served},
                 {"task_id": "never-sent", "status": "error", "metadata": {}},
+                {"task_id": "broke", "status": "error", "metadata": served},
             ],
         }
         eval_path = tmp_path / "eval_dr3_eval_test.json"

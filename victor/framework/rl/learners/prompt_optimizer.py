@@ -723,13 +723,10 @@ class PromptOptimizerLearner(BaseLearner):
         if not candidates:
             return None
 
-        active_candidates = [c for c in candidates if c.is_active]
-        approved_candidates = [c for c in candidates if c.benchmark_passed]
-
-        if active_candidates:
-            candidates = [c for c in active_candidates if c.benchmark_passed] or active_candidates
-        elif approved_candidates:
-            candidates = approved_candidates
+        # Approved ones first: only they are served, so a promoted candidate whose
+        # approval no longer counts must not hide one that a chat may use.
+        candidates = [c for c in candidates if c.benchmark_passed] or candidates
+        candidates = [c for c in candidates if c.is_active] or candidates
 
         # Hybrid: if Pareto enabled, restrict Thompson to frontier candidates
         if self._use_pareto:
@@ -1116,11 +1113,23 @@ class PromptOptimizerLearner(BaseLearner):
         text_hash: str,
         score: float,
         passed: bool,
+        worse: bool = False,
     ) -> Optional[PromptCandidate]:
         """Record a benchmark result for a candidate.
 
-        Uses a running average for benchmark score and remembers whether
-        the candidate has ever passed its gating benchmark.
+        Uses a running average for benchmark score. An approval stands until a
+        later comparison shows the candidate to be worse than the seed.
+
+        Args:
+            section_name: Prompt section of the candidate
+            provider: Provider the benchmark ran on
+            text_hash: Exact candidate hash
+            score: Pass rate of the run
+            passed: Whether this result approves the candidate
+            worse: Whether this result withdraws an earlier approval
+
+        Returns:
+            The updated candidate, or None if it is not stored
         """
         candidate = self._find_candidate(section_name, provider, text_hash)
         if candidate is None:
@@ -1142,7 +1151,13 @@ class PromptOptimizerLearner(BaseLearner):
         cumulative_score = candidate.benchmark_score * previous_runs
         candidate.benchmark_runs += 1
         candidate.benchmark_score = (cumulative_score + score) / candidate.benchmark_runs
-        candidate.benchmark_passed = candidate.benchmark_passed or bool(passed)
+        if worse:
+            if candidate.benchmark_passed:
+                logger.warning("Approval of %s is withdrawn: it lost to the seed", text_hash[:12])
+            candidate.benchmark_passed = False
+            candidate.is_active = False
+        else:
+            candidate.benchmark_passed = candidate.benchmark_passed or bool(passed)
         self._save_candidate(candidate)
         return candidate
 
@@ -1208,7 +1223,11 @@ class PromptOptimizerLearner(BaseLearner):
         tasks, by the exact one-sided paired test at :data:`APPROVAL_LEVEL`. The
         winner is the best of several arms, and the best of many useless prompts
         often looks good, so the level is divided by the number of arms compared.
-        A suite of useless candidates is then approved at most that often.
+        A suite of useless candidates is then approved at most that often. Tasks
+        without a verdict in both arms count as losses of the candidate.
+
+        A candidate that is worse than the seed by the same test loses an approval
+        it had, whether or not it is the winner.
 
         Without a baseline arm nothing is approved. Scores are recorded, but a
         pass rate alone cannot say whether a prompt is better than the one it
@@ -1323,6 +1342,7 @@ class PromptOptimizerLearner(BaseLearner):
             contrast = self._paired_contrast(baseline_run, run)
             is_winner = prompt_candidate_hash == best_hash
             passed = is_winner and contrast is not None and contrast.beats_baseline(level)
+            worse = contrast is not None and contrast.loses_to_baseline()
             if is_winner and contrast is not None and not passed:
                 logger.info(
                     "Candidate %s did not beat the seed: %s (needs one-sided p <= %.4f, "
@@ -1343,6 +1363,7 @@ class PromptOptimizerLearner(BaseLearner):
                     text_hash=prompt_candidate_hash,
                     score=score,
                     passed=passed,
+                    worse=worse,
                 )
                 recorded = candidate is not None
 
@@ -1356,6 +1377,7 @@ class PromptOptimizerLearner(BaseLearner):
                 rank=rank,
                 benchmark_score=(candidate.benchmark_score if candidate is not None else 0.0),
                 benchmark_runs=(candidate.benchmark_runs if candidate is not None else 0),
+                worse=worse,
                 paired_contrast=contrast,
             )
             sync_result.decisions.append(decision)
@@ -1926,15 +1948,23 @@ class PromptOptimizerLearner(BaseLearner):
 
     @staticmethod
     def _artifact_task_is_evidence(payload: Dict[str, Any], task: Dict[str, Any]) -> bool:
-        """Whether a saved task says anything about the candidate its run was bound to.
+        """Whether a saved task says anything about the prompt it ran on.
 
+        A task that ended without a verdict, such as an error, does not.
         A task that shows no request with the bound text is left out, as the paired
         contrast leaves it out. It is not a failure of that text.
         """
+        from victor.evaluation.harness import gave_verdict, task_result_from_artifact
+        from victor.evaluation.prompt_serving import served_bound_prompt
+
+        try:
+            if not gave_verdict(task_result_from_artifact(task)):
+                return False
+        except (TypeError, ValueError):
+            return False  # a status or category this version does not know
         config = payload.get("config")
         if not isinstance(config, dict) or not config.get("prompt_candidate_hash"):
             return True
-        from victor.evaluation.prompt_serving import served_bound_prompt
 
         return served_bound_prompt(
             SimpleNamespace(metadata=task.get("metadata")),

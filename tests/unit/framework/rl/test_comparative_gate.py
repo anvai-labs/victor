@@ -31,6 +31,7 @@ from victor.evaluation.harness import (
     PromptCandidateEvaluationSuiteResult,
 )
 from victor.evaluation.protocol import (
+    BenchmarkFailureCategory,
     BenchmarkType,
     EvaluationConfig,
     EvaluationResult,
@@ -197,6 +198,115 @@ class TestTheGateIsComparative:
 
         assert result.decisions[0].paired_contrast.effect == 0
         assert result.decisions[0].passed is False
+
+
+def _error(task):
+    task.status, task.error_message = TaskStatus.ERROR, "docker: image pull failed"
+
+
+def _environment(task):
+    task.status = TaskStatus.FAILED
+    task.failure_category = BenchmarkFailureCategory.ENVIRONMENT_ERROR
+
+
+def _throttle(task):
+    task.status, task.error_message = TaskStatus.FAILED, "429 rate limit exceeded"
+
+
+def _no_proof(task):
+    task.metadata = {}
+
+
+class TestATaskWithoutAVerdictCannotHelpTheCandidate:
+    @pytest.mark.parametrize("breakage", [_error, _environment, _throttle])
+    def test_tasks_the_baseline_never_finished_are_not_wins(self, learner, breakage):
+        baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("F" * 8 + "P" * 12))
+        for task in baseline.result.task_results[:8]:
+            breakage(task)
+
+        result = learner.sync_evaluation_suite(
+            suite(baseline, make_arm("cand-better", outcomes("P" * 20)))
+        )
+
+        contrast = result.decisions[0].paired_contrast
+        assert (contrast.variant_only_pass, contrast.omitted) == (0, 8)
+        assert result.approved_prompt_candidate_hash is None
+
+    @pytest.mark.parametrize("breakage", [_error, _throttle, _no_proof])
+    def test_a_candidate_cannot_win_by_dropping_its_losses(self, learner, breakage):
+        baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("F" * 5 + "P" * 95))
+        candidate = make_arm("cand-better", outcomes("P" * 76 + "F" * 24))
+        for task in candidate.result.task_results[76:]:
+            breakage(task)
+
+        result = learner.sync_evaluation_suite(suite(baseline, candidate))
+
+        contrast = result.decisions[0].paired_contrast
+        assert (contrast.variant_only_pass, contrast.baseline_only_pass) == (5, 0)
+        assert contrast.one_sided_p < 0.05 < contrast.worst_case_p
+        assert result.approved_prompt_candidate_hash is None
+
+    def test_a_win_that_survives_the_worst_case_is_approved(self, learner):
+        baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("F" * 12 + "P" * 8))
+        candidate = make_arm("cand-better", outcomes("P" * 20))
+        _error(candidate.result.task_results[-1])
+
+        result = learner.sync_evaluation_suite(suite(baseline, candidate))
+
+        assert result.decisions[0].paired_contrast.omitted == 1
+        assert result.approved_prompt_candidate_hash == "cand-better"
+
+    def test_running_out_of_time_is_a_verdict(self, learner):
+        baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("P" * 10))
+        candidate = make_arm("cand-worse", outcomes("F" * 10))
+        for task in candidate.result.task_results:
+            task.status = TaskStatus.TIMEOUT
+
+        result = learner.sync_evaluation_suite(suite(baseline, candidate))
+
+        assert result.decisions[0].paired_contrast.baseline_only_pass == 10
+
+
+class TestAnApprovalCanBeLost:
+    @staticmethod
+    def _stored(learner):
+        return learner.get_candidate(
+            section_name=SECTION, provider=PROVIDER, text_hash="cand-better"
+        )
+
+    def _measure(self, learner, seed: str, candidate: str, *others):
+        return learner.sync_evaluation_suite(
+            suite(
+                make_arm(BASELINE_CANDIDATE_HASH, outcomes(seed)),
+                make_arm("cand-better", outcomes(candidate)),
+                *others,
+            )
+        )
+
+    def test_a_later_clear_loss_withdraws_it(self, learner):
+        self._measure(learner, "F" * 10, "P" * 10)
+        assert self._stored(learner).benchmark_passed is True
+        self._stored(learner).is_active = True
+
+        result = self._measure(learner, "P" * 10, "F" * 10, make_arm("cand-a", [True] * 10))
+
+        assert self._stored(learner).benchmark_passed is False
+        assert self._stored(learner).is_active is False
+        assert [d.worse for d in result.decisions] == [False, True]
+        assert result.to_dict()["decisions"][1]["worse"] is True
+
+    @pytest.mark.parametrize("seed, candidate", [("PPPPFF", "FFFFPP"), ("PPPP", "FFFF")])
+    def test_a_loss_that_luck_explains_does_not(self, learner, seed, candidate):
+        self._measure(learner, "F" * 10, "P" * 10)
+
+        self._measure(learner, seed, candidate)
+
+        assert self._stored(learner).benchmark_passed is True
+
+    def test_a_loss_without_a_baseline_says_nothing(self, learner):
+        self._measure(learner, "F" * 10, "P" * 10)
+        learner.sync_evaluation_suite(suite(make_arm("cand-better", [False] * 20)))
+        assert self._stored(learner).benchmark_passed is True
 
 
 class TestOnlyAServedArmIsEvidence:

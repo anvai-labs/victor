@@ -93,6 +93,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - With prompt optimization on, a chat uses only candidates that a benchmark suite approved.
   It used to try unmeasured ones in a share of sessions. `exploration_enabled` and
   `exploration_epsilon` still load and have no effect.
+- Approvals made before this release are not trusted, because the rule behind them let useless
+  candidates through. Such a candidate is not served until it is measured again.
+- A candidate loses its approval when a later suite with a baseline shows it to be worse than
+  the shipped prompt by the same test.
+- An error, a broken environment or a rate limit is not a verdict on a prompt. Such tasks are
+  left out of a comparison, and a win must hold even if the candidate had lost all of them.
+- `--parallel` above 1 is refused for a run bound to a prompt candidate, because its tasks
+  share one agent and their records could mix.
+- The candidate evolved after a benchmark run no longer starts with that run's results. No
+  task of the run was sent its text.
 - A prompt candidate is approved only when it beats the shipped prompt by an exact paired test
   at a one-sided 5% level, shared among the candidates of the suite. The previous rule approved
   more than one useless candidate in ten. A suite without `--include-baseline` approves nothing,

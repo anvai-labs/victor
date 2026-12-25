@@ -76,9 +76,15 @@ read it with this addendum.
   carried (`tests/unit/evaluation/test_prompt_candidate_serving.py` checks this on
   captured requests). Approval is an exact one-sided paired test at 5%, divided by
   the number of candidate arms, in place of the beat-noise floor, which approved
-  11–25% of useless candidates, depending on how many tasks disagreed; a suite without a baseline arm approves nothing.
-  No candidate has been measured since. Not yet unified with
-  the interactive epsilon-serve path — that remains Phase 3.
+  11–25% of useless candidates, depending on how many tasks disagreed; a suite
+  without a baseline arm approves nothing. A task without a verdict (error, broken
+  environment, rate limit, no proof of the prompt) is left out of the pairs, and
+  the win must hold with every such task counted as a loss of the candidate. A
+  later suite that shows the candidate worse by the same test withdraws the
+  approval. Approvals of earlier rules are not trusted: the `benchmark_passed`
+  column stores the number of the rule, and only the current one counts. No
+  candidate has been measured since. The interactive epsilon-serve path is gone:
+  a chat serves approved candidates only (FEP-0017).
 - **G5 (circular seeding) — narrowed** via per-task `observed_prompt_identities`
   (every eval whose requests showed the candidate feeds selection). The
   pre-execution assignment of Phase 3 is still the clean fix.
@@ -95,7 +101,7 @@ read it with this addendum.
   `docs/architecture/adr/027-prompt-optimization-strategy-fidelity.md`.
 
 Net: Phases 1–2 are built on the benchmark path but have produced no valid
-result yet; the remaining work is Phase 3 (unify interactive + experimental evidence), Phase 4
+result yet; the remaining work is Phase 3 (assignment before execution), Phase 4
 (population keying + `task_classification`), and Phase 5 (promotion to source).
 
 ## Motivation
@@ -207,11 +213,10 @@ for task in tasks:
     experiment.observe(arm, result.status, result.tests_passed/total)
 ```
 
-Interactive sessions continue to serve candidates under the FEP-0017 epsilon
-path, but their outcomes are recorded as **observational**, kept separate from
-experimental arms and never used for promotion. That preserves the
-already-implemented loop while refusing to let an ungraded proxy decide what
-ships.
+Interactive sessions serve approved candidates only (FEP-0017, amended
+2026-12-25; the epsilon path this FEP first kept is removed). Their outcomes are
+recorded as **observational**, kept separate from experimental arms and never
+used for promotion, so an ungraded proxy does not decide what ships.
 
 ### Reflection receives evidence
 
