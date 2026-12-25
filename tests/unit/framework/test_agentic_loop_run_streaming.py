@@ -60,6 +60,7 @@ def _fake_port(turns):
 def _loop(port, *, evaluations, turn_executor=None):
     """A bare AgenticLoop with the run_streaming collaborators stubbed."""
     loop = AgenticLoop.__new__(AgenticLoop)
+    loop._start_run = lambda: None  # no assembled settings to fix here
     loop.config = AgenticLoopConfig()
     # These tests exercise the legacy streaming path; pin STANDARD so the
     # USE_STATEGRAPH_AGENTIC_LOOP default flip does not reroute them through

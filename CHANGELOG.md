@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- A run records the settings it decides with when it starts. The check that asks the edge model
+  whether a task is complete now follows that record: changing the flag during a run affects
+  the next run, not the current one (FEP-0052).
+
 ### Fixed
 
 - `victor graph impact --type forward` lists what depends on the target, as documented and as

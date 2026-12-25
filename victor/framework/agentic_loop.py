@@ -203,6 +203,7 @@ if TYPE_CHECKING:
         TurnResult,
     )
     from victor.framework.loop_state import LoopState
+    from victor.framework.run_config import RunConfig
     from victor.storage.memory.unified import UnifiedMemoryCoordinator
     from victor.framework.verification import VerificationResult
 
@@ -709,6 +710,8 @@ class AgenticLoop(TopologyPlanningMixin):
         self._verifier = verifier
         self._max_verify_retries = max_verify_retries
         self._verify_retries = 0
+        # The settings of the current or latest run; None before the first.
+        self.run_config: Optional[RunConfig] = None
         self._graph_evaluation_state: Dict[str, Any] = {}
         # The caller's keys in it, and which of them still lack what its context gives.
         self._graph_criteria: Set[str] = set()
@@ -904,6 +907,15 @@ class AgenticLoop(TopologyPlanningMixin):
             return snapshot.perception
         raise RuntimeError("Runtime intelligence did not produce a perception snapshot")
 
+    def _start_run(self) -> None:
+        """Fix the settings this run decides with (FEP-0052).
+
+        Called once at the start of a run. A verification retry belongs to the same run.
+        """
+        from victor.framework.run_config import RunConfig
+
+        self.run_config = RunConfig.of(self)
+
     def _reset_run_state(self) -> None:
         """Reset run-owned evaluation state for buffered and token-streamed execution.
 
@@ -1056,6 +1068,7 @@ class AgenticLoop(TopologyPlanningMixin):
         """
         import time
 
+        self._start_run()
         # Phase 1 Consolidation: Use StateGraph-based executor when enabled
         from victor.framework.agentic_loop_executor import use_stategraph_executor
 
@@ -2263,6 +2276,7 @@ class AgenticLoop(TopologyPlanningMixin):
         Raises:
             RuntimeError: if no streaming ACT port has been wired.
         """
+        self._start_run()
         from victor.framework.agentic_loop_executor import use_stategraph_executor
 
         if use_stategraph_executor(self.config.executor):
@@ -2611,6 +2625,7 @@ class AgenticLoop(TopologyPlanningMixin):
             raise NotImplementedError(
                 "Iteration streaming does not support verification; use run or run_streaming"
             )
+        self._start_run()
         from victor.framework.agentic_loop_executor import use_stategraph_executor
 
         if use_stategraph_executor(self.config.executor):
@@ -4167,9 +4182,11 @@ class AgenticLoop(TopologyPlanningMixin):
             return heuristic_result
 
         try:
-            from victor.core.feature_flags import FeatureFlag, get_feature_flag_manager
+            from victor.framework.run_config import edge_refinement_enabled
 
-            if not get_feature_flag_manager().is_enabled(FeatureFlag.USE_EDGE_MODEL):
+            # A loop that never ran has no fixed settings; after a run, the latest ones apply.
+            fixed = getattr(self, "run_config", None)
+            if not (fixed.completion.edge_refinement if fixed else edge_refinement_enabled()):
                 return heuristic_result
 
             from victor.agent.decisions.schemas import DecisionType
