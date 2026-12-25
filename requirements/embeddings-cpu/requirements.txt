@@ -86,12 +86,11 @@ httpcore==1.0.9
 httpcore2==2.13.0
     # via httpx2
 httpx==0.28.1
-    # via
-    #   huggingface-hub
-    #   victor-ai (pyproject.toml)
+    # via victor-ai (pyproject.toml)
 httpx2==2.13.0
     # via
     #   anthropic
+    #   huggingface-hub
     #   openai
 huggingface-hub==2.8.0
     # via
@@ -159,6 +158,7 @@ packaging==26.3
     # via
     #   deprecation
     #   huggingface-hub
+    #   kernels
     #   lancedb
     #   transformers
     #   victor-ai (pyproject.toml)
@@ -199,6 +199,7 @@ python-dotenv==1.2.3
 pyyaml==6.0.3
     # via
     #   huggingface-hub
+    #   kernels
     #   transformers
     #   victor-ai (pyproject.toml)
 referencing==0.37.0
@@ -269,9 +270,9 @@ tqdm==4.70.1
     #   lancedb
     #   sentence-transformers
     #   transformers
-# Security floor (CVE-2026-145808, HIGH), fixed in 5.25.0.
 transformers==5.25.0
     # via sentence-transformers
+    # Security floor (CVE-2026-145808, HIGH), fixed in 5.25.0.
 tree-sitter==0.26.0
     # via victor-ai (pyproject.toml)
 truststore==0.10.4

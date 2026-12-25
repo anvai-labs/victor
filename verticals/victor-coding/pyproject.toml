@@ -34,14 +34,14 @@ classifiers = [
     "Topic :: Software Development",
 ]
 dependencies = [
-    "victor-contracts[yaml]>=0.11.0,<1.0",  # Definition-layer contract for external verticals
+    "victor-contracts[yaml]>=0.17.0,<1.0",  # Definition-layer contract for external verticals
     "victor-codegraph[treesitter]>=0.1.0",  # Shared code->CPG chunker (ADR-014); [treesitter] supplies the grammars the delegation parses JS/Go/TS/Rust with
     "defusedxml>=0.7,<1.0",  # XXE-hardened XML parsing for coverage reports
 ]
 
 [project.optional-dependencies]
 runtime = [
-    "victor-ai>=0.7.6,<1.0",  # Runtime support - optional, contract-first architecture
+    "victor-ai>=0.32.0,<1.0",  # Runtime support - optional, contract-first architecture
 ]
 native = [
     # Compatibility extra. Build the separate distribution from ./native;
@@ -152,6 +152,7 @@ include = ["victor_coding*"]
 exclude = ["tests*", "docs*", "native*"]
 
 [tool.setuptools.package-data]
+"victor_coding" = ["tool_dependencies.yaml"]
 "victor_coding.workflows" = ["*.yaml"]
 
 [tool.black]

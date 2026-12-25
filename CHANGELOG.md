@@ -9,22 +9,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
-- Victor no longer depends on `orjson`. Every release up to 3.13.0 can write past its output
-  buffer when it serializes nested arrays (GHSA-x24x-6cph-g679, critical), and no fixed
-  release exists. `victor.core.json_utils` now uses the standard library and writes the same
-  format.
+- Victor no longer depends on `orjson`. Releases 3.10.6 to 3.13.0, and some 3.8 wheels,
+  can write past their output buffer when they serialize nested arrays (GHSA-x24x-6cph-g679,
+  critical), and no fixed release exists. `victor.core.json_utils` now uses the standard
+  library and writes the same compact UTF-8 for ordinary data; see the upgrade notes.
 - The CPU-embeddings deployment lock moves `transformers` to 5.25.0 (CVE-2026-145808, high;
   it affects `transformers serve`, which Victor does not run), with the versions of
   `huggingface-hub`, `sentence-transformers` and `tokenizers` it needs.
 - The VS Code extension's development tools move `cross-spawn` to 7.1.2, past its command
-  injection on Windows (critical).
+  injection on Windows (critical), and `parse5` to 8.1.1 (CVE-2026-133245, high).
 
 ### Added
 
 - Workflows can run in a fixed order in which every declared parent finishes before a step
   runs: `execution: {all_predecessors: true}` in YAML or `all_predecessors=True` in Python. A
-  paused run resumes after later steps are edited, and is refused if a completed one changed
-  (FEP-0051).
+  paused run resumes after later steps are edited, and is refused if the completed ones were
+  renamed, added, removed or reordered (FEP-0051).
 - Coding plans accept `formation: reflection` for implementation steps: an implementer and a
   read-only reviewer work for up to three rounds, and the step completes only when the
   reviewer accepts the declared criteria.
@@ -48,16 +48,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the library's capability rather than a measured handshake. An older library is information,
   not a warning: it does not change whether `victor doctor` calls the install ready. The
   release Docker image (Ubuntu 24.04, OpenSSL 3.0.13) reports this row.
-- `victor graph index --compile-commands PATH` (setting
-  `search.graph.precise_index_compile_commands`) names the `scip-clang`
-  compilation database for `--precise`. It may sit outside the indexed tree but
-  must name files under it (otherwise `compile-database-outside-root`; a
-  relative entry resolves against its `directory`, as `scip-clang` resolves it,
-  and letter case is ignored on volumes that ignore it).
-  Discovery also covers the CMake preset layouts (`build/<preset>/`,
-  `*/build/<preset>/`) and no longer picks one of several databases at the same
-  depth (`ambiguous-compile-database`): such a repository now names one. The
-  database's digest keys the dump cache.
 
 ### Changed
 
@@ -90,12 +80,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `health_checks`, may judge a continued run differently until then. Only the graph
   executor's state is saved. This is the fourth step of the shared-core plan
   ([FEP-0052](feps/fep-0052-shared-rust-core.md)).
-- Black, Ruff and MyPy are pinned in one place. CI now installs Black through
-  `scripts/ci/release_contract.py black` (26.10.1; the workflow carried a separate,
-  stale `26.3.1`), Ruff moves to 0.17.6, and `.pre-commit-config.yaml` mirrors the
-  same versions (it was at Black 26.3.1, Ruff 0.15.20 and MyPy 1.14.1). Guard tests
-  keep the `ci` and `dev` pins and the pre-commit revisions equal, so a bump of one
-  of these tools moves all three in the same change.
 - All three deployment locks pin `sandhi-gateway==0.28.2` (the floor stays `>=0.26.0`). The
   release adds nothing but catalogue entries for Z.AI `glm-5.3-flash` and `glm-5.4`; the
   gateway behaves as in 0.28.1.
@@ -154,8 +138,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   directory.
 - A YAML workflow is compiled again when a callback, a referenced file or an environment value
   it uses changes, and not when a file is only touched, which had lost paused threads.
-- The domain packages (0.16.1) ship their workflow YAML files, which were missing from the
-  published wheels, and raise their hierarchical teams' tool budgets to cover the supervisor.
+- The domain packages (0.16.1) ship their workflow and tool-dependency YAML files, which were
+  missing from the published wheels; without the second, an installed package had no tool
+  dependencies. The hierarchical teams of coding, research and data analysis get a tool budget
+  that covers the supervisor. All five need `victor-contracts>=0.17.0`, and the coding runtime
+  extra needs `victor-ai>=0.32.0`.
 - `/prompt-optimize` reflects on how many tokens the sessions used. Traces built from
   `usage.jsonl` always reported zero tokens, so the reflection was told the sessions had used
   nothing. Each completed stream's token count is now added to its session's trace, and a
@@ -204,27 +191,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   providers for one minor release (FEP-0053).
 - No tool runs from a reply whose tool calls are malformed or cut off. The model is told
   what to send again (FEP-0053).
-- CodeGraph 0.16.0 indexes C/C++ headers and C++ identities structurally. A `.h`
-  header is classified as C or C++ from its own text (project default: C++, or C
-  for a C-only inventory) and is re-parsed with the other grammar when only that
-  one parses cleanly; previously every `.h` was parsed as C, so C++ headers were
-  partial parses. C++ namespaces and out-of-class qualifiers (`A::B::f`) now take
-  part in the fully qualified name without becoming containers, destructors are
-  named `~T`, reference-returning functions are extracted, and template heads,
-  return types of templated definitions and `const`/`&`/`&&`/`noexcept` qualifiers
-  discriminate overloads. On apache/arrow this takes partial `.h` parses from
-  863 of 951 to 555, C/C++ files quarantined for identity collisions from 347
-  to 141, and syntax-partial C/C++ files from 1,568 to 1,258. C++ stable keys
-  change: rebuild with `victor graph index --force`.
-- CodeGraph 0.16.1 quarantines the declarations that share a structural key, and
-  what they contain, instead of their whole file (`projection_status:
-  symbols_quarantined`; `file_marker_only` remains for a file whose every
-  declaration is ambiguous). The file's other symbols and its statement nodes are
-  indexed. A call into an ambiguous name stays unresolved rather than being bound
-  to a namesake in another file or to a declaration that survives at the same
-  path. On apache/arrow this recovers 11,554 symbols across 177 files (2,769
-  ambiguous declarations and their members stay out); 9 files remain markers.
-  Rebuild with `victor graph index --force`.
 - `sandhi-gateway` 0.28.0, which the locked 0.28.2 includes, offers the hybrid post-quantum group
   `X25519MLKEM768` first on every provider connection Victor's transport
   negotiates through it; a provider without that group still gets P-384, X25519
@@ -259,6 +225,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Team limits now stop work.** A team that relied on its limits being ignored can fail. Upgrade
   the domain packages to 0.16.1 together with Victor: the hierarchical teams of 0.16.0 can use up
   their budget before the supervisor's last run.
+- **Team limits must be positive.** Any other value raises `ValueError` before a member starts.
+- **`--planning` plans every turn.** It used to plan only complex tasks. Leave it out for the
+  automatic choice.
+- **A `VictorClient` owns its container.** Passing one container to two clients raises
+  `ValueError`, and a failed service start is reported instead of continuing without services.
+- **An unknown `SessionConfig(mode=...)` raises `ValueError`.**
+- **`Agent.create(max_tokens=...)` defaults to `None`**, which means the profile's value, or 4096.
+- **`json_utils` accepts fewer dict keys.** Keys that are plain enums, UUIDs or dates, and
+  `sort_keys=True` over keys of mixed types, raise `TypeError`; convert the keys to text.
+- Victor needs `anyio>=4.4.0`.
 - **`needs` and `depends_on` on workflow nodes log a warning.** They never had an effect. The next
   minor release refuses them.
 
