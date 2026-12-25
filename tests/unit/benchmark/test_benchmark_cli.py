@@ -596,7 +596,19 @@ class TestBenchmarkRun:
                     ),
                     result=EvaluationResult(
                         config=base_config,
-                        task_results=[TaskResult(task_id="task-1", status=TaskStatus.PASSED)],
+                        task_results=[
+                            TaskResult(
+                                task_id="task-1",
+                                status=TaskStatus.PASSED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "cand-123",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            )
+                        ],
                     ),
                     label="GROUNDING_RULES:anthropic:cand-123",
                 ),
@@ -615,7 +627,19 @@ class TestBenchmarkRun:
                     ),
                     result=EvaluationResult(
                         config=base_config,
-                        task_results=[TaskResult(task_id="task-2", status=TaskStatus.FAILED)],
+                        task_results=[
+                            TaskResult(
+                                task_id="task-2",
+                                status=TaskStatus.FAILED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "cand-456",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            )
+                        ],
                     ),
                     label="GROUNDING_RULES:anthropic:cand-456",
                 ),
@@ -661,6 +685,7 @@ class TestBenchmarkRun:
         assert saved["section_name"] == "GROUNDING_RULES"
         assert saved["best_prompt_candidate_hash"] == "cand-123"
         assert len(saved["runs"]) == 2
+        assert [run["serving_problem"] for run in saved["runs"]] == [None, None]
         assert saved["runs"][0]["prompt_candidate_hash"] == "cand-123"
         assert saved["runs"][1]["prompt_candidate_hash"] == "cand-456"
 

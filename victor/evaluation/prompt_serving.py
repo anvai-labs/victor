@@ -27,7 +27,7 @@ def served_bound_prompt(task: Any, config: Any) -> bool:
     )
 
 
-def prompt_serving_problem(result: Any) -> Optional[str]:
+def prompt_serving_problem(result: Any, config: Any = None) -> Optional[str]:
     """Say why an arm is not evidence about the candidate it names, or None if it is.
 
     Only what the requests showed counts. An arm recorded before requests were
@@ -35,11 +35,13 @@ def prompt_serving_problem(result: Any) -> Optional[str]:
 
     Args:
         result: The evaluation result of one arm
+        config: The arm's own configuration, when it is known apart from the result.
+            It names the candidate the arm will be credited to.
 
     Returns:
         A reason, or None for an unbound run or an arm that served its candidate
     """
-    config = getattr(result, "config", None)
+    config = config or getattr(result, "config", None)
     if not getattr(config, "prompt_candidate_hash", None):
         return None
     from victor.evaluation.harness import was_throttled

@@ -151,7 +151,7 @@ def verdict_from_sync(
                 provider=getattr(config, "provider", "") or "",
                 total_tasks=total,
                 throttled_tasks=throttled,
-                serving_problem=prompt_serving_problem(result),
+                serving_problem=prompt_serving_problem(result, getattr(run, "config", None)),
             )
         )
 

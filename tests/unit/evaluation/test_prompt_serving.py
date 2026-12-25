@@ -47,6 +47,13 @@ class TestArmProblem:
     def test_a_served_arm_has_no_problem(self):
         assert prompt_serving_problem(self._arm(*["served"] * 4)) is None
 
+    def test_the_arms_own_config_decides_what_it_must_have_served(self):
+        """A result that forgot its binding must not pass as an unbound run."""
+        arm = self._arm(None, None, candidate_hash=None)
+        bound = SimpleNamespace(prompt_candidate_hash="bound1", prompt_section_name="A")
+        assert prompt_serving_problem(arm) is None
+        assert "2 of 2" in prompt_serving_problem(arm, bound)
+
     def test_an_unbound_run_has_no_problem(self):
         assert prompt_serving_problem(self._arm(None, candidate_hash=None)) is None
 

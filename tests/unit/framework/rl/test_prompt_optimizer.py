@@ -680,8 +680,28 @@ class TestPromptOptimizerLearner:
                     result=EvaluationResult(
                         config=base_config,
                         task_results=[
-                            TaskResult(task_id="task-1", status=TaskStatus.PASSED),
-                            TaskResult(task_id="task-2", status=TaskStatus.PASSED),
+                            TaskResult(
+                                task_id="task-1",
+                                status=TaskStatus.PASSED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "cand-a",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            ),
+                            TaskResult(
+                                task_id="task-2",
+                                status=TaskStatus.PASSED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "cand-a",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            ),
                         ],
                     ),
                     label="GROUNDING_RULES:anthropic:cand-a",
@@ -702,8 +722,28 @@ class TestPromptOptimizerLearner:
                     result=EvaluationResult(
                         config=base_config,
                         task_results=[
-                            TaskResult(task_id="task-3", status=TaskStatus.PASSED),
-                            TaskResult(task_id="task-4", status=TaskStatus.FAILED),
+                            TaskResult(
+                                task_id="task-3",
+                                status=TaskStatus.PASSED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "cand-b",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            ),
+                            TaskResult(
+                                task_id="task-4",
+                                status=TaskStatus.FAILED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "cand-b",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            ),
                         ],
                     ),
                     label="GROUNDING_RULES:anthropic:cand-b",
@@ -791,7 +831,19 @@ class TestPromptOptimizerLearner:
                     ),
                     result=EvaluationResult(
                         config=base_config,
-                        task_results=[TaskResult(task_id="task-1", status=TaskStatus.PASSED)],
+                        task_results=[
+                            TaskResult(
+                                task_id="task-1",
+                                status=TaskStatus.PASSED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "treat",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            )
+                        ],
                     ),
                     label="GROUNDING_RULES:anthropic:treat",
                 ),
@@ -810,7 +862,19 @@ class TestPromptOptimizerLearner:
                     ),
                     result=EvaluationResult(
                         config=base_config,
-                        task_results=[TaskResult(task_id="task-2", status=TaskStatus.FAILED)],
+                        task_results=[
+                            TaskResult(
+                                task_id="task-2",
+                                status=TaskStatus.FAILED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "control",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            )
+                        ],
                     ),
                     label="GROUNDING_RULES:anthropic:control",
                 ),

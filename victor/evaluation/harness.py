@@ -286,7 +286,9 @@ class PromptCandidateEvaluationSuiteResult:
 
         A run that did not serve its candidate is not a run of that candidate.
         """
-        served = [run for run in self.runs if prompt_serving_problem(run.result) is None]
+        served = [
+            run for run in self.runs if prompt_serving_problem(run.result, run.config) is None
+        ]
         if not served:
             return None
         return max(
@@ -312,7 +314,7 @@ class PromptCandidateEvaluationSuiteResult:
                     "provider": run.config.provider,
                     "prompt_candidate_hash": run.config.prompt_candidate_hash,
                     "section_name": run.config.prompt_section_name,
-                    "serving_problem": prompt_serving_problem(run.result),
+                    "serving_problem": prompt_serving_problem(run.result, run.config),
                     "metrics": run.result.get_metrics(),
                     # Per-task outcomes, not just the aggregate. A paired
                     # contrast needs to know *which* tasks each arm passed;

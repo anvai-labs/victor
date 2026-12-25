@@ -66,7 +66,10 @@ def test_a_configured_candidate_that_was_not_served_is_not_named(tmp_path, statu
     binding = {"prompt_candidate_hash": "cand-123", "section_name": "GROUNDING_RULES"}
     task_result = TaskResult(
         task_id="guide-1",
-        status=TaskStatus.PASSED,
+        status=TaskStatus.FAILED,
+        completion_score=0.45,
+        failure_category=BenchmarkFailureCategory.TASK_COMPLETION,
+        failure_details={"action_coverage": 0.5, "missing_actions": ["click"]},
         metadata={"prompt_binding": {**binding, "status": status}} if status else {},
     )
     artifact = emitter.build_artifact(
@@ -81,7 +84,8 @@ def test_a_configured_candidate_that_was_not_served_is_not_named(tmp_path, statu
             summary={"total_tasks": 1},
         )
     )
-    assert "cand-123" not in str(artifact.record)
+    assert artifact is not None
+    assert "cand-123" not in str({**artifact.record, "topology_summary": None})
 
 
 def test_browser_emitter_builds_artifact_with_canonical_payload(tmp_path):

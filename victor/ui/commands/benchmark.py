@@ -398,7 +398,7 @@ def _print_prompt_candidate_suite_summary(suite) -> None:
 
     console.print(table)
     for run in suite.runs:
-        problem = prompt_serving_problem(run.result)
+        problem = prompt_serving_problem(run.result, run.config)
         if problem:
             console.print(f"[bold red]Not evidence:[/] {run.label}: {problem}")
     best = suite.best_run()
@@ -439,7 +439,7 @@ def _serialize_prompt_candidate_suite(
                 "provider": run.config.provider,
                 "prompt_candidate_hash": run.config.prompt_candidate_hash,
                 "section_name": run.config.prompt_section_name,
-                "serving_problem": prompt_serving_problem(run.result),
+                "serving_problem": prompt_serving_problem(run.result, run.config),
                 "metrics": run.result.get_metrics(),
                 "task_results": [
                     {

@@ -1355,7 +1355,9 @@ class PromptOptimizerLearner(BaseLearner):
         from victor.evaluation.prompt_serving import prompt_serving_problem
 
         def _served(run: Any) -> bool:
-            problem = prompt_serving_problem(getattr(run, "result", None))
+            problem = prompt_serving_problem(
+                getattr(run, "result", None), getattr(run, "config", None)
+            )
             if problem:
                 logger.warning("Ignoring %s: %s", getattr(run, "label", "an arm"), problem)
             return problem is None
