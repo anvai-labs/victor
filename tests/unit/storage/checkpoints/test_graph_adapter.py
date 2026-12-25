@@ -491,13 +491,13 @@ async def test_collecting_a_checkpointer_never_waits_for_its_worker(tmp_path):
     worker_busy = checkpointer._executor.submit(release.wait, 10)
     workers = list(checkpointer._executor._threads)
 
-    started = time.monotonic()
     del checkpointer
     gc.collect()
-    waited = time.monotonic() - started
+    # Not a time limit: collecting everything a long test run left can itself take seconds.
+    worker_was_still_busy = not worker_busy.done()
     release.set()
 
-    assert waited < 2
+    assert worker_was_still_busy, "collection waited for the worker"
     assert worker_busy.result(timeout=5)
     for worker in workers:
         worker.join(timeout=5)

@@ -509,7 +509,8 @@ class TestSaveFindsTheRowItself:
                 return db.execute(sql, *args)
 
         repo._db = _CommitEndedTheTransaction()
-        caplog.set_level(logging.DEBUG)
+        # The module's own logger: an earlier test may have raised the level of a parent.
+        caplog.set_level(logging.DEBUG, logger="victor.framework.rl.learners.candidate_repository")
 
         repo.save(_candidate(text="v2", sample_count=2))
 
