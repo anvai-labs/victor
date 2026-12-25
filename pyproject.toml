@@ -787,6 +787,8 @@ victor = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Tests import from examples/. `python -m pytest` adds the root by itself; `pytest` does not.
+pythonpath = ["."]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
