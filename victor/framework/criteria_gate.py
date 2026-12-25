@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from victor.agent.search_novelty import Count
 from victor.framework.evaluation_nodes import EvaluationDecision, EvaluationResult
+from victor.framework.run_evidence import add_entries, add_fields
 
 
 def _declared_minimums(criteria: Any) -> Dict[str, int]:
@@ -81,7 +82,9 @@ def mirror_criteria_state(state: Dict[str, Any], tool_results: Any) -> Dict[str,
     collects; the consumer declares the key and shapes its tool payloads.
     ``state`` gets new lists and dicts. The ones it held may belong to the
     caller's run context, and a caller that uses that context for a second run
-    must not start it with the entries of the first.
+    must not start it with the entries of the first. In a run continued from a saved state,
+    an entry reported again takes the place kept for it and is not counted twice
+    (:mod:`victor.framework.run_evidence`).
 
     Returns ``{key: entry_count_or_marker}`` for observability of what was
     mirrored.
@@ -110,16 +113,12 @@ def mirror_criteria_state(state: Dict[str, Any], tool_results: Any) -> Dict[str,
                 if isinstance(value, list):
                     entries = [] if state.get(key) is None else state[key]
                     if isinstance(entries, list):
-                        collected = list(entries)
-                        for item in value:
-                            if item not in collected:
-                                collected.append(item)
-                        state[key] = collected
-                        mirrored[key] = len(collected)
+                        state[key] = add_entries(entries, value)
+                        mirrored[key] = len(state[key])
                 elif isinstance(value, dict):
                     entries = {} if state.get(key) is None else state[key]
                     if isinstance(entries, dict):
-                        state[key] = {**entries, **value}
+                        state[key] = add_fields(entries, value)
                         mirrored[key] = len(state[key])
         if marker is not None:
             for payload in payloads:
