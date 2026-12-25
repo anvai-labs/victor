@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `victor graph impact --type forward` lists what depends on the target, as documented and as
+  the `impact_analysis` tool does. It followed the links the wrong way, so it could report that
+  nothing depended on a function in use. **Scripts that relied on the old direction must swap
+  `forward` and `backward`.** It also counts every affected symbol instead of stopping at 50,
+  and refuses an unknown `--type`.
 - A chat without the optional embedding packages says so once, in plain words, instead of
   warning several times on every turn. It no longer promises to load them later, and the
   internal messages about a missing fulfillment strategy and about short replies moved to

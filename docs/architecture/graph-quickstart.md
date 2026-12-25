@@ -174,14 +174,14 @@ async def analyze_impact():
     if nodes:
         target_id = nodes[0].node_id
 
-        # Get downstream dependencies (forward impact)
+        # Forward impact: symbols that depend on the target (incoming edges)
         edges = await graph_store.get_neighbors(
             target_id,
-            direction="out",
+            direction="in",
             max_depth=3,
         )
 
-        impacted = {edge.dst for edge in edges}
+        impacted = {edge.src for edge in edges}
 
         print(f"Changing authenticate_user impacts {len(impacted)} symbols:")
         for node_id in list(impacted)[:10]:

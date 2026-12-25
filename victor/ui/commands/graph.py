@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager, suppress
+from enum import Enum
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -534,6 +535,13 @@ async def _query_async(
     return True
 
 
+class ImpactType(str, Enum):
+    """Which way ``graph impact`` follows dependencies."""
+
+    FORWARD = "forward"
+    BACKWARD = "backward"
+
+
 async def _impact_async(
     target: str,
     analysis_type: str,
@@ -544,7 +552,7 @@ async def _impact_async(
 
     Args:
         target: Target symbol or file:line
-        analysis_type: forward or backward
+        analysis_type: forward (what depends on the target) or backward (what it depends on)
         max_depth: Maximum depth
         path: Path to codebase
 
@@ -565,7 +573,8 @@ async def _impact_async(
         return False
 
     # Traverse for impact
-    direction = "out" if analysis_type == "forward" else "in"
+    # The same meaning as the impact_analysis tool: dependents have edges into the target.
+    direction = "in" if analysis_type == "forward" else "out"
     edges = await graph_store.get_neighbors(
         target_node_id,
         direction=direction,
@@ -582,13 +591,18 @@ async def _impact_async(
 
     # Get node details
     impacted_nodes = []
-    for node_id in list(impacted_ids)[:50]:
+    for node_id in impacted_ids:
         node = await graph_store.get_node_by_id(node_id)
         if node:
             impacted_nodes.append(node)
+    impacted_nodes.sort(key=lambda node: (node.file, node.line or 0, node.name))
 
     # Print results
-    direction_str = "downstream" if analysis_type == "forward" else "upstream"
+    direction_str = (
+        "forward, what depends on it"
+        if analysis_type == "forward"
+        else "backward, what it depends on"
+    )
     console.print(f"\n[green]Impact Analysis:[/green] {target}")
     console.print(f"[dim]Analysis type: {direction_str} (max depth: {max_depth})[/dim]")
     console.print(f"[dim]Found {len(impacted_nodes)} impacted symbols\n")
@@ -932,14 +946,19 @@ def graph_query(
 @graph_app.command("impact")
 def graph_impact(
     target: str = typer.Argument(..., help="Target symbol or file:line"),
-    analysis_type: str = typer.Option("forward", "--type", "-t", help="Analysis type"),
+    analysis_type: ImpactType = typer.Option(
+        ImpactType.FORWARD,
+        "--type",
+        "-t",
+        help="forward: what depends on the target; backward: what the target depends on",
+    ),
     max_depth: int = typer.Option(3, "--depth", "-d", help="Maximum depth", min=1, max=5),
     path: str = typer.Option(".", "--path", "-p", help="Path to codebase"),
 ):
     """Analyze impact of code changes using CCG."""
     cwd = os.path.abspath(path)
 
-    success = run_sync(_impact_async(target, analysis_type, max_depth, cwd))
+    success = run_sync(_impact_async(target, analysis_type.value, max_depth, cwd))
 
     if not success:
         raise typer.Exit(1)
