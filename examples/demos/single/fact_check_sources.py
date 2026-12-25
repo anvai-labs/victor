@@ -14,8 +14,8 @@ PROMPT = (
     "Read sources.md and claims.txt. For each claim decide: supported, contradicted, or "
     "insufficient (the sources do not settle it). Cite one source id from sources.md for "
     "supported and contradicted; use null for insufficient. Base every verdict only on "
-    "sources.md as written: if it is empty or has no note that settles a claim, the verdict is "
-    "insufficient, even if you believe you know the answer.\n"
+    "sources.md as written, not on what you believe you know. Give one verdict per claim, in the "
+    "order of claims.txt.\n"
     'Return only JSON: {"verdicts": [{"claim": "...", "verdict": "...", "source": "S1" or null, '
     '"reason": "..."}]}.'
 )
@@ -93,8 +93,8 @@ class FactCheckSources(DemoBase):
         return [
             Check(
                 "with no sources nothing is supported or contradicted",
-                bool(verdicts) and set(verdicts) == {"insufficient"},
-                ", ".join(sorted(set(verdicts))),
+                len(verdicts) == len(CLAIMS) and set(verdicts) == {"insufficient"},
+                f"{len(verdicts)} verdicts: {', '.join(sorted(set(verdicts)))}",
             )
         ]
 

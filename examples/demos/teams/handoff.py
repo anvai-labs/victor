@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..harness.model import ContractError, parse_json
+from ..harness.oracle import affirms
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import JsonMember, run_team
 from ..harness.world import TICKETS
@@ -34,7 +36,36 @@ QA = (
 )
 CONTEXT = {"handoff_start_id": "triage", "conversation_max_turns": 5}
 CASES = {"T-1": ["triage", "billing", "qa"], "T-3": ["triage", "technical", "qa"]}
+# What a fix must say for each ticket: an action, and the thing it acts on. QA's word is not
+# enough, because a QA member that approves anything would pass a ticket without a fix.
+FIXES = {
+    "T-1": (
+        r"\b(?:refund|void|revers|credit|cancel|return|reimburs)\w*",
+        r"duplicate|second|twice|double|extra|inv-2210",
+    ),
+    "T-3": (
+        r"\b(?:clear|invalidat|revok|expir|delet|remov|reset|re-?issu|regenerat|flush|rotat|"
+        r"terminat|purg|sign(?:ing)? out|log(?:ging)? out|end)\w*",
+        r"session|cookie|token|cache|credential|reset link|redirect",
+    ),
+}
 _TICKETS = {row["id"]: row["subject"] for row in TICKETS}
+
+
+def fix_problems(ticket_id: str, statement: str) -> list[str]:
+    """Return what the specialist's last statement lacks as a fix for this ticket."""
+    return [
+        f"{kind} missing"
+        for kind, pattern in zip(("action", "object"), FIXES[ticket_id])
+        if not affirms(statement, pattern)
+    ]
+
+
+def _last_content(member: JsonMember) -> str:
+    try:
+        return str(parse_json(member.outputs[-1]).get("content") or "") if member.outputs else ""
+    except ContractError:
+        return ""
 
 
 class HandoffTicketRelay(DemoBase):
@@ -126,6 +157,7 @@ class HandoffTicketRelay(DemoBase):
             runs[ticket_id] = {
                 "expected": expected,
                 "order": list(order),
+                "fix": _last_content(next(item for item in members if item.id == expected[1])),
                 "success": result["success"],
                 "termination": sorted(
                     {
@@ -155,6 +187,14 @@ class HandoffTicketRelay(DemoBase):
                     f"{ticket_id} closed by QA with done",
                     run["success"] and run["termination"] == ["done"],
                     str(run["termination"]),
+                )
+            )
+            lacking = fix_problems(ticket_id, run["fix"])
+            checks.append(
+                Check(
+                    f"{ticket_id} got a fix that fits the ticket",
+                    not lacking,
+                    f"{', '.join(lacking)}: {run['fix'][:120]}",
                 )
             )
         return checks

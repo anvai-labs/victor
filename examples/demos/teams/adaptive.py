@@ -7,18 +7,34 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.model import parse_json
-from ..harness.oracle import entries
+from ..harness.oracle import amount, identifiers
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, JsonMember, run_team
-from ..harness.world import ORDER_BOOK, PACKING_SLIPS, SHORT_ORDERS, UNSHIPPED_UNITS
+from ..harness.world import (
+    ORDERED_BOOK,
+    PACKING_SLIPS,
+    SHORT_ORDERS,
+    UNKNOWN_ORDERS,
+    UNSHIPPED_UNITS,
+)
 from victor.teams import TeamFormation
 
 LOADER = (
-    "You are the loader. From the packing slips compute the unshipped units and the short orders; "
+    "You are the loader. From the packing slips and the ordered quantities in the order book, "
+    "compute the unshipped units and the short orders; "
     'flag order ids that are not in the order book. Return only JSON: {"unshipped_units": number, '
     '"short_orders": [...], "unknown_orders": [...]}.'
 )
-TASK = "Packing slips:\n" + "\n".join(PACKING_SLIPS) + "\n\nOrder book:\n" + json.dumps(ORDER_BOOK)
+TASK = (
+    "Packing slips:\n" + "\n".join(PACKING_SLIPS) + "\n\nOrder book:\n" + json.dumps(ORDERED_BOOK)
+)
+
+
+REPORT = {
+    "unshipped_units": UNSHIPPED_UNITS,
+    "short_orders": SHORT_ORDERS,
+    "unknown_orders": UNKNOWN_ORDERS,
+}
 
 
 def checker(task: Any, context: dict[str, Any]) -> dict[str, Any]:
@@ -41,8 +57,9 @@ def checker(task: Any, context: dict[str, Any]) -> dict[str, Any]:
             "metadata": {"quality_score": 0.1},
         }
     ok = (
-        report.get("unshipped_units") == UNSHIPPED_UNITS
-        and sorted(str(item) for item in entries(report.get("short_orders"))) == SHORT_ORDERS
+        amount(report.get("unshipped_units")) == UNSHIPPED_UNITS
+        and identifiers(report.get("short_orders")) == SHORT_ORDERS
+        and identifiers(report.get("unknown_orders")) == UNKNOWN_ORDERS
     )
     return {
         "success": ok,
@@ -82,20 +99,7 @@ class AdaptiveFallback(DemoBase):
         return {"loader": LOADER, "task": TASK}
 
     def prepare(self) -> Inputs:
-        return Inputs(
-            scripted={
-                "loader": [
-                    json.dumps(
-                        {
-                            "unshipped_units": 6,
-                            "short_orders": SHORT_ORDERS,
-                            "unknown_orders": ["SO-1009"],
-                        }
-                    )
-                ]
-                * 2
-            }
-        )
+        return Inputs(scripted={"loader": [json.dumps(REPORT)] * 2})
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         members = [
@@ -133,9 +137,7 @@ class AdaptiveFallback(DemoBase):
         members = [
             FunctionMember(
                 "loader",
-                lambda task, context: json.dumps(
-                    {"unshipped_units": 6, "short_orders": SHORT_ORDERS}
-                ),
+                lambda task, context: json.dumps(REPORT),
             ),
             FunctionMember("checker", checker),
         ]

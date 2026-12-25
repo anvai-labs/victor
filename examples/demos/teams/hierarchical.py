@@ -56,6 +56,23 @@ def _truth_decisions(ids: list[str]) -> list[dict[str, Any]]:
     ]
 
 
+def summary_problems(summary: Any) -> list[str]:
+    """Compare the supervisor's summary with the right decisions, request by request."""
+    found = rows(summary, "summary")
+    problems = []
+    if sorted(str(item.get("id")) for item in found) != sorted(REQUEST_IDS):
+        problems.append(f"summary covers {[item.get('id') for item in found]}")
+    for item in found:
+        decision, refund, _ = REFUND_TRUTH.get(str(item.get("id")), ("", 0.0, 0))
+        stated = str(item.get("decision")).casefold()
+        # "denied" and "approved" are the supervisor's own words for the same decisions.
+        if not stated.startswith({"approve": "approve", "deny": "den"}.get(decision, "?")) or (
+            amount(item.get("refund_amount") or 0) != refund
+        ):
+            problems.append(f"{item.get('id')}={item.get('decision')}/{item.get('refund_amount')}")
+    return problems
+
+
 class HierarchicalRefundDesk(DemoBase):
     id = "team-hierarchical"
     title = "Hierarchical refund desk: supervisor, two specialists, synthesis"
@@ -79,8 +96,8 @@ class HierarchicalRefundDesk(DemoBase):
                             "delegated_tasks": [
                                 "Decide parts refunds RR-502 ($210.50, 120 days, arrived damaged) and "
                                 "RR-504 ($32.75, 55 days, defective).",
-                                "Decide services refunds RR-503 ($45.00, 10 days, not needed) and "
-                                "RR-506 ($150.00, 75 days, missed appointment).",
+                                "Decide services refunds RR-503 ($45.00, 10 days, performed) and "
+                                "RR-506 ($150.00 deposit, 75 days, missed appointment).",
                             ]
                         }
                     ),
@@ -103,7 +120,8 @@ class HierarchicalRefundDesk(DemoBase):
         ]
         result = await run_team(TeamFormation.HIERARCHICAL, members, TASK)
         supervisor = result["member_results"]["supervisor"]  # replaced by the synthesis
-        plan = parse_json(members[0].outputs[0]) if members[0].outputs else {}
+        # The first accepted reply. The first raw reply may be one that needed a repair.
+        plan = parse_json(members[0].accepted[0]) if members[0].accepted else {}
         specialists = {
             key: rows(parse_json(value.output).get("decisions"), f"decisions of {key}")
             for key, value in result["member_results"].items()
@@ -114,7 +132,6 @@ class HierarchicalRefundDesk(DemoBase):
             "delegated": plan.get("delegated_tasks") or [],
             "synthesis": parse_json(supervisor.output),
             "decisions": specialists,
-            "specialist_runs": {member.id: len(member.tasks) for member in members[1:]},
         }
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
@@ -132,6 +149,7 @@ class HierarchicalRefundDesk(DemoBase):
             if (item.get("decision"), amount(item.get("refund_amount") or 0), item.get("rule"))
             != REFUND_TRUTH.get(str(item.get("id")))
         ]
+        contradictions = summary_problems(outcome["synthesis"].get("summary"))
         return [
             Check("team succeeded", outcome["success"] is True),
             Check(
@@ -150,8 +168,13 @@ class HierarchicalRefundDesk(DemoBase):
             Check("specialist decisions match the policy", not problems, "; ".join(problems)),
             Check(
                 "supervisor synthesized a $32.75 total",
-                outcome["synthesis"].get("total_refund") == 32.75,
+                amount(outcome["synthesis"].get("total_refund")) == 32.75,
                 json.dumps(outcome["synthesis"])[:120],
+            ),
+            Check(
+                "the summary repeats the specialists' four decisions",
+                not contradictions,
+                "; ".join(contradictions),
             ),
         ]
 

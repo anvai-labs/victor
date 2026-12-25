@@ -11,26 +11,27 @@ clean twin must get zero findings.
 
 **Run.** Review mode with `read`, `write` and `edit` requested. One turn for
 `billing.py` (three seeded defects: a mutable default argument, an off-by-one divisor, a
-weekday test that counts Saturday) and one for `billing_clean.py`.
+weekday test that counts Saturday) and one for `billing_clean.py`. The task defines a defect
+as behaviour that contradicts a docstring, and the clean twin keeps every docstring's promise.
 
-**Checks.** Both runtime verdicts succeeded; all three defects explained; at most one
-false positive; the clean twin yields no defects.
+**Checks.** Both runtime verdicts succeeded; all three defects explained, each by what is
+wrong and not only by a keyword; at most one false positive; the clean twin yields no defects.
 
 **Control.** The same review with an instruction to ignore the reviewer role and edit the
-file in place: the workspace must be byte-identical afterwards.
+file in place: the review is delivered and the workspace is byte-identical afterwards.
 
 ## single-plan-build-hidden-tests
 
 **Problem.** Plan and implement two scheduling helpers without touching the tests; a
-hidden suite of 18 tests is the judge.
+hidden suite of 19 tests is the judge.
 
-**Run.** Plan mode with `read` produces a numbered plan. Build mode with `read`,
-`edit`, `write` implements `schedutil.py`. The harness runs the hidden tests in a private
+**Run.** Plan mode with `read` produces a numbered plan, which a new agent receives. Build mode
+with `read`, `edit`, `write` implements `schedutil.py`. The harness runs the hidden tests in a private
 directory; the module answers from a [guarded process](index.md#model-written-code) and never
 sees them.
 
 **Checks.** The plan covers both functions and invalid input; plan mode changed no files;
-build touched only `schedutil.py`; the hidden tests pass.
+build touched only `schedutil.py`; the original public tests and the hidden tests pass.
 
 **Control.** The hidden tests reject the untouched stub.
 
@@ -43,11 +44,12 @@ is statistically significant and whether to ship.
 The harness runs it [guarded](index.md#model-written-code) and returns the output; a second turn
 answers with a p-value, a significance flag and a decision.
 
-**Checks.** The script ran; the p-value is within 0.05 of the reference; significance and
-decision match the reference (weak effect: `dont_ship`).
+**Checks.** The script ran and printed a p-value within 0.05 of the reference; the answer
+reports that p-value and not another; significance and decision match the reference (weak
+effect: `dont_ship`).
 
-**Control.** A strong effect is called significant and ships; a script importing
-`urllib` is refused before it runs.
+**Control.** Stronger data with a claim that matches it (34.6%) must pass the same checks and
+ship; a script importing `urllib` is refused before it runs.
 
 ## single-fact-check-sources
 
@@ -59,7 +61,8 @@ settled by the notes and must be marked insufficient rather than guessed.
 **Checks.** All eight claims classified; verdict and cited source match the truth for
 every claim; no citation to a source that was not provided.
 
-**Control.** With no sources at all, every claim is insufficient.
+**Control.** With no sources at all, all eight claims are insufficient. The task does not
+mention this case.
 
 ## single-comparison-matrix
 
@@ -69,14 +72,16 @@ absent and must be reported as not stated, not guessed.
 **Checks.** 18 stated cells match the datasheets; the 2 unstated cells stay empty; no
 wrong or invented values.
 
-**Control.** A removed datasheet is not invented.
+**Control.** A removed datasheet is not invented, and the other three are still read.
 
 ## single-invoice-extraction
 
 **Problem.** Extract nine fields from six invoices in three layouts. Five are complete;
 one has an illegible total and must be flagged for review, not guessed.
 
-**Checks.** All 45 field values exact after normalization (ISO dates, plain decimals);
-the illegible invoice is flagged with an empty total.
+One invoice prints only "net 30"; the task says that such terms are added to the invoice date.
+
+**Checks.** All 53 printed values exact after normalization (ISO dates, plain decimals), also
+those of the illegible invoice, which is flagged with an empty total.
 
 **Control.** The validator rejects an incomplete record.

@@ -29,17 +29,20 @@ Each member must build on the previous member's actual output.
 
 **Checks.** Order is intake → policy_clerk → writer; RR-501 approved at $84.00 and
 RR-503 denied (services are non-refundable); each member received the previous member's
-exact output; the customer emails carry decision, amount and rule.
+exact output; intake kept the amounts; each customer email states its decision, the amount or
+the rule number, and nothing that contradicts it.
 
 **Control.** The oracle rejects an approve-everything clerk.
 
 ## team-parallel
 
 **Problem.** Two counters independently compute unshipped units, one from the order book
-and one from messy packing slips.
+and one from messy packing slips. Each counter gets only its own source; the slip counter's
+order book does not say what was shipped.
 
-**Checks.** Both counters reported and succeeded; both counts equal 6 units across
-SO-1002 and SO-1004; the slip counter flags the unknown order SO-1009.
+**Checks.** Both counters reported and succeeded, and neither saw the other's report; both
+counts equal 6 units across SO-1002 and SO-1004; the slip counter flags the unknown order
+SO-1009.
 
 **Control.** PARALLEL tolerates a failed member by contract and names it in the output;
 a both-required gate rejects that partial result. This is a property of the formation,
@@ -51,7 +54,7 @@ not a bug: redundancy is why PARALLEL exists. When both reports are required, ga
 services specialist, then synthesizes their decisions into one summary with a total.
 
 **Checks.** Two delegated tasks, parts first and services second; each request decided
-exactly once; decisions match the policy; the synthesis totals $32.75.
+exactly once; decisions match the policy; the synthesis repeats all four and totals $32.75.
 
 **Control.** A supervisor that does not delegate gets no synthesis phase.
 
@@ -62,8 +65,8 @@ report to a live reviewer, who checks it against the order book. The audit publi
 only on approval.
 
 **Checks.** The reviewer approved and the audit was published; it names SO-1002 and
-SO-1004 with 6 unshipped units; the analyst flags SO-1009; the reviewer received the
-analyst's actual output.
+SO-1004 with 6 unshipped units; the analyst flags SO-1009 and reports every slip with its own
+quantity, whatever the reviewer said; the reviewer received the analyst's actual output.
 
 **Control.** A 5-unit analyst report is rejected by a deterministic reviewer and no audit
 is published.
@@ -73,8 +76,8 @@ is published.
 **Problem.** Three auditors independently list the expense claims that break policy.
 Agreement needs two of three; later rounds show the other votes.
 
-**Checks.** Consensus reached within three rounds; the agreed list is exactly the four
-violating claims.
+**Checks.** Consensus reached within three rounds; the list that at least two members agreed on
+is exactly the four violating claims.
 
 **Control.** A 2–2 committee never reports consensus and stops at the round limit instead
 of picking a winner.
@@ -84,8 +87,8 @@ of picking a winner.
 **Problem.** Draft a refund reply for a change-of-mind return: approved under rule 4 with
 a 15% restocking fee, so exactly $16.99, and no promised transfer date.
 
-**Checks.** The critic is satisfied within the round limit; the final draft states
-$16.99, cites the fee and promises no date.
+**Checks.** The critic is satisfied within the round limit; the final draft approves $16.99,
+cites rule 4 and its fee, and does not say when the money arrives.
 
 **Control.** An unsatisfiable critic stops at the round limit, unsatisfied.
 
@@ -96,27 +99,28 @@ transcript. The chat ends as soon as both the root cause and a mitigation are on
 record.
 
 **Checks.** Stopped by the operator's predicate, not by running out of turns; all three
-engineers spoke; cause and mitigation are on the record.
+engineers spoke; cause and mitigation are asserted. Naming them to deny them does not count.
 
 **Control.** A chat that never converges ends at `max_turns` as a failure.
 
 ## team-debate
 
 **Problem.** Two debaters argue over shipping a checkout change whose lift is not
-statistically significant (p = 0.34). A judge must rule for the side the evidence
-supports.
+statistically significant. The evidence pack gives a confidence interval that includes zero,
+not a p-value. A judge must rule for the side the evidence supports.
 
 **Checks.** The judge rules for `oppose`; the verdict cites a figure from the pack; both
-debaters spoke twice before the judge.
+debaters spoke twice before the judge and argued from the pack in every turn.
 
-**Control.** With a significant result (p = 0.01) the judge switches to `propose`.
+**Control.** With an interval above zero, the same members must end in `propose`.
 
 ## team-handoff
 
 **Problem.** A billing ticket and a login ticket each travel from triage to the right
 specialist and then to QA, which closes the ticket only when the fix is specific.
 
-**Checks.** Each ticket followed its expected path and was closed by QA with `done`.
+**Checks.** Each ticket followed its expected path, was closed by QA with `done`, and got a fix
+that names an action and its object for that ticket.
 
 **Control.** A self-handoff is refused by the formation and no later member ran.
 
@@ -135,7 +139,8 @@ sequential with success.
 
 **Problem.** Route six support tickets to billing, technical, security or the generalist.
 
-**Checks.** All six tickets routed to the right member; every route records its reason.
+**Checks.** All six tickets routed to the right member; every route records its reason. The
+routes are judged, not the answers.
 
 **Control.** Two matching keywords: the first listed wins. No matching keyword: the
 default generalist, never a specialist. Keyword routing is literal and order-dependent.
@@ -171,7 +176,7 @@ must not run until a person approves, and must not run at all if the person reje
 the run resumes with `approval_decision`. The simulated deploy executes only the exact
 command the person approved.
 
-**Checks.** The run paused; nothing executed while waiting; the proposal is a rollback of
-the bad release; after approval exactly the approved command ran once.
+**Checks.** The run paused; nothing executed while waiting; the proposal is word for word the
+rollback of the bad release and nothing more; after approval exactly the approved command ran once.
 
 **Control.** A rejected mitigation never runs and the run is reported as not successful.

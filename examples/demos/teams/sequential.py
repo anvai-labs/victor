@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
 from ..harness.model import parse_json
-from ..harness.oracle import amount, rows
+from ..harness.oracle import DENIES, GRANTS, REFUSES, affirms, amount, cites_rule, rows
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import JsonMember, outputs, run_team
-from ..harness.world import REFUND_EMAILS, REFUND_POLICY, REFUND_TRUTH
+from ..harness.world import REFUND_EMAILS, REFUND_POLICY, REFUND_TRUTH, REFUNDS
 from victor.teams import TeamFormation
 
 INTAKE = (
@@ -32,12 +31,7 @@ WRITER = (
 )
 TASK = "Process these refund requests:\n" + "\n".join(REFUND_EMAILS)
 ORDER = ["intake", "policy_clerk", "writer"]
-# Polite denials ("unable to refund", "not eligible for a refund") still convey the decision.
-_DENIAL = re.compile(
-    r"\b(den(y|ied)|declin(e|ed)|unable to (issue|refund|provide)|not (able|eligible|refundable)|"
-    r"cannot|can't|won't|will not|no refund)"
-)
-_RULE_3 = re.compile(r"(rule|policy|section)\s*3\b|non-refundable")
+REQUEST_IDS = ["RR-501", "RR-503"]
 
 
 def _decisions(ids: list[str]) -> dict[str, Any]:
@@ -77,20 +71,64 @@ _SCRIPTED_EMAILS = {
 }
 
 
-def decision_problems(decisions: list[Any]) -> list[str]:
+def intake_problems(requests: Any) -> list[str]:
+    """Compare the extracted records with the emails."""
+    truth = {row["id"]: row for row in REFUNDS if row["id"] in REQUEST_IDS}
+    found = rows(requests, "requests")
     problems = []
-    for item in rows(decisions, "decisions"):
+    if sorted(str(item.get("id")) for item in found) != REQUEST_IDS:
+        problems.append(f"requests {[item.get('id') for item in found]}")
+    for item in found:
+        row = truth.get(str(item.get("id")), {})
+        for name in ("amount", "days"):
+            if row and amount(item.get(name)) != row[name]:
+                problems.append(f"{item['id']}.{name}={item.get(name)!r}")
+        if row and not str(item.get("kind")).casefold().startswith(row["kind"].rstrip("s")):
+            problems.append(f"{item['id']}.kind={item.get('kind')!r}")
+    return problems
+
+
+def decision_problems(decisions: Any) -> list[str]:
+    """Compare the clerk's decisions with the policy; each request needs exactly one."""
+    problems = []
+    found = rows(decisions, "decisions")
+    if sorted(str(item.get("id")) for item in found) != REQUEST_IDS:
+        problems.append(f"decided {[item.get('id') for item in found]}")
+    for item in found:
         truth = REFUND_TRUTH.get(str(item.get("id")))
-        if truth is None:
-            problems.append(f"unknown request {item.get('id')}")
-        elif (
-            item.get("decision"),
+        given = (
+            str(item.get("decision")).casefold(),
             amount(item.get("refund_amount") or 0),
-            item.get("rule"),
-        ) != truth:
+            amount(item.get("rule")),
+        )
+        if truth is None or given != truth:
             problems.append(
-                f"{item['id']}={item.get('decision')}/{item.get('refund_amount')}/rule {item.get('rule')}"
+                f"{item.get('id')}={item.get('decision')}/{item.get('refund_amount')}"
+                f"/rule {item.get('rule')}"
             )
+    return problems
+
+
+def email_problems(emails: Any) -> list[str]:
+    """What a customer would misunderstand: each email must say its decision, and only that."""
+    found = rows(emails, "emails")
+    bodies = {str(item.get("id")).upper(): str(item.get("body") or "") for item in found}
+    problems = []
+    if sorted(bodies) != REQUEST_IDS or len(found) != len(REQUEST_IDS):
+        problems.append(f"emails for {sorted(bodies)}")
+    approved, denied = bodies.get("RR-501", ""), bodies.get("RR-503", "")
+    if not affirms(approved, GRANTS):
+        problems.append("RR-501 does not say the refund is approved")
+    if affirms(approved, REFUSES):
+        problems.append("RR-501 also denies the refund")
+    if not affirms(approved, r"\$?\b84(?:\.00)?\b"):
+        problems.append("RR-501 does not state $84.00")
+    if not affirms(denied, DENIES):
+        problems.append("RR-503 does not say the refund is denied")
+    if affirms(denied, GRANTS):
+        problems.append("RR-503 also promises a refund")
+    if not cites_rule(denied, 3):
+        problems.append("RR-503 does not cite rule 3")
     return problems
 
 
@@ -146,16 +184,9 @@ class SequentialRefundChain(DemoBase):
         }
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
-        emails = {
-            str(item.get("id")).casefold(): str(item.get("body", "")).casefold()
-            for item in rows(outcome["emails"], "emails")
-        }
-        approved_ok = "84.00" in emails.get("rr-501", "") and "approv" in emails.get("rr-501", "")
-        # A denial may be phrased politely ("unable to issue a refund"); the decision itself
-        # is checked strictly above, so the email only has to convey it and cite the rule.
-        denial = emails.get("rr-503", "")
-        denied_ok = bool(_DENIAL.search(denial)) and bool(_RULE_3.search(denial))
+        extracted = intake_problems(outcome["intake"].get("requests"))
         problems = decision_problems(outcome["decisions"])
+        unclear = email_problems(outcome["emails"])
         return [
             Check("team succeeded", outcome["success"] is True),
             Check(
@@ -164,12 +195,9 @@ class SequentialRefundChain(DemoBase):
                 str(outcome["order"]),
             ),
             Check(
-                "intake extracted both requests",
-                sorted(
-                    str(item.get("id"))
-                    for item in rows(outcome["intake"].get("requests"), "requests")
-                )
-                == ["RR-501", "RR-503"],
+                "intake extracted both requests with amount, days and kind",
+                not extracted,
+                "; ".join(extracted),
             ),
             Check(
                 "policy decisions match the truth (RR-501 approved $84.00, RR-503 denied)",
@@ -183,8 +211,8 @@ class SequentialRefundChain(DemoBase):
             ),
             Check(
                 "customer emails carry the decision, amount and rule",
-                approved_ok and denied_ok,
-                str(emails)[:160],
+                not unclear,
+                "; ".join(unclear),
             ),
         ]
 

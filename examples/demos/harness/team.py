@@ -35,7 +35,11 @@ class Member:
         self.formation_role = formation_role
         self.log = log  # shared invocation order across members, when a demo needs it
         self.tasks: list[Any] = []  # the full prompt each invocation received
-        self.outputs: list[str] = []  # the visible text each invocation produced
+        self.outputs: list[str] = []  # the visible text each model call produced
+        # A repaired reply is a second call within one invocation, so these two differ from
+        # ``tasks`` and ``outputs``: how often the formation ran the member, and what it got.
+        self.invocations = 0
+        self.accepted: list[str] = []
 
     async def receive_message(self, message: Any) -> None:
         return None
@@ -69,6 +73,7 @@ class LiveMember(Member):
         self._think = think
 
     async def execute_task(self, task: Any, context: Mapping[str, Any]) -> dict[str, Any]:
+        self.invocations += 1
         body = task_text(task)
         if isinstance(context, Mapping):
             previous = context.get("previous_output")
@@ -128,6 +133,7 @@ class JsonMember(LiveMember):
         reply = self._coerce(reply)
         canonical = json.dumps(reply, ensure_ascii=False)
         self.outputs[-1] = canonical
+        self.accepted.append(canonical)
         return {"success": True, "output": canonical, "metadata": self._lift(reply)}
 
     def _contracted(self, reply: dict[str, Any]) -> dict[str, Any]:
@@ -176,6 +182,7 @@ class FunctionMember(Member):
     async def execute_task(self, task: Any, context: Mapping[str, Any]) -> Any:
         if self.log is not None:
             self.log.append(self.id)
+        self.invocations += 1
         self.tasks.append(task)
         return self._function(task, context)
 

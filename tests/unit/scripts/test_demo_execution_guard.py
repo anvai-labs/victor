@@ -125,7 +125,7 @@ def test_the_guard_allows_ordinary_analysis_code(source, tmp_path, level):
 def test_the_prompts_name_exactly_the_allowed_modules():
     note = execution.allowed_modules()
     for prompt in (
-        claim_significance.demo._write_prompt(),  # noqa: SLF001
+        claim_significance._write_prompt("weak"),  # noqa: SLF001
         plan_build_hidden_tests.TASK,
     ):
         assert note in prompt

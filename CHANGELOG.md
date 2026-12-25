@@ -45,6 +45,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   2026-12-22 that predate that line by the opening of their task. An older demo run whose task
   was worded differently, or that was made without the line at another time, is still used.
 
+- The demos reject wrong answers they used to accept, such as `rm -rf /srv/rollback` as a
+  rollback or a wrong majority as consensus, and accept right ones they rejected, such as a
+  repaired plan or `47325.0`. The plan-and-build task no longer contradicts itself, and tasks
+  now state every rule they are judged by. Earlier demo pass rates are not comparable.
 - A demo run reports its own calls, tokens and time. Team figures used to include earlier
   runs, and single-agent demos always reported zero.
 - A demo that hits a provider outage, a time limit or a harness fault ends as `ERROR` with the

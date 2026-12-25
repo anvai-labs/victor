@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..harness.oracle import affirms
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import JsonMember, run_team
 from ..harness.world import INCIDENT_LOGS
@@ -18,10 +19,10 @@ ON_CALL = (
     "weigh in. Never set done=true; the operator's stop condition ends the chat."
 )
 DATABASE = (
-    "You are the database administrator. You can see slow queries and connection-pool stats in "
-    "the incident data. Contribute one concrete observation per turn; once the cause is clear, "
-    "propose the mitigation (roll back the release, or add the missing index). Never set "
-    "done=true; the operator's stop condition ends the chat."
+    "You are the database administrator. You can see query timings and session statistics in the "
+    "incident data. Contribute one concrete observation per turn; once the cause is clear, state "
+    "it and propose the mitigation. Never set done=true; the operator's stop condition ends the "
+    "chat."
 )
 NETWORK = (
     "You are network engineering. You checked the load balancer: no packet loss, normal latency. "
@@ -64,29 +65,33 @@ def _content(entry: Any) -> str:
     )
 
 
+MISSING_INDEX = (
+    r"(?:no|missing|without|lacks?|lacking|needs|absent|never got)\s+(?:\S+\s+){0,3}?index|"
+    r"index\s+(?:is|was)\s+(?:missing|absent|never (?:added|created))|"
+    r"(?:not|never)\s+(?:been\s+)?indexed|un-?indexed|(?:full|sequential|seq)[- ](?:table )?scan"
+)
+POOL_EXHAUSTED = (
+    r"pool\b[^.;]*?\b(?:exhaust\w*|full|saturat\w+|limit|reached|drained|starv\w+|used up)|"
+    r"(?:exhaust\w*|saturat\w+|starv\w+|fill\w*)\s+(?:\S+\s+){0,3}?pool"
+)
+SLOW_QUERY = r"slow|long-running|\b2\.9 ?s|stuck on select|active on (?:the )?(?:same )?shipments"
+MITIGATION = (
+    r"(?:roll(?:ing|ed)?[- ]?back|rollback|revert(?:ing)?)\b|"
+    r"(?:add|adding|create|creating|build|building)\s+(?:\S+\s+){0,3}?index"
+)
+
+
 def cause_and_fix_stated(snapshot: list[Any]) -> bool:
-    """Operator-defined stop: all three engineers have spoken and the transcript names the
-    cause and a mitigation."""
-    joined = " ".join(_content(entry) for entry in snapshot).casefold()
-    cause = "pool" in joined and ("index" in joined or "slow" in joined)
-    fix = any(
-        word in joined
-        for word in (
-            "roll back",
-            "rollback",
-            "roll-back",
-            "revert",
-            "add an index",
-            "adding an index",
-            "add the missing index",
-            "create the index",
-            "build an index",
-            "index build",
-            "create an index",
-        )
-    )
+    """Operator-defined stop: all three engineers have spoken, and the transcript asserts the
+    cause and a mitigation. Naming them to deny them does not count."""
+    said = [_content(entry) for entry in snapshot]
+
+    def asserted(pattern: str) -> bool:
+        return any(affirms(text, pattern) for text in said)
+
+    cause = asserted(MISSING_INDEX) or (asserted(POOL_EXHAUSTED) and asserted(SLOW_QUERY))
     speakers = {_speaker(entry) for entry in snapshot}
-    return len(speakers) >= 3 and cause and fix
+    return len(speakers) >= 3 and cause and asserted(MITIGATION)
 
 
 class GroupChatWarRoom(DemoBase):

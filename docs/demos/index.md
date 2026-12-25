@@ -9,7 +9,8 @@ Each demo is a problem statement with three parts:
 
 - **A synthetic world.** One fictional distributor, Harbor Parts Co., with fixed orders,
   packing slips, refunds, expense claims, tickets, invoices, datasheets and incident logs.
-  Expected answers are computed from that data, never from a model.
+  Expected answers are written down next to that data or computed from it, never taken from
+  a model.
 - **A run.** The real framework runtime (`FrameworkSessionRunner` → `VictorClient`) for
   single-agent demos, and the real `UnifiedTeamCoordinator` for team demos. The model is
   the only scripted part; nothing reimplements a formation.
@@ -141,9 +142,14 @@ qualification of the gateway.
 
 ## Live evidence
 
-Recorded on 2026-12-22 against `glm-5.3-flash` on the direct Coding Plan route, after the
-oracles, scenarios and member contracts were corrected. One model, one route: these are
-not benchmarks, not gateway or provider qualification.
+> **These pass rates cannot be compared with new runs.** They were recorded on 2026-12-22,
+> before a review found that eleven demos accepted a wrong answer, five rejected a right one,
+> and one contradicted itself. The oracles, several prompts and parts of the scenario have
+> changed since. No live run has been recorded with the current versions. To compare two runs,
+> check that `prompt_hash` and `commit` match.
+
+Recorded against `glm-5.3-flash` on the direct Coding Plan route. One model, one route: these
+are not benchmarks, not gateway or provider qualification.
 
 **Team formations, three runs each, thinking disabled.** 10 of 14 formations passed every
 run (37 of 42 runs), in roughly eight minutes with the architecture guard suite excluded.
@@ -154,7 +160,7 @@ runs to later ones.
 | --- | --- | --- |
 | sequential, pipeline, consensus, reflection, group chat, handoff, dynamic router, multi-level hierarchy, ensemble vote, human in the loop | 3/3 | — |
 | parallel | 2/3 | the slip counter totaled 8 instead of 6 once (arithmetic from messy text) |
-| hierarchical | 1/3 | a specialist approved a non-refundable service twice (policy judgment) |
+| hierarchical | 1/3 | a specialist approved a non-refundable service twice (the data did not say that the service had been performed; it does now) |
 | debate | 2/3 | the judge did not switch to `propose` on the strong pack once |
 | adaptive | 2/3 | the loader's count was wrong once, so sequential did not recover |
 
@@ -173,8 +179,8 @@ endpoint directly with thinking off and the single-agent demos keep the full run
 
 **Single-agent demos, one run each, full runtime (thinking on).** Four of six passed:
 review, claim significance, invoice extraction and the comparison matrix. Plan-build did not
-finish: one plan-mode turn reasoned for over 25 minutes, which is a property of a reasoning
-model on a path where thinking could not be disabled then. Fact-check passes 7 of 8 verdicts and
+finish: one plan-mode turn reasoned for over 25 minutes. Its task contradicted itself then
+("1h 30m" had to be both 90 and 5400 seconds), which may have contributed. Fact-check passes 7 of 8 verdicts and
 its no-sources control abstains correctly; the remaining miss is traced to hidden context,
 see below.
 
@@ -190,7 +196,8 @@ only when it held up out of sample; the scripted suite stayed green throughout.
 | parallel, adaptive | step-by-step arithmetic wording in the member prompt | 4/5 | 5/5, 4/5 | 4/5, 5/5 |
 | hierarchical | the refund policy says a performed service is non-refundable whatever the customer later thinks of it | 2/5 | 4/5 | 3/5 |
 
-One change was accepted: the judge's rule. The arithmetic wording was **not** accepted
+One change was accepted: the judge's rule. (The debate has changed again since: the judge now
+gets a confidence interval and must work out what it means.) The arithmetic wording was **not** accepted
 (it moved by one run in five, the noise level), and neither was the refund clarification
 on the numbers alone: it rose to 4/5 but fell back to 3/5 held-out. The refund wording is
 kept only because it removes a real ambiguity in the scenario, not as a prompt result. What actually fixed those members was
@@ -254,5 +261,12 @@ refuses the rest of the run. Victor declares `anyio>=4.4.0`; check with
 - **No shell for the model.** When a demo needs code executed, the agent writes a file, the
   harness runs it guarded and with a time limit, then hands the output back. See
   [Model-written code](#model-written-code).
+- **Oracles read meaning where they can, and structure where they cannot.** A keyword passes
+  "do not roll back" as a rollback, so text checks read one clause at a time and skip negated
+  statements (`harness/oracle.py`). They are still text rules, not understanding. Every demo
+  has wrong replies that must fail and right variants that must pass in
+  `tests/unit/scripts/test_demo_oracles.py`; add both when you change an oracle.
+- **The task states every rule it is judged by.** If two careful readers could answer
+  differently, the task is wrong, not the reply.
 - **Scripted replies may react to the prompt.** A canned reply can be a callable of the
   prompt, so offline runs can mirror a model whose answer depends on the evidence.

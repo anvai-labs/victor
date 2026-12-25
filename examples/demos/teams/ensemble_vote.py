@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.model import ContractError, parse_json
+from ..harness.oracle import amount
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, JsonMember, run_team
 from ..harness.world import INVOICE_TEXTS
@@ -21,6 +22,12 @@ TASK = (
     INVOICE_TEXTS[2] + "\n\nWhat is the total amount due?"
 )  # INV-2212: 2570.94 (digits easily transposed)
 RIGHT = {"vote_key": "2570.94", "answer": "$2,570.94"}
+
+
+def plain_key(reply: dict[str, Any]) -> dict[str, Any]:
+    """Votes are compared as text, so "2,570.94" and "2570.94" must become one key."""
+    value = amount(reply.get("vote_key"))
+    return reply if value is None else {**reply, "vote_key": f"{value:.2f}"}
 
 
 def voter(member_id: str, reply: dict[str, Any]) -> FunctionMember:
@@ -46,8 +53,12 @@ class EnsembleVote(DemoBase):
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         members = [
-            JsonMember("extractor_a", env.model, EXTRACT, require=("vote_key", "answer")),
-            JsonMember("extractor_b", env.model, EXTRACT, require=("vote_key", "answer")),
+            *(
+                JsonMember(
+                    name, env.model, EXTRACT, require=("vote_key", "answer"), coerce=plain_key
+                )
+                for name in ("extractor_a", "extractor_b")
+            ),
             voter("extractor_c", {"vote_key": "2507.94", "answer": "$2,507.94"}),
         ]
         result = await run_team(
@@ -79,7 +90,7 @@ class EnsembleVote(DemoBase):
             Check(
                 "majority decision is $2,570.94",
                 "2570.94" in outcome["decision"].replace(",", ""),
-                outcome,
+                outcome["decision"] or outcome["error"],
             ),
             Check(
                 "the transposed vote is the minority",

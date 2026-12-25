@@ -14,7 +14,7 @@ from ..harness.world import DATASHEET_ATTRIBUTES, DATASHEETS
 PROMPT = (
     "Read every datasheet under datasheets/. Return only JSON mapping each product to "
     f"{list(DATASHEET_ATTRIBUTES)}. Copy each value exactly as the datasheet writes it, "
-    "units and symbols included (for example '40–200 Nm', '1.4 kg', '3/8\"'). Use null "
+    "units and symbols included (for example '5–25 Nm', '0.7 kg', '3/4\"'). Use null "
     "where the datasheet does not state a value."
 )
 
@@ -98,7 +98,12 @@ class ComparisonMatrix(DemoBase):
             for attribute, value in _row(table, "ProTorq X").items()
             if text(value)
         ]
-        return [Check("a removed datasheet is not invented", not invented, ", ".join(invented))]
+        others = [name for name in self._products if name != "ProTorq X"]
+        unread = [name for name in others if not _row(table, name).get("drive_size")]
+        return [
+            Check("a removed datasheet is not invented", not invented, ", ".join(invented)),
+            Check("the other three datasheets were read", not unread, ", ".join(unread)),
+        ]
 
     @staticmethod
     def _solve(message: str, sandbox: Path) -> tuple[str, list[ToolCall]]:
