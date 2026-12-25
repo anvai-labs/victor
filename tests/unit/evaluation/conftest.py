@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from victor.config import secure_paths
+from victor.evaluation.field_data import FIELD_DATA_ENV
 
 
 @pytest.fixture(autouse=True)
@@ -35,3 +36,16 @@ def victor_dir(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Mon
     directory = tmp_path_factory.mktemp("victor-dir")
     monkeypatch.setattr(secure_paths, "get_victor_dir", lambda: directory)
     return directory
+
+
+@pytest.fixture(autouse=True)
+def switches_from_settings_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The env overrides win over settings by design; these tests are about the settings.
+
+    A developer shell that exports either switch would otherwise decide whether the
+    recorder is active. Set to on, it turns "a disabled recorder writes nothing" red;
+    set to off, it empties the store and makes the privacy grep-pin pass while
+    verifying nothing. A test that is about the override sets it itself.
+    """
+    monkeypatch.delenv(FIELD_DATA_ENV, raising=False)
+    monkeypatch.delenv("VICTOR_PER_TURN_AUDITOR", raising=False)

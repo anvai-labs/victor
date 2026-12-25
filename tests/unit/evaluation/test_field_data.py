@@ -354,7 +354,12 @@ def test_store_never_contains_conversation_content_or_user_identifiers(
     dumped = "\n".join(f.read_text() for f in _store_files(tmp_path))
     for secret in secrets:
         assert secret not in dumped, f"privacy leak: {secret}"
-    for record in (json.loads(line) for line in dumped.splitlines() if line.strip()):
+    records = [json.loads(line) for line in dumped.splitlines() if line.strip()]
+    assert [r["event"] for r in records] == [
+        "session_start",
+        "session_end",
+    ], "an empty store proves nothing"
+    for record in records:
         # No free-text keys: every stored value is a bool, number, short
         # category word, or the anonymized hash.
         for key, value in record.items():

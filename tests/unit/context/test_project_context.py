@@ -5,6 +5,7 @@
 
 """Tests for ProjectContext.auto_generate and project context loading."""
 
+from victor.context import instruction_discovery
 from victor.context.project_context import ProjectContext
 
 
@@ -102,8 +103,12 @@ class TestAutoGenerate:
         assert ctx.load() is True
         assert "test project" in ctx.content.lower()
 
-    def test_loads_agents_and_claude_files_when_victor_init_missing(self, tmp_path):
+    def test_loads_agents_and_claude_files_when_victor_init_missing(self, tmp_path, monkeypatch):
         """Compatibility instruction files should load in deterministic scope order."""
+        # Discovery walks up to the filesystem root, and a file above the workspace
+        # is user scope only when no ancestor is a git root. Whether one is depends
+        # on where tmp_path lives, so state the scenario this test is about.
+        monkeypatch.setattr(instruction_discovery, "_find_git_root", lambda start: None)
         (tmp_path / "AGENTS.md").write_text("# Repo Rules\nUse AGENTS first.\n")
         nested = tmp_path / "pkg"
         nested.mkdir()
@@ -115,7 +120,10 @@ class TestAutoGenerate:
         assert ctx.context_file == nested / "CLAUDE.md"
         assert "use claude here" in ctx.content.lower()
         assert "use agents first" in ctx.content.lower()
-        assert [item.scope for item in ctx.instruction_files] == ["workspace", "user"]
+        # Only the files under tmp_path: discovery also collects any instruction
+        # file in an ancestor of tmp_path, which differs by machine.
+        under_tmp = [item for item in ctx.instruction_files if tmp_path in item.path.parents]
+        assert [item.scope for item in under_tmp] == ["workspace", "user"]
 
     def test_prefers_victor_native_context_in_same_directory(self, tmp_path):
         """Victor-native instructions should be the canonical primary file."""
