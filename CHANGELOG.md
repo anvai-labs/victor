@@ -11,6 +11,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   warning several times on every turn. It no longer promises to load them later, and the
   internal messages about a missing fulfillment strategy and about short replies moved to
   the debug log.
+- When an approved run pauses for a second approval, resuming it again checks that the
+  sandbox policy is still the one the run started with, as the first resume already did. If
+  the policy changed, nothing runs and Victor asks for a new approval.
 
 ## [0.36.0] - Source candidate, 2026-12-24
 
