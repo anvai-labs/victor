@@ -695,3 +695,70 @@ class TestTaskCoordinatorInitialization:
         task_coordinator.set_reminder_manager(reminder_manager)
 
         assert task_coordinator._reminder_manager is reminder_manager
+
+
+class TestIterationLimitForComplexTasks:
+    """A complex task gets half as many turns again, however many came before it."""
+
+    @staticmethod
+    def _coordinator(mock_task_analyzer, mock_settings, tracker):
+        from victor.framework.task import TaskComplexity
+
+        mock_task_analyzer.classify_complexity.return_value = Mock(
+            complexity=TaskComplexity.COMPLEX,
+            confidence=0.9,
+            prompt_hint="",
+            tool_budget=20,
+            matched_patterns=[],
+        )
+        return TaskCoordinator(
+            task_analyzer=mock_task_analyzer,
+            unified_tracker=tracker,
+            prompt_builder=MagicMock(),
+            settings=mock_settings,
+        )
+
+    @staticmethod
+    def _tracker():
+        from victor.agent.unified_task_tracker import UnifiedTaskTracker
+
+        tracker = UnifiedTaskTracker()
+        tracker.set_max_iterations(50)
+        return tracker
+
+    @staticmethod
+    def _limits(coordinator, tracker, controller, messages):
+        from victor.agent.unified_task_tracker import TrackerTaskType
+
+        limits = []
+        for _ in range(messages):
+            coordinator.prepare_task("Refactor it.", TrackerTaskType.EDIT, controller)
+            limits.append(tracker.config.max_total_iterations)
+        return limits
+
+    def test_the_limit_does_not_grow_with_every_message(
+        self, mock_task_analyzer, mock_settings, mock_conversation_controller
+    ):
+        tracker = self._tracker()
+        coordinator = self._coordinator(mock_task_analyzer, mock_settings, tracker)
+        limits = self._limits(coordinator, tracker, mock_conversation_controller, 5)
+        assert limits == [75] * 5
+
+    def test_a_new_limit_is_raised_from_its_own_value(
+        self, mock_task_analyzer, mock_settings, mock_conversation_controller
+    ):
+        tracker = self._tracker()
+        coordinator = self._coordinator(mock_task_analyzer, mock_settings, tracker)
+        self._limits(coordinator, tracker, mock_conversation_controller, 1)
+        tracker.set_max_iterations(20)
+        assert self._limits(coordinator, tracker, mock_conversation_controller, 2) == [30, 30]
+        tracker.config.max_total_iterations = 40
+        assert self._limits(coordinator, tracker, mock_conversation_controller, 2) == [60, 60]
+
+    def test_a_limit_the_user_chose_is_never_raised(
+        self, mock_task_analyzer, mock_settings, mock_conversation_controller
+    ):
+        tracker = self._tracker()
+        tracker.set_max_iterations(150, user_override=True)
+        coordinator = self._coordinator(mock_task_analyzer, mock_settings, tracker)
+        assert self._limits(coordinator, tracker, mock_conversation_controller, 3) == [150] * 3
