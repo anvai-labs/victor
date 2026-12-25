@@ -295,12 +295,16 @@ async def resume_paused_run(
 
                 owner_fields = ("active_session_id", "agent_id", "model")
                 owner = tuple(getattr(orchestrator, name, None) for name in owner_fields)
+                chained_metadata = {"chained_from": getattr(paused_run, "run_id", None)}
+                if admitted_policy is not None:
+                    # The next resume must be held to the policy this run was admitted with.
+                    chained_metadata["run_policy"] = admitted_policy.to_metadata()
                 awaiting_run_id, awaiting_request = await record_pause_from_approval_async(
                     getattr(pause, "request", None),
                     session_id=getattr(paused_run, "session_id", None),
                     agent_id=getattr(paused_run, "agent_id", None),
                     created_at=time.time(),
-                    metadata={"chained_from": getattr(paused_run, "run_id", None)},
+                    metadata=chained_metadata,
                 )
                 if owner != tuple(getattr(orchestrator, name, None) for name in owner_fields):
                     raise PermissionError("Approval pause ownership changed during persistence")

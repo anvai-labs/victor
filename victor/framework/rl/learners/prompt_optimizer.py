@@ -38,17 +38,16 @@ Usage:
                                                  section_name="ASI_TOOL_EFFECTIVENESS_GUIDANCE")
 """
 
-import hashlib
 import json
 from victor.core.json_utils import json_loads
 from json import JSONDecodeError
 import logging
-import random
 import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from types import SimpleNamespace
+from typing import Any, Callable, Collection, Dict, List, Optional
 
 from victor.framework.rl.base import BaseLearner, RLOutcome, RLRecommendation
 
@@ -81,6 +80,7 @@ from victor.framework.rl.learners.trace_analysis import (
 # The prompt-candidate data model was extracted to candidate.py. Re-exported
 # here so existing ``from ...prompt_optimizer import PromptCandidate`` works.
 from victor.framework.rl.learners.candidate import (
+    prompt_text_hash,
     PromptCandidate,
     PromptCandidateBenchmarkDecision,
     PromptCandidateBenchmarkSyncResult,
@@ -116,6 +116,7 @@ from victor.framework.rl.learners.trace_collection import (
     enrich_traces_with_credit,
     merge_traces,
     normalize_provider_label,
+    resolve_sources,
     score_session,
     scope_traces_to_provider,
 )
@@ -137,61 +138,21 @@ MAX_THROTTLED_TASK_SHARE = 0.25
 MAX_EVAL_ARTIFACTS_SCANNED = 400
 MIN_SAMPLES_FOR_CONFIDENCE = 3
 
-# Confidence floor + non-baseline requirement that historically gated live
-# serving of an evolved candidate. Exposed as a constant so the serve decision
-# and its tests share one source of truth.
-SERVE_CONFIDENCE_FLOOR = 0.6
-# Pending-benchmark candidates explore at a fraction of the normal rate: they
-# must be able to earn evidence, but a candidate no suite has validated should
-# reach live traffic more rarely than one that merely lacks samples.
-PENDING_BENCHMARK_EXPLORATION_FACTOR = 0.5
 
+def should_serve_candidate(rec: Optional["RLRecommendation"]) -> bool:
+    """Decide whether an ordinary chat may use an evolved candidate.
 
-def should_serve_candidate(
-    rec: Optional["RLRecommendation"],
-    *,
-    exploration_enabled: bool,
-    exploration_epsilon: float,
-    rng: Optional[random.Random] = None,
-) -> bool:
-    """Decide whether to serve an evolved recommendation this turn.
-
-    Serve when the candidate is:
-      - **proven** (live confidence above the floor with enough samples), or
-      - **benchmark-approved** (validated by a suite, even at sample_count=0), or
-      - **explored** — with probability ``exploration_epsilon`` when exploration
-        is enabled, so a fresh candidate can bootstrap its Thompson posterior.
-
-    The exploration path is bounded upstream by the persist structural gate
-    (growth_exceeded/repeated_trigrams), so explored candidates are never
-    corrupt — at worst mediocre, which the reward signal then corrects.
+    Only a candidate a benchmark suite approved is served. A posterior is not
+    enough: those stored so far were earned from the agent's own scores. Nor is
+    a candidate tried out on a share of chats, because a chat has no independent
+    check to learn from. A benchmark serves a candidate by binding its exact hash,
+    which does not pass through here.
     """
-    if rec is None:
-        return False
-    metadata = getattr(rec, "metadata", None) or {}
-    approved = bool(metadata.get("benchmark_passed"))
-    pending_benchmark = bool(metadata.get("requires_benchmark")) and not approved
-
-    if not pending_benchmark:
-        proven = rec.confidence > SERVE_CONFIDENCE_FLOOR and not rec.is_baseline
-        if proven or approved:
-            return True
-
-    # A candidate still awaiting its benchmark is reachable *only* here. It is
-    # never trusted on merit — no proven path, no approved path — but it can
-    # accumulate the live evidence that a benchmark would otherwise have to
-    # supply. Without this the gate has no exit and the candidate is inert
-    # forever; see _servable_candidates.
-    epsilon = exploration_epsilon
-    if pending_benchmark:
-        epsilon *= PENDING_BENCHMARK_EXPLORATION_FACTOR
-    if exploration_enabled and epsilon > 0.0:
-        draw = rng if rng is not None else _SERVE_RNG
-        return draw.random() < epsilon
-    return False
+    return rec is not None and bool((rec.metadata or {}).get("benchmark_passed"))
 
 
-_SERVE_RNG = random.Random()
+#: Checks whose verdict may reward a candidate. None of them asks the agent.
+INDEPENDENT_CHECKS = frozenset({"oracle", "hidden_tests", "benchmark_verifier"})
 
 _DEFAULT_EVOLVABLE_SECTIONS = [
     "ASI_TOOL_EFFECTIVENESS_GUIDANCE",
@@ -265,11 +226,6 @@ class PromptOptimizerLearner(BaseLearner):
         self._extra_strategies: Dict[str, List["PromptOptimizationStrategy"]] = {}
         # Section-specific strategy overrides (e.g., FEW_SHOT_EXAMPLES → MIPROv2)
         self._candidates: Dict[str, List[PromptCandidate]] = {}
-        # Last candidate actually injected into the live prompt per
-        # (section, provider) — lets record_outcome attribute an outcome to a
-        # brand-new candidate (is_active=False, sample_count=0) so it can earn
-        # its first reward. Set by record_served() at injection time.
-        self._last_served: Dict[str, str] = {}
         # Lazily loaded session_id -> ground-truth outcome from benchmark runs.
         self._harness_verdict_cache: Optional[Dict[str, HarnessVerdict]] = None
         self._use_pareto = use_pareto
@@ -421,25 +377,32 @@ class PromptOptimizerLearner(BaseLearner):
             self._traces_cache_ttl_cached = ttl
         return ttl
 
-    def _collect_learning_traces(self, limit: int = 50) -> List[ExecutionTrace]:
+    def _collect_learning_traces(
+        self, limit: int = 50, sources: Optional[Collection[str]] = None
+    ) -> List[ExecutionTrace]:
         """Collect and merge traces for prompt optimization.
+
+        ``sources`` names the run sources to learn from; by default every source
+        except demos, whose failures describe an invented world.
 
         Within a task the JSONL + conversation traces are stable across iterations, so when
         ``prompt_optimization.cache_traces_ttl_seconds`` > 0 the merged result is memoized for
         that window — avoiding the repeated read+merge every iteration with an identical result.
         """
+        sources = resolve_sources(sources)
+        cache_key = (limit, sources)
         ttl = self._trace_cache_ttl_seconds()
         if ttl > 0:
             cached = getattr(self, "_traces_cache", None)
-            if cached is not None and cached[0] == limit and time.monotonic() < cached[2]:
+            if cached is not None and cached[0] == cache_key and time.monotonic() < cached[2]:
                 return cached[1]
 
         if self._use_pareto:
-            jsonl_traces = self._collect_traces_v2(limit=limit)
+            jsonl_traces = self._collect_traces_v2(limit=limit, sources=sources)
         else:
-            jsonl_traces = self._collect_traces(limit=limit)
+            jsonl_traces = self._collect_traces(limit=limit, sources=sources)
 
-        conv_traces = self._collect_traces_from_conversations(limit=limit)
+        conv_traces = self._collect_traces_from_conversations(limit=limit, sources=sources)
         traces = self._merge_traces(jsonl_traces, conv_traces)
 
         # Ground the synthetic completion_score/task_type in real linked outcomes
@@ -456,7 +419,7 @@ class PromptOptimizerLearner(BaseLearner):
             )
 
         if ttl > 0:
-            self._traces_cache = (limit, traces, time.monotonic() + ttl)
+            self._traces_cache = (cache_key, traces, time.monotonic() + ttl)
         return traces
 
     def _apply_real_outcomes(self, traces: List[ExecutionTrace]) -> None:
@@ -680,20 +643,8 @@ class PromptOptimizerLearner(BaseLearner):
     ) -> List[PromptCandidate]:
         """Candidates still awaiting the benchmark that would validate them.
 
-        Excluding these outright made the gate a wall rather than a gate:
-        nothing in the runtime benchmarks a pending candidate — the only exit is
-        an operator running ``victor benchmark --prompt-candidate-hash …`` by
-        hand. A PrefPO candidate was therefore never served, never rewarded and
-        never promoted for the life of the install. On a default config that is
-        three of nine evolvable sections (CONCISE_MODE_GUIDANCE,
-        COMPLETION_GUIDANCE, GROUNDING_RULES) unable to enter the loop at all.
-
-        They are offered only when nothing servable exists, and even then
-        ``should_serve_candidate`` reaches them through the exploration path
-        alone — never proven, never approved. So a validated candidate always
-        wins, an unvalidated one is never trusted on merit, and the dead end
-        becomes a slow path instead. Corruption is still excluded upstream by
-        the persist gate (truncated_tail / redundant_additions / growth).
+        Offered only when nothing else exists, as a text to evolve further.
+        ``should_serve_candidate`` never lets one into a chat.
         """
         return [
             candidate
@@ -702,88 +653,39 @@ class PromptOptimizerLearner(BaseLearner):
         ]
 
     def record_outcome(self, outcome: RLOutcome) -> None:
-        """Update posteriors for the candidate that was served.
+        """Update the posterior of a candidate that was served and independently checked.
 
-        A freshly-evolved candidate has ``is_active=False`` and
-        ``sample_count=0``, so a pure active/sample_count lookup could never
-        find it (chicken-and-egg: unrewardable until already rewarded). We
-        therefore resolve the served candidate by hash first — from the
-        outcome metadata, then the last-served ledger — before falling back to
-        active / sample_count>0.
+        Two facts are required in ``outcome.metadata``, and without both nothing
+        is updated: ``prompt_candidate_hash``, the text the request actually
+        carried, and ``verdict_source``, one of :data:`INDEPENDENT_CHECKS`.
+        ``outcome.success`` is that check's verdict. ``quality_score`` is not
+        used: it is the agent's view of its own work.
         """
         section = outcome.metadata.get("prompt_section")
-        if not section:
-            return
-
-        provider = outcome.provider or "default"
         served_hash = outcome.metadata.get("prompt_candidate_hash")
+        if not section or not served_hash:
+            return
+        if outcome.metadata.get("verdict_source") not in INDEPENDENT_CHECKS:
+            return
 
         # Try provider-specific first, then default
         for key in [
-            self._candidate_key(section, provider),
+            self._candidate_key(section, outcome.provider or "default"),
             self._candidate_key(section, "default"),
         ]:
-            candidate = self._resolve_reward_candidate(key, served_hash)
+            candidate = next(
+                (c for c in self._candidates.get(key, []) if c.text_hash == served_hash), None
+            )
             if candidate is None:
                 continue
-            success = outcome.success and outcome.quality_score >= 0.5
-            candidate.update(success)
+            verdict = 1.0 if outcome.success else 0.0
+            candidate.update(outcome.success)
             candidate.scores["completion_score"] = (
-                candidate.scores.get("completion_score", 0.0) * 0.9 + outcome.quality_score * 0.1
+                candidate.scores.get("completion_score", 0.0) * 0.9 + verdict * 0.1
             )
-            self._record_pareto_outcome(
-                key=key,
-                candidate=candidate,
-                outcome=outcome,
-            )
+            self._record_pareto_outcome(key=key, candidate=candidate, outcome=outcome)
             self._save_candidate(candidate)
             return
-
-    def _resolve_reward_candidate(
-        self,
-        key: str,
-        served_hash: Optional[str],
-    ) -> Optional[PromptCandidate]:
-        """Find the candidate to reward for a (section, provider) key.
-
-        Preference order:
-          1. exact hash match — from the outcome metadata or the last-served
-             ledger; this unblocks a brand-new ``sample_count=0`` candidate;
-          2. the active candidate;
-          3. the most-recently rewarded candidate (``sample_count > 0``).
-        """
-        candidates = self._candidates.get(key, [])
-        if not candidates:
-            return None
-        wanted = served_hash or self._last_served.get(key)
-        if wanted:
-            for candidate in candidates:
-                if candidate.text_hash == wanted:
-                    return candidate
-        active = [c for c in candidates if c.is_active]
-        if active:
-            return active[-1]
-        sampled = [c for c in candidates if c.sample_count > 0]
-        if sampled:
-            return sampled[-1]
-        return None
-
-    def record_served(
-        self,
-        section_name: str,
-        provider: str,
-        text_hash: str,
-    ) -> None:
-        """Record the candidate most recently served for a (section, provider).
-
-        Called by the optimization injector when a candidate is actually
-        injected into the live prompt, so a subsequent ``record_outcome`` can
-        attribute the turn's outcome to it even before it has any rewards
-        (``sample_count=0``).
-        """
-        if not text_hash:
-            return
-        self._last_served[self._candidate_key(section_name, provider or "default")] = text_hash
 
     def get_recommendation(
         self,
@@ -821,13 +723,10 @@ class PromptOptimizerLearner(BaseLearner):
         if not candidates:
             return None
 
-        active_candidates = [c for c in candidates if c.is_active]
-        approved_candidates = [c for c in candidates if c.benchmark_passed]
-
-        if active_candidates:
-            candidates = [c for c in active_candidates if c.benchmark_passed] or active_candidates
-        elif approved_candidates:
-            candidates = approved_candidates
+        # Approved ones first: only they are served, so a promoted candidate whose
+        # approval no longer counts must not hide one that a chat may use.
+        candidates = [c for c in candidates if c.benchmark_passed] or candidates
+        candidates = [c for c in candidates if c.is_active] or candidates
 
         # Hybrid: if Pareto enabled, restrict Thompson to frontier candidates
         if self._use_pareto:
@@ -886,8 +785,6 @@ class PromptOptimizerLearner(BaseLearner):
                 "section_name": best.section_name,
                 "prompt_section_name": best.section_name,
                 "benchmark_passed": bool(best.benchmark_passed),
-                # Read by should_serve_candidate: a pending candidate is
-                # reachable through exploration only, never on merit.
                 "requires_benchmark": bool(best.requires_benchmark),
             },
         )
@@ -899,6 +796,7 @@ class PromptOptimizerLearner(BaseLearner):
         provider: str = "default",
         query: Optional[str] = None,
         on_phase: Optional[Callable[..., None]] = None,
+        evidence_sources: Optional[Collection[str]] = None,
     ) -> Optional[PromptCandidate]:
         """Run one GEPA evolution cycle for a section.
 
@@ -906,6 +804,10 @@ class PromptOptimizerLearner(BaseLearner):
             section_name: Which prompt section to evolve
             current_text: Current text of the section
             provider: Provider scope (e.g., "xai", "ollama", "default")
+            evidence_sources: Run sources to learn from (see ``RunSource``). None
+                uses every source except demos, which must be named to be used.
+                ``["chat"]`` returns no conversation-store evidence, because the store
+                records no source; add ``"unknown"`` to include it.
 
         Steps:
         1. Collect execution traces from usage.jsonl + evaluation results
@@ -916,7 +818,7 @@ class PromptOptimizerLearner(BaseLearner):
         Returns:
             New PromptCandidate, or None if insufficient data
         """
-        traces = self._collect_learning_traces(limit=50)
+        traces = self._collect_learning_traces(limit=50, sources=evidence_sources)
         traces = self._scope_traces_to_provider(traces, provider)
 
         # Enrich traces with credit signals (FEP-0001 Phase 3)
@@ -1046,8 +948,8 @@ class PromptOptimizerLearner(BaseLearner):
             return None
 
         # Create candidate
-        text_hash = hashlib.md5(new_text.encode(), usedforsecurity=False).hexdigest()[:12]
-        parent_hash = hashlib.md5(current_text.encode(), usedforsecurity=False).hexdigest()[:12]
+        text_hash = prompt_text_hash(new_text)
+        parent_hash = prompt_text_hash(current_text)
         key = self._candidate_key(section_name, provider)
         generation = self._get_max_generation(key) + 1
         strategies = self._strategies_for_section(section_name)
@@ -1211,11 +1113,23 @@ class PromptOptimizerLearner(BaseLearner):
         text_hash: str,
         score: float,
         passed: bool,
+        worse: bool = False,
     ) -> Optional[PromptCandidate]:
         """Record a benchmark result for a candidate.
 
-        Uses a running average for benchmark score and remembers whether
-        the candidate has ever passed its gating benchmark.
+        Uses a running average for benchmark score. An approval stands until a
+        later comparison shows the candidate to be worse than the seed.
+
+        Args:
+            section_name: Prompt section of the candidate
+            provider: Provider the benchmark ran on
+            text_hash: Exact candidate hash
+            score: Pass rate of the run
+            passed: Whether this result approves the candidate
+            worse: Whether this result withdraws an earlier approval
+
+        Returns:
+            The updated candidate, or None if it is not stored
         """
         candidate = self._find_candidate(section_name, provider, text_hash)
         if candidate is None:
@@ -1237,7 +1151,13 @@ class PromptOptimizerLearner(BaseLearner):
         cumulative_score = candidate.benchmark_score * previous_runs
         candidate.benchmark_runs += 1
         candidate.benchmark_score = (cumulative_score + score) / candidate.benchmark_runs
-        candidate.benchmark_passed = candidate.benchmark_passed or bool(passed)
+        if worse:
+            if candidate.benchmark_passed:
+                logger.warning("Approval of %s is withdrawn: it lost to the seed", text_hash[:12])
+            candidate.benchmark_passed = False
+            candidate.is_active = False
+        else:
+            candidate.benchmark_passed = candidate.benchmark_passed or bool(passed)
         self._save_candidate(candidate)
         return candidate
 
@@ -1270,8 +1190,12 @@ class PromptOptimizerLearner(BaseLearner):
         if baseline_run is None:
             return None
         from victor.evaluation.harness import PairedContrast
+        from victor.evaluation.prompt_serving import different_tasks_problem
 
         try:
+            problem = different_tasks_problem(baseline_run.result, run.result)
+            if problem:
+                raise ValueError(problem)
             return PairedContrast.from_results(
                 getattr(baseline_run, "result", None),
                 getattr(run, "result", None),
@@ -1286,7 +1210,6 @@ class PromptOptimizerLearner(BaseLearner):
         suite: Any,
         *,
         min_pass_rate: float = 0.5,
-        min_discordant: int = 8,
         promote_best: bool = False,
     ) -> PromptCandidateBenchmarkSyncResult:
         """Write a candidate-bound benchmark suite back into prompt-candidate state.
@@ -1296,26 +1219,31 @@ class PromptOptimizerLearner(BaseLearner):
         - only the suite winner can satisfy benchmark gating by default
         - promotion remains opt-in and only happens after the winner passes the gate
 
-        When the suite carries a baseline arm the gate is **comparative**: the
-        winner must beat the seed on the same tasks, by enough disagreements to
-        mean anything. An absolute pass rate cannot answer the question being
-        asked — it approves a candidate that clears 50% while being worse than
-        the prompt it replaces, and rejects one that beats the seed on a hard
-        benchmark. ``min_discordant`` is the floor on evidence: fewer than this
-        many tasks where the arms disagree is not a result, whichever way it
-        leans.
+        The gate is **comparative**: the winner must beat the seed on the same
+        tasks, by the exact one-sided paired test at :data:`APPROVAL_LEVEL`. The
+        winner is the best of several arms, and the best of many useless prompts
+        often looks good, so the level is divided by the number of arms compared.
+        A suite of useless candidates is then approved at most that often. Tasks
+        without a verdict in both arms count as losses of the candidate.
 
-        The p-value is reported, never enforced. At these sample sizes it is
-        advisory — a decision aid for the human reading the row, not a gate.
+        A candidate that is worse than the seed by the same test loses an approval
+        it had, whether or not it is the winner.
 
-        Without a baseline arm this falls back to the old absolute threshold and
-        says so, because a suite with nothing to compare against is an
-        observation, not an experiment.
+        Without a baseline arm nothing is approved. Scores are recorded, but a
+        pass rate alone cannot say whether a prompt is better than the one it
+        would replace.
+
+        Args:
+            suite: The evaluated suite
+            min_pass_rate: Accepted for compatibility and has no effect. It
+                approved candidates that were worse than the seed on easy tasks.
+            promote_best: Also promote the winner, if it is approved
+
+        Returns:
+            One decision for each arm that was evaluated
         """
         if min_pass_rate < 0.0 or min_pass_rate > 1.0:
             raise ValueError("min_pass_rate must be between 0.0 and 1.0")
-        if min_discordant < 0:
-            raise ValueError("min_discordant must be non-negative")
 
         runs = list(getattr(suite, "runs", []) or [])
         if not runs:
@@ -1331,11 +1259,27 @@ class PromptOptimizerLearner(BaseLearner):
             return PromptCandidateBenchmarkSyncResult()
         if baseline_run is None:
             logger.warning(
-                "Suite has no baseline arm, so candidates cannot be compared to the "
-                "seed; falling back to the absolute pass-rate gate (>= %.2f). Re-run "
-                "with --include-baseline for a real contrast.",
-                min_pass_rate,
+                "Suite has no baseline arm, so no candidate can be approved. Re-run "
+                "with --include-baseline for a real contrast."
             )
+
+        # An arm that did not send its own prompt says nothing about that prompt. Its
+        # result is not recorded, and a seed that was not sent is no reference either.
+        from victor.evaluation.prompt_serving import prompt_serving_problem
+
+        def _served(run: Any) -> bool:
+            problem = prompt_serving_problem(
+                getattr(run, "result", None), getattr(run, "config", None)
+            )
+            if problem:
+                logger.warning("Ignoring %s: %s", getattr(run, "label", "an arm"), problem)
+            return problem is None
+
+        if baseline_run is not None and not _served(baseline_run):
+            return PromptCandidateBenchmarkSyncResult()
+        runs = [run for run in runs if _served(run)]
+        if not runs:
+            return PromptCandidateBenchmarkSyncResult()
 
         def _run_sort_key(run: Any) -> tuple[float, int, float]:
             result = getattr(run, "result", None)
@@ -1344,7 +1288,10 @@ class PromptOptimizerLearner(BaseLearner):
             duration_seconds = float(getattr(result, "duration_seconds", 0.0) or 0.0)
             return (pass_rate, total_tasks, -duration_seconds)
 
+        from victor.evaluation.harness import APPROVAL_LEVEL
+
         ranked_runs = sorted(runs, key=_run_sort_key, reverse=True)
+        level = APPROVAL_LEVEL / len(ranked_runs)
         best_run = ranked_runs[0]
         best_hash = getattr(getattr(best_run, "config", None), "prompt_candidate_hash", None)
 
@@ -1394,28 +1341,18 @@ class PromptOptimizerLearner(BaseLearner):
 
             contrast = self._paired_contrast(baseline_run, run)
             is_winner = prompt_candidate_hash == best_hash
-            if contrast is not None:
-                # Enough disagreements *and* a lead bigger than chance would
-                # produce on that many. The first condition alone approved a
-                # candidate at 8 versus 6 — 14 disagreements is plenty of
-                # evidence, and an effect of 2 against a 3.7 noise floor is
-                # still a coin flip (the exact test said p=0.79). Volume of
-                # disagreement is not the same question as asymmetry of it.
-                passed = (
-                    is_winner and contrast.discordant >= min_discordant and contrast.beats_noise()
+            passed = is_winner and contrast is not None and contrast.beats_baseline(level)
+            worse = contrast is not None and contrast.loses_to_baseline()
+            if is_winner and contrast is not None and not passed:
+                logger.info(
+                    "Candidate %s did not beat the seed: %s (needs one-sided p <= %.4f, "
+                    "%.2f over %d arm(s)).",
+                    prompt_candidate_hash[:12],
+                    contrast.summary(),
+                    level,
+                    APPROVAL_LEVEL,
+                    len(ranked_runs),
                 )
-                if is_winner and not passed:
-                    logger.info(
-                        "Candidate %s did not clear the comparative gate: %s "
-                        "(needs %d+ discordant tasks and an effect above the "
-                        "%.1f noise floor).",
-                        prompt_candidate_hash[:12],
-                        contrast.summary(),
-                        min_discordant,
-                        contrast.noise_floor,
-                    )
-            else:
-                passed = is_winner and score > 0.0 and score >= min_pass_rate
 
             candidate = None
             recorded = bool(section_name and prompt_candidate_hash)
@@ -1426,6 +1363,7 @@ class PromptOptimizerLearner(BaseLearner):
                     text_hash=prompt_candidate_hash,
                     score=score,
                     passed=passed,
+                    worse=worse,
                 )
                 recorded = candidate is not None
 
@@ -1439,6 +1377,7 @@ class PromptOptimizerLearner(BaseLearner):
                 rank=rank,
                 benchmark_score=(candidate.benchmark_score if candidate is not None else 0.0),
                 benchmark_runs=(candidate.benchmark_runs if candidate is not None else 0),
+                worse=worse,
                 paired_contrast=contrast,
             )
             sync_result.decisions.append(decision)
@@ -1682,7 +1621,7 @@ class PromptOptimizerLearner(BaseLearner):
             instance_scores=candidate.instance_scores,
         )
         frontier.update_instance_score(
-            candidate.text_hash, instance_id, self._compute_reward(outcome)
+            candidate.text_hash, instance_id, 1.0 if outcome.success else 0.0
         )
         self._sync_pareto_state(key)
 
@@ -1816,7 +1755,7 @@ class PromptOptimizerLearner(BaseLearner):
             text=merged_entry.text,
             text_hash=merged_entry.text_hash,
             generation=max(merged_entry.generation, self._get_max_generation(key) + 1),
-            parent_hash=hashlib.md5(current_text.encode(), usedforsecurity=False).hexdigest()[:12],
+            parent_hash=prompt_text_hash(current_text),
             strategy_name=self._strategy_name_for_candidate(strategies),
             strategy_chain=f"{self._strategy_chain_for_candidate(strategies)}+merge",
             instance_scores=dict(merged_entry.instance_scores),
@@ -1865,19 +1804,21 @@ class PromptOptimizerLearner(BaseLearner):
     ) -> List[tuple[str, str, str, str]]:
         """Every complete prompt identity an artifact can be attributed to.
 
-        Prefers the explicit identity (a targeted ``--prompt-candidate-hash``
-        A/B), then falls back to ``observed_prompt_identities`` — what the
-        runtime actually served during the run. The fallback is what makes
-        ordinary benchmark runs usable: before it existed, only hand-run A/Bs
-        carried identity, so nearly every eval artifact on disk was skipped and
-        the Pareto frontier stayed empty despite thousands of scored tasks.
+        A benchmark run is attributed to ``observed_prompt_identities``, what its
+        requests carried. Its configured candidate only says what was meant to be
+        served, so it narrows that list and never replaces it. Entries marked
+        ``explicit_binding`` come from artifacts that recorded the configuration as
+        if it had been observed; they are ignored.
 
         Only fully-identified entries are returned, so callers need no further
         validation.
         """
         candidate_hash, section_name, provider, model = cls._artifact_identity(payload)
-        if candidate_hash and section_name:
+        is_run = isinstance(payload.get("tasks"), list)
+        if candidate_hash and section_name and not is_run:
             return [(candidate_hash, section_name, provider, model)]
+        if payload.get("prompt_serving_problem"):
+            return []
 
         identities: List[tuple[str, str, str, str]] = []
         seen: set = set()
@@ -1891,7 +1832,9 @@ class PromptOptimizerLearner(BaseLearner):
             entry_section = cls._artifact_text_value(
                 entry.get("prompt_section_name") or entry.get("section_name")
             )
-            if not entry_hash or not entry_section:
+            if not entry_hash or not entry_section or entry.get("source") == "explicit_binding":
+                continue
+            if candidate_hash and entry_hash != candidate_hash:
                 continue
             entry_provider = cls._artifact_text_value(entry.get("provider")) or provider
             key = (entry_hash, entry_section, entry_provider)
@@ -1988,6 +1931,8 @@ class PromptOptimizerLearner(BaseLearner):
                 status = cls._artifact_text_value(task.get("status"))
                 if task_id is None or status is None:
                     continue
+                if not cls._artifact_task_is_evidence(payload, task):
+                    continue
                 score = 1.0 if status.lower() == "passed" else 0.0
                 scored_instances.append((f"{task_id}::{model}", score))
             return scored_instances
@@ -2000,6 +1945,34 @@ class PromptOptimizerLearner(BaseLearner):
         if score is None:
             return []
         return [(f"{task_id}::{model}", score)]
+
+    @staticmethod
+    def _artifact_task_is_evidence(payload: Dict[str, Any], task: Dict[str, Any]) -> bool:
+        """Whether a saved task says anything about the prompt it ran on.
+
+        A task that ended without a verdict, such as an error, does not.
+        A task that shows no request with the bound text is left out, as the paired
+        contrast leaves it out. It is not a failure of that text.
+        """
+        from victor.evaluation.harness import gave_verdict, task_result_from_artifact
+        from victor.evaluation.prompt_serving import served_bound_prompt
+
+        try:
+            if not gave_verdict(task_result_from_artifact(task)):
+                return False
+        except (TypeError, ValueError):
+            return False  # a status or category this version does not know
+        config = payload.get("config")
+        if not isinstance(config, dict) or not config.get("prompt_candidate_hash"):
+            return True
+
+        return served_bound_prompt(
+            SimpleNamespace(metadata=task.get("metadata")),
+            SimpleNamespace(
+                prompt_candidate_hash=config["prompt_candidate_hash"],
+                prompt_section_name=config.get("prompt_section_name") or config.get("section_name"),
+            ),
+        )
 
     def seed_from_evaluations(self, eval_dir: Optional[Path] = None) -> int:
         """Load evaluation results and update Pareto instance scores.
@@ -2079,9 +2052,11 @@ class PromptOptimizerLearner(BaseLearner):
         easy = [t for t in traces if classify_trace_zone(t) == TraceZone.SUCCESS][:n_easy]
         return challenging + easy
 
-    def _collect_traces(self, limit: int = 50) -> List[ExecutionTrace]:
+    def _collect_traces(
+        self, limit: int = 50, sources: Optional[Collection[str]] = None
+    ) -> List[ExecutionTrace]:
         """Delegates to :meth:`TraceCollector.collect_v1`."""
-        return self._trace_collector.collect_v1(limit)
+        return self._trace_collector.collect_v1(limit, sources)
 
     @staticmethod
     def _verdict_from_task(task: Dict[str, Any], benchmark: str) -> Optional[HarnessVerdict]:
@@ -2263,13 +2238,17 @@ class PromptOptimizerLearner(BaseLearner):
         """Get the provider-scoped Pareto frontier for a section."""
         return self._pareto_frontiers.get(self._candidate_key(section_name, provider))
 
-    def _collect_traces_v2(self, limit: int = 50) -> List[ExecutionTrace]:
+    def _collect_traces_v2(
+        self, limit: int = 50, sources: Optional[Collection[str]] = None
+    ) -> List[ExecutionTrace]:
         """Delegates to :meth:`TraceCollector.collect_v2`."""
-        return self._trace_collector.collect_v2(limit)
+        return self._trace_collector.collect_v2(limit, sources)
 
-    def _collect_traces_from_conversations(self, limit: int = 50) -> List[ExecutionTrace]:
+    def _collect_traces_from_conversations(
+        self, limit: int = 50, sources: Optional[Collection[str]] = None
+    ) -> List[ExecutionTrace]:
         """Delegates to :meth:`TraceCollector.collect_from_conversations`."""
-        return self._trace_collector.collect_from_conversations(limit)
+        return self._trace_collector.collect_from_conversations(limit, sources)
 
     @staticmethod
     def _merge_traces(

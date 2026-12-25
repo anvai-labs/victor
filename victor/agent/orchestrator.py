@@ -513,6 +513,7 @@ class AgentOrchestrator(
             from victor.agent.services.runtime_intelligence import RuntimeIntelligenceService
 
             self._optimization_injector = OptimizationInjector()
+            self.prompt_builder.set_optimization_injector(self._optimization_injector)
             self._runtime_intelligence = RuntimeIntelligenceService.from_orchestrator(
                 self,
                 task_analyzer=get_task_analyzer(),

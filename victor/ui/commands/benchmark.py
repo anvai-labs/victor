@@ -51,6 +51,7 @@ from victor.ui.console import get_console
 from victor.config.settings import get_project_paths
 from victor.config.prompt_optimization_settings import frozen_prompts_enabled
 from victor.core.async_utils import run_sync
+from victor.observability.run_source import RunSource, tagged_source
 from victor.ui.commands.utils import setup_logging
 
 benchmark_app = typer.Typer(
@@ -133,9 +134,11 @@ def _auto_evolve_prompt_candidate(
     learner: Any,
     *,
     model_name: str,
-    metrics: dict[str, Any],
 ) -> Optional[tuple[Any, str]]:
-    """Seed one post-run prompt candidate from benchmark outcomes."""
+    """Evolve one prompt candidate after a run.
+
+    The run's results are not credited to it: no task was sent its text.
+    """
     baseline_text = _get_prompt_section_baselines(["ASI_TOOL_EFFECTIVENESS_GUIDANCE"]).get(
         "ASI_TOOL_EFFECTIVENESS_GUIDANCE"
     )
@@ -151,11 +154,6 @@ def _auto_evolve_prompt_candidate(
     if candidate is None:
         return None
 
-    for _ in range(int(metrics.get("passed", 0) or 0)):
-        candidate.update(True)
-    for _ in range(int(metrics.get("failed", 0) or 0) + int(metrics.get("errors", 0) or 0)):
-        candidate.update(False)
-    learner._save_candidate(candidate)
     return candidate, provider
 
 
@@ -376,6 +374,8 @@ def _print_benchmark_header(
 
 def _print_prompt_candidate_suite_summary(suite) -> None:
     """Print a compact comparison table for a prompt candidate suite."""
+    from victor.evaluation.prompt_serving import prompt_serving_problem
+
     table = Table(title="Prompt Candidate Suite Summary")
     table.add_column("Candidate", style="cyan")
     table.add_column("Pass Rate", style="white")
@@ -394,6 +394,10 @@ def _print_prompt_candidate_suite_summary(suite) -> None:
         )
 
     console.print(table)
+    for run in suite.runs:
+        problem = prompt_serving_problem(run.result, run.config)
+        if problem:
+            console.print(f"[bold red]Not evidence:[/] {run.label}: {problem}")
     best = suite.best_run()
     if best is not None:
         console.print(
@@ -412,6 +416,8 @@ def _serialize_prompt_candidate_suite(
     prompt_rollout_decision: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Serialize suite results to a stable JSON-friendly structure."""
+    from victor.evaluation.prompt_serving import prompt_serving_problem
+
     best = suite.best_run()
     payload = {
         "benchmark": benchmark,
@@ -430,6 +436,7 @@ def _serialize_prompt_candidate_suite(
                 "provider": run.config.provider,
                 "prompt_candidate_hash": run.config.prompt_candidate_hash,
                 "section_name": run.config.prompt_section_name,
+                "serving_problem": prompt_serving_problem(run.result, run.config),
                 "metrics": run.result.get_metrics(),
                 "task_results": [
                     {
@@ -447,6 +454,12 @@ def _serialize_prompt_candidate_suite(
                             else None
                         ),
                         "failure_details": task_result.failure_details,
+                        # What this task's requests carried; a reloaded suite needs it.
+                        "metadata": {
+                            key: task_result.metadata[key]
+                            for key in ("prompt_binding", "prompt_identities", "failed_requests")
+                            if key in task_result.metadata
+                        },
                     }
                     for task_result in run.result.task_results
                 ],
@@ -497,6 +510,8 @@ def _print_prompt_optimizer_sync_summary(sync_result) -> None:
             status_parts.append("missing")
         if getattr(decision, "passed", False):
             status_parts.append("approved")
+        if getattr(decision, "worse", False):
+            status_parts.append("worse than the baseline, not approved")
         if getattr(decision, "promoted", False):
             status_parts.append("promoted")
         # The paired result is the one that decides approval, so it leads. An
@@ -541,6 +556,8 @@ def _print_suite_verdict(verdict: Any, reason: str) -> None:
         SuiteVerdict.RED_THROTTLED: ("RED_THROTTLED", "re-run with quota"),
         SuiteVerdict.RED_UNRECORDED: ("RED_UNRECORDED", "fix infra"),
         SuiteVerdict.RED_CROSS_PROVIDER: ("RED_CROSS_PROVIDER", "re-run same provider"),
+        SuiteVerdict.RED_NOT_SERVED: ("RED_NOT_SERVED", "fix prompt serving"),
+        SuiteVerdict.RED_DIFFERENT_TASKS: ("RED_DIFFERENT_TASKS", "re-run on one task set"),
         SuiteVerdict.RED_NO_BASELINE: ("RED_NO_BASELINE", "add a baseline arm"),
     }
     label, action = routing[verdict]
@@ -1079,6 +1096,7 @@ def run_benchmark(
 
         get_feature_flag_manager().disable(FeatureFlag.USE_EDGE_MODEL)
 
+    from victor.evaluation.harness import refuse_parallel_bound_run
     from victor.evaluation.protocol import EvaluationConfig
 
     _metadata, bench_type, runner = _resolve_benchmark_target(benchmark, dataset_path)
@@ -1112,6 +1130,11 @@ def run_benchmark(
         docker_image_override=docker_image_override,
         swebench_image_source=swebench_image_source,
     )
+    try:
+        refuse_parallel_bound_run(config)
+    except ValueError as exc:
+        console.print(f"[bold red]Error:[/] {exc}")
+        raise typer.Exit(1) from exc
     _attach_manifest_metadata(config, runner)
     if benchmark.startswith("swe-bench") and config.eval_backend != "docker":
         # Host verification cannot reproduce the official harness: it depends on
@@ -1221,13 +1244,12 @@ def run_benchmark(
                 evolved = _auto_evolve_prompt_candidate(
                     learner,
                     model_name=config.model or "",
-                    metrics=metrics,
                 )
                 if evolved:
                     candidate, provider = evolved
                     console.print(
                         f"\n[dim]Auto-evolved prompt gen-{candidate.generation} "
-                        f"for {provider} (mean={candidate.mean:.2f})[/]"
+                        f"for {provider} (not measured yet)[/]"
                     )
         except Exception as e:
             logger.debug("Auto-evolve skipped: %s", e)
@@ -1304,6 +1326,7 @@ async def _ensure_canonical_services(
     )
 
 
+@tagged_source(RunSource.BENCHMARK)
 async def _run_real_benchmark_async(
     *,
     runner,
@@ -1567,7 +1590,10 @@ def run_prompt_suite(
         "--min-approval-pass-rate",
         min=0.0,
         max=1.0,
-        help="Minimum pass rate the suite winner must reach before benchmark approval.",
+        help=(
+            "Has no effect and is kept for existing scripts. Approval needs a baseline arm "
+            "(--include-baseline) and a win over it by the exact paired test."
+        ),
     ),
     ci_gate: bool = typer.Option(
         False,
@@ -1691,21 +1717,25 @@ def run_prompt_suite(
         for candidate_hash in candidate_hashes
     )
 
-    suite = run_sync(
-        _run_prompt_candidate_suite_async(
-            runner=runner,
-            base_config=base_config,
-            candidate_specs=candidate_specs,
-            profile=profile,
-            model=model,
-            timeout=timeout,
-            max_turns=max_turns,
-            resume=resume,
-            provider_override=provider,
-            start_task=start_task,
-            resolved_account=resolved_account,
+    try:
+        suite = run_sync(
+            _run_prompt_candidate_suite_async(
+                runner=runner,
+                base_config=base_config,
+                candidate_specs=candidate_specs,
+                profile=profile,
+                model=model,
+                timeout=timeout,
+                max_turns=max_turns,
+                resume=resume,
+                provider_override=provider,
+                start_task=start_task,
+                resolved_account=resolved_account,
+            )
         )
-    )
+    except ValueError as exc:
+        console.print(f"[bold red]Error:[/] {exc}")
+        raise typer.Exit(1) from exc
 
     if suite is None:
         raise typer.Exit(1)
@@ -1894,6 +1924,35 @@ def _record_benchmark_task_outcome(_tr: Any) -> None:
     )
 
 
+def _benchmark_session_config(
+    *,
+    profile: str,
+    model: Optional[str],
+    timeout: int,
+    provider_override: Optional[str],
+    resolved_account: Any,
+) -> Any:
+    """Build the session settings shared by every agent of a benchmark run."""
+    from victor.framework.session_config import DEFAULT_PROVIDER_MODELS, SessionConfig
+
+    if not provider_override:
+        return SessionConfig.from_cli_flags(agent_profile=profile, provider_timeout=timeout)
+    effective_model = (
+        model
+        or DEFAULT_PROVIDER_MODELS.get(provider_override)
+        or _resolve_effective_model(profile, None)
+    )
+    uses_oauth = bool(resolved_account and resolved_account.auth.method == "oauth")
+    return SessionConfig.from_cli_flags(
+        agent_profile=profile,
+        provider=provider_override,
+        model=effective_model,
+        auth_mode="oauth" if uses_oauth else None,
+        provider_timeout=timeout,
+    )
+
+
+@tagged_source(RunSource.BENCHMARK)
 async def _run_benchmark_async(
     *,
     runner,
@@ -1924,19 +1983,13 @@ async def _run_benchmark_async(
 
         tasks = await runner.load_tasks(config)
 
-        # Skip tasks for targeted execution (--start-task)
+        # Skip tasks for targeted execution (--start-task). The harness loads the tasks
+        # itself, so the runner answers with this list for the run and is then restored:
+        # the next arm of a suite uses the same runner and must skip the same tasks.
+        load_all_tasks = runner.load_tasks
         if start_task > 0 and start_task < len(tasks):
             tasks = tasks[start_task:]
             console.print(f"[dim]Skipped {start_task} tasks (starting from index {start_task})[/]")
-            # Override runner.load_tasks to return filtered set
-            # (harness calls load_tasks internally)
-            _original_load = runner.load_tasks
-
-            async def _filtered_load(cfg):
-                return tasks
-
-            runner.load_tasks = _filtered_load
-
         progress.update(task, description=f"Loaded {len(tasks)} tasks")
 
         if not tasks:
@@ -1948,10 +2001,6 @@ async def _run_benchmark_async(
             from victor.evaluation.agent_adapter import (
                 AdapterConfig,
                 PromptOptimizationBinding,
-            )
-            from victor.framework.session_config import (
-                DEFAULT_PROVIDER_MODELS,
-                SessionConfig,
             )
 
             adapter_config = AdapterConfig(
@@ -2007,42 +2056,19 @@ async def _run_benchmark_async(
             # benchmark failed its readiness check. Both paths now go through
             # create_from_session_config (Agent.create).
             vertical = _BENCHMARK_VERTICAL.get(config.benchmark)
-            if provider_override:
-                effective_model = (
-                    model
-                    or DEFAULT_PROVIDER_MODELS.get(provider_override)
-                    or _resolve_effective_model(profile, None)
-                )
-                session_config = SessionConfig.from_cli_flags(
-                    agent_profile=profile,
-                    provider=provider_override,
-                    model=effective_model,
-                    auth_mode=(
-                        "oauth"
-                        if resolved_account and resolved_account.auth.method == "oauth"
-                        else None
-                    ),
-                    provider_timeout=timeout,
-                )
-                adapter = await VictorAgentAdapter.create_from_session_config(
-                    session_config,
+            adapter = await VictorAgentAdapter.create_from_session_config(
+                _benchmark_session_config(
                     profile=profile,
-                    vertical=vertical,
-                    config=adapter_config,
-                    enable_observability=False,
-                )
-            else:
-                session_config = SessionConfig.from_cli_flags(
-                    agent_profile=profile,
-                    provider_timeout=timeout,
-                )
-                adapter = await VictorAgentAdapter.create_from_session_config(
-                    session_config,
-                    profile=profile,
-                    vertical=vertical,
-                    config=adapter_config,
-                    enable_observability=False,
-                )
+                    model=model,
+                    timeout=timeout,
+                    provider_override=provider_override,
+                    resolved_account=resolved_account,
+                ),
+                profile=profile,
+                vertical=vertical,
+                config=adapter_config,
+                enable_observability=False,
+            )
 
             actual_provider = getattr(adapter.orchestrator, "provider_name", None) or getattr(
                 getattr(adapter.orchestrator, "provider", None), "name", None
@@ -2117,6 +2143,7 @@ async def _run_benchmark_async(
 
                 original_cwd = os.getcwd()
                 os.chdir(work_dir)
+                agent_started = False
                 try:
                     # FEP-0018 Phase 2: the framework verification hook on the
                     # agentic loop replaces the adapter's eval-specific verify_fn.
@@ -2183,6 +2210,7 @@ async def _run_benchmark_async(
                                 config, "max_verify_retries", 0
                             )
 
+                    agent_started = True
                     trace = await adapter.execute_task(
                         benchmark_task, work_dir  # loop handles verification (FEP-0018)
                     )
@@ -2192,6 +2220,8 @@ async def _run_benchmark_async(
                     if _turn_exec is not None:
                         _turn_exec._verifier = None
                 except asyncio.CancelledError:
+                    if not agent_started:
+                        raise  # the adapter still holds the task before this one
                     partial = adapter.get_partial_trace()
                     logger.info(
                         "Task cancelled - partial trace: tool_calls=%s, turns=%s, tokens=%s",
@@ -2209,6 +2239,8 @@ async def _run_benchmark_async(
                         "session_id": adapter._task_session_id,
                         "conversation_trace": adapter.get_conversation_trace(),
                         "prompt_identities": adapter.get_served_prompt_identities(),
+                        "prompt_binding": adapter.get_prompt_binding_report(),
+                        "failed_requests": adapter.get_failed_request_count(),
                     }
                     raise
                 finally:
@@ -2279,6 +2311,8 @@ async def _run_benchmark_async(
                     # Candidates actually served — lets this task's pass/fail
                     # become Pareto evidence without an explicit A/B flag.
                     "prompt_identities": adapter.get_served_prompt_identities(),
+                    "prompt_binding": adapter.get_prompt_binding_report(),
+                    "failed_requests": adapter.get_failed_request_count(),
                 }
 
         except Exception as e:
@@ -2306,12 +2340,22 @@ async def _run_benchmark_async(
             task,
             description="Resuming evaluation..." if resume else "Running evaluation...",
         )
-        eval_result = await harness.run_evaluation(
-            config=config,
-            agent_callback=agent_callback,
-            progress_callback=on_progress,
-            resume=resume,
-        )
+
+        async def _load_selected(_config):
+            return tasks
+
+        if start_task > 0:
+            runner.load_tasks = _load_selected
+        try:
+            eval_result = await harness.run_evaluation(
+                config=config,
+                agent_callback=agent_callback,
+                progress_callback=on_progress,
+                resume=resume,
+            )
+        finally:
+            if start_task > 0:
+                runner.load_tasks = load_all_tasks
 
         # Emit the per-task execution manifest (closed-loop artifact): joins
         # each task's outcome (reward) + trace + logged decisions by session_id.
@@ -2356,6 +2400,7 @@ async def _run_benchmark_async(
         return eval_result
 
 
+@tagged_source(RunSource.BENCHMARK)
 async def _run_prompt_candidate_suite_async(
     *,
     runner,
@@ -2370,12 +2415,44 @@ async def _run_prompt_candidate_suite_async(
     start_task: int = 0,
     resolved_account=None,
 ):
-    """Run one benchmark evaluation per prompt candidate and return the suite result."""
+    """Run one benchmark evaluation per prompt candidate and return the suite result.
+
+    Raises:
+        ValueError: If any arm's candidate could not be served. Raised before the
+            first arm runs, so a suite that cannot be compared costs nothing.
+    """
     from victor.evaluation import (
         PromptCandidateEvaluationRun,
         PromptCandidateEvaluationSuiteResult,
         bind_prompt_candidate_evaluation_config,
     )
+    from victor.evaluation.agent_adapter import PromptOptimizationBinding, VictorAgentAdapter
+    from victor.evaluation.harness import refuse_parallel_bound_run
+
+    for spec in candidate_specs:
+        refuse_parallel_bound_run(bind_prompt_candidate_evaluation_config(base_config, spec))
+
+    providers = dict.fromkeys(provider_override or spec.provider for spec in candidate_specs)
+    for arm_provider in providers:
+        await VictorAgentAdapter.verify_prompt_bindings(
+            _benchmark_session_config(
+                profile=profile,
+                model=model,
+                timeout=timeout,
+                provider_override=arm_provider,
+                resolved_account=resolved_account,
+            ),
+            [
+                PromptOptimizationBinding(
+                    section_name=spec.section_name,
+                    prompt_candidate_hash=spec.prompt_candidate_hash,
+                )
+                for spec in candidate_specs
+                if (provider_override or spec.provider) == arm_provider
+            ],
+            profile=profile,
+            vertical=_BENCHMARK_VERTICAL.get(base_config.benchmark),
+        )
 
     runs = []
     total_candidates = len(candidate_specs)

@@ -54,7 +54,7 @@ FEP restructures it around the experiment, not the candidate:
 - **promotion into `prompt_section_texts.py`** becomes a reviewed, gated step,
   so improvements reach other installs instead of dying in one laptop's SQLite.
 
-## Implementation status (updated 2026-08-01)
+## Implementation status (updated 2026-12-25)
 
 This section tracks what has landed against the gaps below; the analysis in the
 rest of the FEP is preserved as the historical record and is **partly stale** —
@@ -66,15 +66,28 @@ read it with this addendum.
   mutator via `format_failing_exemplars` and the ASI trace formatter
   (`gepa_strategy_adapter.py`). The "reflection is a histogram" framing no
   longer describes the GEPA v2 path.
-- **G1/G2 (no control arm; non-comparative reward) — closed on the benchmark
-  path.** The suite path carries a baseline arm, paired contrast
-  (`_paired_contrast`), a beat-noise floor, and throttle-aware evidence; the
-  harness verdict wins over the `completion_score` proxy where a graded session
-  exists. Not yet unified with the interactive epsilon-serve path — that
-  remains Phase 3.
+- **G1/G2 (no control arm; non-comparative reward) — reopened (2026-12-25);
+  serving fixed, no result yet.** The arms and the paired contrast existed, but a
+  bound candidate did not reach the provider request: the model was sent the
+  shipped text, and the artifact named the candidate anyway. Results saved before
+  this fix are not evidence and are no longer read as such. A bound candidate is
+  now in every request once and the shipped text of its section is not, in both
+  arms' requests nothing else differs, and an artifact names only what a request
+  carried (`tests/unit/evaluation/test_prompt_candidate_serving.py` checks this on
+  captured requests). Approval is an exact one-sided paired test at 5%, divided by
+  the number of candidate arms, in place of the beat-noise floor, which approved
+  11–25% of useless candidates, depending on how many tasks disagreed; a suite
+  without a baseline arm approves nothing. A task without a verdict (error, broken
+  environment, rate limit, failed model request, no proof of the prompt) is left out of the pairs, and
+  the win must hold with every such task counted as a loss of the candidate. A
+  later suite that shows the candidate worse by the same test withdraws the
+  approval. Approvals of earlier rules are not trusted: the `benchmark_passed`
+  column stores the number of the rule, and only the current one counts. No
+  candidate has been measured since. The interactive epsilon-serve path is gone:
+  a chat serves approved candidates only (FEP-0017).
 - **G5 (circular seeding) — narrowed** via per-task `observed_prompt_identities`
-  (all real evals now feed selection). The pre-execution assignment of Phase 3
-  is still the clean fix.
+  (every eval whose requests showed the candidate feeds selection). The
+  pre-execution assignment of Phase 3 is still the clean fix.
 - **G4 (keying is decoration) — open.** Still `(section, provider)`;
   `task_type` still defaults for most traces. Phase 4 remains.
 - **G6 (nothing reaches other users) — open.** Still `scripts/prompt_candidates.py`
@@ -87,8 +100,8 @@ read it with this addendum.
   the output-style section" defect from the 2026-07-27 checkpoint). See
   `docs/architecture/adr/027-prompt-optimization-strategy-fidelity.md`.
 
-Net: Phases 1–2 are substantially realized on the benchmark path; the remaining
-work is Phase 3 (unify interactive + experimental evidence), Phase 4
+Net: Phases 1–2 are built on the benchmark path but have produced no valid
+result yet; the remaining work is Phase 3 (assignment before execution), Phase 4
 (population keying + `task_classification`), and Phase 5 (promotion to source).
 
 ## Motivation
@@ -200,11 +213,10 @@ for task in tasks:
     experiment.observe(arm, result.status, result.tests_passed/total)
 ```
 
-Interactive sessions continue to serve candidates under the FEP-0017 epsilon
-path, but their outcomes are recorded as **observational**, kept separate from
-experimental arms and never used for promotion. That preserves the
-already-implemented loop while refusing to let an ungraded proxy decide what
-ships.
+Interactive sessions serve approved candidates only (FEP-0017, amended
+2026-12-25; the epsilon path this FEP first kept is removed). Their outcomes are
+recorded as **observational**, kept separate from experimental arms and never
+used for promotion, so an ungraded proxy does not decide what ships.
 
 ### Reflection receives evidence
 
@@ -219,6 +231,11 @@ ships.
 - **Contrastive framing.** Where an experiment has both arms, show the mutator
   where baseline succeeded and the variant failed. That is the signal GEPA's
   reflective step is designed around and currently never receives.
+- **Labelled sources (built).** Every session records where it came from (chat,
+  demo, workflow, benchmark) separately from its run kind. Demo evidence is
+  excluded unless requested.
+- **Held-out tasks (required, not built).** A task used for reflection cannot be
+  used to accept the resulting candidate. The split is stored with the experiment.
 
 ### Keying follows variance, not org chart
 
@@ -322,7 +339,8 @@ which correctly describes every row that exists today.
 
 No wire-contract change. `prompt_section_texts.py` remains the single source of
 truth for shipped text; this FEP only adds a reviewed path for changing it.
-`exploration_enabled=false` continues to disable live serving entirely.
+An ordinary chat serves only approved candidates (FEP-0017);
+`exploration_enabled` no longer has an effect.
 
 ## References
 

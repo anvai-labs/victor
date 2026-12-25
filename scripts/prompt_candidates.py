@@ -102,6 +102,13 @@ def _baselines() -> Dict[str, str]:
     return {name: getattr(pst, name) for name in pst.__all__}
 
 
+def _approved(cand: Candidate) -> bool:
+    """Whether the runtime would serve it: approved, and by the current rule."""
+    from victor.framework.rl.learners.candidate_repository import APPROVED_BY_PAIRED_TEST
+
+    return cand.benchmark_passed == APPROVED_BY_PAIRED_TEST
+
+
 def _md5(text: str) -> str:
     return hashlib.md5(text.encode()).hexdigest()[:12]
 
@@ -142,10 +149,10 @@ def _verdict(cand: Candidate, baselines: Dict[str, str]) -> tuple:
     if redundant:
         reasons.append(f"restates existing guidance: {redundant[0]!r}")
 
-    servable = not cand.requires_benchmark or cand.benchmark_passed
-    if cand.benchmark_runs and not cand.benchmark_passed:
+    servable = _approved(cand)
+    if cand.benchmark_runs and not servable:
         reasons.append(
-            f"failed benchmark ({cand.benchmark_score:.2f} over {cand.benchmark_runs} runs)"
+            f"not approved by a benchmark ({cand.benchmark_score:.2f} over {cand.benchmark_runs} runs)"
         )
     elif cand.benchmark_runs < MIN_BENCHMARK_RUNS:
         reasons.append(
@@ -161,7 +168,7 @@ def _verdict(cand: Candidate, baselines: Dict[str, str]) -> tuple:
     defects = list(reasons)
 
     if servable and reasons:
-        reasons.append("SERVABLE despite the above — Thompson sampling can inject it today")
+        reasons.append("SERVABLE despite the above — approved, so a chat can use it today")
 
     if defects:
         return ("REJECT" if len(defects) > 1 or has_truncated_tail(cand.text) else "HOLD"), reasons
@@ -169,7 +176,7 @@ def _verdict(cand: Candidate, baselines: Dict[str, str]) -> tuple:
 
 
 def _fmt_flags(cand: Candidate) -> str:
-    servable = "servable" if (not cand.requires_benchmark or cand.benchmark_passed) else "inert"
+    servable = "servable" if _approved(cand) else "inert"
     return (
         f"gen={cand.generation} samples={cand.sample_count} active={cand.is_active} "
         f"bench={cand.benchmark_score:.2f}/{cand.benchmark_runs} {servable}"

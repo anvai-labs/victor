@@ -70,6 +70,8 @@ except ImportError:
     from typing_extensions import Self
 
 if TYPE_CHECKING:
+    from victor.agent.evolved_content_resolver import EvolvedContentResolver
+    from victor.agent.optimization_injector import OptimizationInjector
     from victor.core.verticals.protocols import PromptContributorProtocol
 
 from victor.agent.prompting.document import (
@@ -183,6 +185,8 @@ class PromptBuilder:
 
     def __init__(self) -> None:
         """Initialize a new PromptBuilder."""
+        self._optimization_injector: Optional["OptimizationInjector"] = None
+        self._evolved_resolver: Optional["EvolvedContentResolver"] = None
         self._document = PromptDocument()
         self._sections: Dict[str, PromptSection] = self._document.blocks  # Backward compat
         self._tool_hints: Dict[str, ToolHint] = {}
@@ -710,6 +714,11 @@ class PromptBuilder:
         """Build the final prompt string from the canonical document."""
         return self.build_document().render()
 
+    def set_optimization_injector(self, injector: "OptimizationInjector") -> None:
+        """Use the agent's injector, so this builder serves what the agent serves."""
+        self._optimization_injector = injector
+        self._evolved_resolver = None
+
     def add_evolved_section(
         self,
         section_name: str,
@@ -737,9 +746,9 @@ class PromptBuilder:
         from victor.agent.optimization_injector import OptimizationInjector
 
         # Get resolver (create if needed)
-        if not hasattr(self, "_evolved_resolver"):
+        if self._evolved_resolver is None:
             self._evolved_resolver = EvolvedContentResolver(
-                optimization_injector=OptimizationInjector()
+                optimization_injector=self._optimization_injector or OptimizationInjector()
             )
 
         # Get fallback text

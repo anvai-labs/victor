@@ -1037,6 +1037,10 @@ RELATED_TESTS = {
         "tests/unit/agent/runtime/test_component_assembler.py",
         "tests/unit/agent/test_response_completer.py",
     ),
+    "victor/agent/conversation/state_machine.py": (
+        "tests/unit/agent/test_conversation_state.py",
+        "tests/unit/agent/test_conversation_state_history.py",
+    ),
     "victor/agent/conversation/controller.py": (
         "tests/unit/agent/test_conversation_controller.py",
         "tests/unit/agent/services/test_context_lifecycle_service.py",
@@ -1461,6 +1465,12 @@ RELATED_TESTS = {
     "victor/providers/gateway_boundary.py": (
         "tests/unit/providers/test_gateway_policy_resilience.py",
         "tests/unit/agent/services/test_stream_connection_retry.py",
+    ),
+    # Every usage event is written here, buffered or not, with its run kind and source.
+    "victor/observability/analytics/enhanced_logger.py": (
+        "tests/unit/config/test_usage_logger_buffering.py",
+        "tests/unit/observability/test_run_kind.py",
+        "tests/unit/observability/test_run_source.py",
     ),
     # Sandhi meter bridge (FEP-0020 Phase 2): the versioned metering-key
     # billing-group rule (finding 23) and attribution are pinned by the

@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
 from ..harness.model import parse_json
+from ..harness.oracle import (
+    amount,
+    cites_rule,
+    identifier,
+    identifiers,
+    names_amount,
+    refund_problems,
+    rows,
+    text,
+    word,
+)
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import JsonMember, outputs, run_team
-from ..harness.world import REFUND_EMAILS, REFUND_POLICY, REFUND_TRUTH
+from ..harness.world import REFUND_EMAILS, REFUND_POLICY, REFUND_TRUTH, REFUNDS
 from victor.teams import TeamFormation
 
 INTAKE = (
@@ -26,16 +36,14 @@ POLICY = (
 )
 WRITER = (
     "You write customer replies. For each decision write a short email (subject, body). State "
-    "the decision; when approved give the exact refund amount; when denied cite the policy rule "
-    'number. Return only JSON: {"emails": [{"id": "RR-xxx", "subject": "...", "body": "..."}]}.'
+    "the decision; when approved give the exact refund amount in dollars; when denied cite the "
+    "policy rule number. Next to the text, repeat what the email tells the customer: decision, "
+    'refund_amount and rule. Return only JSON: {"emails": [{"id": "RR-xxx", "subject": "...", '
+    '"body": "...", "decision": "approve" or "deny", "refund_amount": number, "rule": number}]}.'
 )
+TASK = "Process these refund requests:\n" + "\n".join(REFUND_EMAILS)
 ORDER = ["intake", "policy_clerk", "writer"]
-# Polite denials ("unable to refund", "not eligible for a refund") still convey the decision.
-_DENIAL = re.compile(
-    r"\b(den(y|ied)|declin(e|ed)|unable to (issue|refund|provide)|not (able|eligible|refundable)|"
-    r"cannot|can't|won't|will not|no refund)"
-)
-_RULE_3 = re.compile(r"(rule|policy|section)\s*3\b|non-refundable")
+REQUEST_IDS = ["RR-501", "RR-503"]
 
 
 def _decisions(ids: list[str]) -> dict[str, Any]:
@@ -65,30 +73,47 @@ _SCRIPTED_EMAILS = {
             "id": "RR-501",
             "subject": "Your return RR-501",
             "body": "Approved: we will refund $84.00 (rule 1).",
+            **_decisions(["RR-501"])["decisions"][0],
         },
         {
             "id": "RR-503",
             "subject": "Your request RR-503",
             "body": "Denied: performed services are non-refundable (rule 3).",
+            **_decisions(["RR-503"])["decisions"][0],
         },
     ]
 }
 
 
-def decision_problems(decisions: list[Any]) -> list[str]:
+def intake_problems(requests: Any) -> list[str]:
+    """Compare the extracted records with the emails."""
+    truth = {row["id"]: row for row in REFUNDS if row["id"] in REQUEST_IDS}
+    found = rows(requests, "requests")
     problems = []
-    for item in decisions:
-        truth = REFUND_TRUTH.get(str(item.get("id")))
-        if truth is None:
-            problems.append(f"unknown request {item.get('id')}")
-        elif (
-            item.get("decision"),
-            float(item.get("refund_amount") or 0),
-            item.get("rule"),
-        ) != truth:
-            problems.append(
-                f"{item['id']}={item.get('decision')}/{item.get('refund_amount')}/rule {item.get('rule')}"
-            )
+    if identifiers(found) != REQUEST_IDS:
+        problems.append(f"requests {identifiers(found)}")
+    for item in found:
+        row = truth.get(identifier(item), {})
+        for name in ("amount", "days"):
+            if row and amount(item.get(name)) != row[name]:
+                problems.append(f"{row['id']}.{name}={item.get(name)!r}")
+        if row and word(item.get("kind")).rstrip("s") != row["kind"].rstrip("s"):
+            problems.append(f"{row['id']}.kind={item.get('kind')!r}")
+    return problems
+
+
+def email_problems(emails: Any) -> list[str]:
+    """Judge what each email is said to decide, and that its text shows the figure or the rule.
+
+    Whether the sentences around that figure agree with the fields is not checked.
+    """
+    found = rows(emails, "emails")
+    problems = refund_problems(found, REQUEST_IDS)
+    bodies = {identifier(item): text(item.get("body")) for item in found}
+    if not names_amount(bodies.get("RR-501", ""), REFUND_TRUTH["RR-501"][1]):
+        problems.append("the text of RR-501 does not state $84.00")
+    if not cites_rule(bodies.get("RR-503", ""), REFUND_TRUTH["RR-503"][2]):
+        problems.append("the text of RR-503 does not cite rule 3")
     return problems
 
 
@@ -106,6 +131,9 @@ class SequentialRefundChain(DemoBase):
         "context chaining via previous_output",
         "a denial survives to the customer",
     ]
+
+    def prompts(self) -> dict[str, str]:
+        return {"intake": INTAKE, "policy_clerk": POLICY, "writer": WRITER, "task": TASK}
 
     def prepare(self) -> Inputs:
         return Inputs(
@@ -125,15 +153,15 @@ class SequentialRefundChain(DemoBase):
         result = await run_team(
             TeamFormation.SEQUENTIAL,
             members,
-            "Process these refund requests:\n" + "\n".join(REFUND_EMAILS),
+            TASK,
         )
         out = outputs(result)
         return {
             "success": result["success"],
             "order": list(result["member_results"]),
             "intake": parse_json(out["intake"]),
-            "decisions": parse_json(out["policy_clerk"])["decisions"],
-            "emails": parse_json(out["writer"])["emails"],
+            "decisions": parse_json(out["policy_clerk"]).get("decisions"),
+            "emails": parse_json(out["writer"]).get("emails"),
             "handoffs": [
                 out["intake"] in members[1].tasks[0] if members[1].tasks else False,
                 out["policy_clerk"] in members[2].tasks[0] if members[2].tasks else False,
@@ -141,16 +169,9 @@ class SequentialRefundChain(DemoBase):
         }
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
-        emails = {
-            str(item.get("id")).casefold(): str(item.get("body", "")).casefold()
-            for item in outcome["emails"]
-        }
-        approved_ok = "84.00" in emails.get("rr-501", "") and "approv" in emails.get("rr-501", "")
-        # A denial may be phrased politely ("unable to issue a refund"); the decision itself
-        # is checked strictly above, so the email only has to convey it and cite the rule.
-        denial = emails.get("rr-503", "")
-        denied_ok = bool(_DENIAL.search(denial)) and bool(_RULE_3.search(denial))
-        problems = decision_problems(outcome["decisions"])
+        extracted = intake_problems(outcome["intake"].get("requests"))
+        problems = refund_problems(rows(outcome["decisions"], "decisions"), REQUEST_IDS)
+        unclear = email_problems(outcome["emails"])
         return [
             Check("team succeeded", outcome["success"] is True),
             Check(
@@ -159,9 +180,9 @@ class SequentialRefundChain(DemoBase):
                 str(outcome["order"]),
             ),
             Check(
-                "intake extracted both requests",
-                sorted(str(item["id"]) for item in outcome["intake"].get("requests", []))
-                == ["RR-501", "RR-503"],
+                "intake extracted both requests with amount, days and kind",
+                not extracted,
+                "; ".join(extracted),
             ),
             Check(
                 "policy decisions match the truth (RR-501 approved $84.00, RR-503 denied)",
@@ -174,9 +195,9 @@ class SequentialRefundChain(DemoBase):
                 str(outcome["handoffs"]),
             ),
             Check(
-                "customer emails carry the decision, amount and rule",
-                approved_ok and denied_ok,
-                str(emails)[:160],
+                "customer emails report the right decision and show the amount or the rule",
+                not unclear,
+                "; ".join(unclear),
             ),
         ]
 
@@ -187,7 +208,7 @@ class SequentialRefundChain(DemoBase):
                 {"id": "RR-503", "decision": "approve", "refund_amount": 45.00, "rule": 1},
             ]
         }
-        wrong = decision_problems(everything["decisions"])
+        wrong = refund_problems(everything["decisions"], REQUEST_IDS)
         return [
             Check(
                 "oracle rejects an approve-everything clerk",

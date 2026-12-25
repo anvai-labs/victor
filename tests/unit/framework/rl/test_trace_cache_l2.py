@@ -29,12 +29,12 @@ def _learner(ttl: float) -> PromptOptimizerLearner:
 
 
 def _wire(monkeypatch, lr, counter):
-    def _collect(limit):
+    def _collect(limit, sources=None):
         counter["n"] += 1
         return [f"trace-{counter['n']}"]
 
     monkeypatch.setattr(lr, "_collect_traces", _collect)
-    monkeypatch.setattr(lr, "_collect_traces_from_conversations", lambda limit: [])
+    monkeypatch.setattr(lr, "_collect_traces_from_conversations", lambda limit, sources=None: [])
     monkeypatch.setattr(lr, "_merge_traces", lambda a, b: list(a))
 
 
@@ -70,3 +70,16 @@ def test_cache_keyed_by_limit(monkeypatch):
     lr._collect_learning_traces(limit=10)  # different key -> recompute
 
     assert counter["n"] == 2
+
+
+def test_cache_keyed_by_source(monkeypatch):
+    """A caller that asked for demos must not leave them in the default pool."""
+    lr = _learner(60.0)
+    counter = {"n": 0}
+    _wire(monkeypatch, lr, counter)
+
+    with_demos = lr._collect_learning_traces(sources=["demo"])
+    default = lr._collect_learning_traces()
+
+    assert counter["n"] == 2
+    assert with_demos != default

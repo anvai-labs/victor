@@ -7,7 +7,6 @@
 
 import hashlib
 import json
-import random
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -335,7 +334,11 @@ class TestPromptOptimizerLearner:
             task_type="action",
             success=True,
             quality_score=0.8,
-            metadata={"prompt_section": "TEST"},
+            metadata={
+                "prompt_section": "TEST",
+                "prompt_candidate_hash": "h",
+                "verdict_source": "hidden_tests",
+            },
         )
         learner.record_outcome(outcome)
         assert candidate.alpha > 1.0  # Updated
@@ -364,13 +367,18 @@ class TestPromptOptimizerLearner:
             task_type="action",
             success=True,
             quality_score=0.8,
-            metadata={"prompt_section": "TEST", "task_id": "task-123"},
+            metadata={
+                "prompt_section": "TEST",
+                "task_id": "task-123",
+                "prompt_candidate_hash": "paretohash",
+                "verdict_source": "benchmark_verifier",
+            },
         )
         learner.record_outcome(outcome)
 
         frontier_entry = learner.get_pareto_frontier("TEST", "ollama").get_frontier()[0]
-        assert frontier_entry.instance_scores["task-123::ollama"] == pytest.approx(0.82)
-        assert candidate.instance_scores["task-123::ollama"] == pytest.approx(0.82)
+        assert frontier_entry.instance_scores["task-123::ollama"] == 1.0
+        assert candidate.instance_scores["task-123::ollama"] == 1.0
         assert candidate.coverage_count == 1
 
         row = learner.db.execute(
@@ -379,7 +387,7 @@ class TestPromptOptimizerLearner:
             "WHERE section_name = ? AND provider = ? AND instance_id = ?",
             ("TEST", "ollama", "task-123::ollama"),
         ).fetchone()
-        assert row == ("paretohash", pytest.approx(0.82), 2)
+        assert row == ("paretohash", 1.0, 2)
 
     def test_evolve_records_full_strategy_chain_metadata(self, db):
         settings = SimpleNamespace(
@@ -620,7 +628,7 @@ class TestPromptOptimizerLearner:
         assert updated.benchmark_score == pytest.approx(0.9)
         assert updated.benchmark_passed is True
 
-    def test_sync_evaluation_suite_records_scores_and_only_approves_best_candidate(self, db):
+    def test_sync_evaluation_suite_records_scores_and_approves_nothing_without_a_baseline(self, db):
         from victor.evaluation import (
             PromptCandidateEvaluationRun,
             PromptCandidateEvaluationSpec,
@@ -680,8 +688,28 @@ class TestPromptOptimizerLearner:
                     result=EvaluationResult(
                         config=base_config,
                         task_results=[
-                            TaskResult(task_id="task-1", status=TaskStatus.PASSED),
-                            TaskResult(task_id="task-2", status=TaskStatus.PASSED),
+                            TaskResult(
+                                task_id="task-1",
+                                status=TaskStatus.PASSED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "cand-a",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            ),
+                            TaskResult(
+                                task_id="task-2",
+                                status=TaskStatus.PASSED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "cand-a",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            ),
                         ],
                     ),
                     label="GROUNDING_RULES:anthropic:cand-a",
@@ -702,8 +730,28 @@ class TestPromptOptimizerLearner:
                     result=EvaluationResult(
                         config=base_config,
                         task_results=[
-                            TaskResult(task_id="task-3", status=TaskStatus.PASSED),
-                            TaskResult(task_id="task-4", status=TaskStatus.FAILED),
+                            TaskResult(
+                                task_id="task-3",
+                                status=TaskStatus.PASSED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "cand-b",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            ),
+                            TaskResult(
+                                task_id="task-4",
+                                status=TaskStatus.FAILED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "cand-b",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            ),
                         ],
                     ),
                     label="GROUNDING_RULES:anthropic:cand-b",
@@ -714,22 +762,24 @@ class TestPromptOptimizerLearner:
         sync_result = learner.sync_evaluation_suite(suite, min_pass_rate=0.5)
 
         assert sync_result.best_prompt_candidate_hash == "cand-a"
-        assert sync_result.approved_prompt_candidate_hash == "cand-a"
+        assert sync_result.approved_prompt_candidate_hash is None
         assert sync_result.promoted_prompt_candidate_hash is None
         assert [decision.prompt_candidate_hash for decision in sync_result.decisions] == [
             "cand-a",
             "cand-b",
         ]
-        assert sync_result.decisions[0].passed is True
+        assert sync_result.decisions[0].passed is False
         assert sync_result.decisions[1].passed is False
         assert first.benchmark_runs == 1
         assert first.benchmark_score == pytest.approx(1.0)
-        assert first.benchmark_passed is True
+        assert first.benchmark_passed is False
         assert second.benchmark_runs == 1
         assert second.benchmark_score == pytest.approx(0.5)
         assert second.benchmark_passed is False
 
-    def test_sync_evaluation_suite_can_promote_best_candidate(self, db):
+    @pytest.mark.parametrize("wins, promoted", [(7, True), (4, False)])
+    def test_sync_evaluation_suite_promotes_only_an_approved_winner(self, db, wins, promoted):
+        from victor.agent.optimization_injector import BASELINE_CANDIDATE_HASH
         from victor.evaluation import (
             PromptCandidateEvaluationRun,
             PromptCandidateEvaluationSpec,
@@ -743,91 +793,56 @@ class TestPromptOptimizerLearner:
             TaskStatus,
         )
 
+        section, provider = "GROUNDING_RULES", "anthropic"
         learner = PromptOptimizerLearner(name="test", db_connection=db)
-        control = PromptCandidate(
-            section_name="GROUNDING_RULES",
-            provider="anthropic",
-            text="Stable control",
-            text_hash="control",
-            generation=1,
-            parent_hash="parent",
-            benchmark_score=0.85,
-            benchmark_runs=2,
-            benchmark_passed=True,
-            is_active=True,
+        control, treatment = (
+            PromptCandidate(section, name, name, 1, "parent", provider=provider)
+            for name in ("control", "treat")
         )
-        treatment = PromptCandidate(
-            section_name="GROUNDING_RULES",
-            provider="anthropic",
-            text="Candidate treatment",
-            text_hash="treat",
-            generation=2,
-            parent_hash="control",
-            requires_benchmark=True,
-        )
-        key = learner._candidate_key("GROUNDING_RULES", "anthropic")
-        learner._candidates[key] = [control, treatment]
+        control.is_active = control.benchmark_passed = True
+        learner._candidates[learner._candidate_key(section, provider)] = [control, treatment]
 
-        base_config = EvaluationConfig(
-            benchmark=BenchmarkType.HUMAN_EVAL,
-            model="claude-sonnet",
-            provider="anthropic",
-        )
-        suite = PromptCandidateEvaluationSuiteResult(
-            base_config=base_config,
-            runs=[
-                PromptCandidateEvaluationRun(
-                    spec=PromptCandidateEvaluationSpec(
-                        section_name="GROUNDING_RULES",
-                        prompt_candidate_hash="treat",
-                        provider="anthropic",
-                    ),
-                    config=EvaluationConfig(
-                        benchmark=BenchmarkType.HUMAN_EVAL,
-                        model="claude-sonnet",
-                        provider="anthropic",
-                        prompt_candidate_hash="treat",
-                        prompt_section_name="GROUNDING_RULES",
-                    ),
-                    result=EvaluationResult(
-                        config=base_config,
-                        task_results=[TaskResult(task_id="task-1", status=TaskStatus.PASSED)],
-                    ),
-                    label="GROUNDING_RULES:anthropic:treat",
+        def arm(candidate_hash, passed):
+            config = EvaluationConfig(
+                benchmark=BenchmarkType.HUMAN_EVAL,
+                model="claude-sonnet",
+                provider=provider,
+                prompt_candidate_hash=candidate_hash,
+                prompt_section_name=section,
+            )
+            served = {
+                "status": "served",
+                "prompt_candidate_hash": candidate_hash,
+                "section_name": section,
+            }
+            return PromptCandidateEvaluationRun(
+                spec=PromptCandidateEvaluationSpec(section, candidate_hash, provider),
+                config=config,
+                result=EvaluationResult(
+                    config=config,
+                    task_results=[
+                        TaskResult(
+                            task_id=f"task-{i}",
+                            status=TaskStatus.PASSED if i < passed else TaskStatus.FAILED,
+                            metadata={"prompt_binding": served},
+                        )
+                        for i in range(8)
+                    ],
                 ),
-                PromptCandidateEvaluationRun(
-                    spec=PromptCandidateEvaluationSpec(
-                        section_name="GROUNDING_RULES",
-                        prompt_candidate_hash="control",
-                        provider="anthropic",
-                    ),
-                    config=EvaluationConfig(
-                        benchmark=BenchmarkType.HUMAN_EVAL,
-                        model="claude-sonnet",
-                        provider="anthropic",
-                        prompt_candidate_hash="control",
-                        prompt_section_name="GROUNDING_RULES",
-                    ),
-                    result=EvaluationResult(
-                        config=base_config,
-                        task_results=[TaskResult(task_id="task-2", status=TaskStatus.FAILED)],
-                    ),
-                    label="GROUNDING_RULES:anthropic:control",
-                ),
-            ],
-        )
+                label=candidate_hash,
+            )
 
+        runs = [arm(BASELINE_CANDIDATE_HASH, 0), arm("treat", wins), arm("control", 0)]
         sync_result = learner.sync_evaluation_suite(
-            suite,
-            min_pass_rate=0.5,
+            PromptCandidateEvaluationSuiteResult(base_config=runs[0].config, runs=runs),
             promote_best=True,
         )
 
         assert sync_result.best_prompt_candidate_hash == "treat"
-        assert sync_result.approved_prompt_candidate_hash == "treat"
-        assert sync_result.promoted_prompt_candidate_hash == "treat"
-        assert treatment.is_active is True
-        assert control.is_active is False
+        expected = "treat" if promoted else None
+        assert sync_result.approved_prompt_candidate_hash == expected
+        assert sync_result.promoted_prompt_candidate_hash == expected
+        assert (treatment.is_active, control.is_active) == (promoted, not promoted)
 
     def test_get_candidate_returns_specific_provider_scoped_candidate(self, db):
         learner = PromptOptimizerLearner(name="test", db_connection=db)
@@ -1280,6 +1295,13 @@ class TestPromptOptimizerLearner:
         frontier.add_candidate("hashb", "Prompt B", 1)
         learner._pareto_frontiers[key] = frontier
 
+        served = {
+            "prompt_binding": {
+                "status": "served",
+                "prompt_candidate_hash": "hasha",
+                "section_name": "TEST",
+            }
+        }
         eval_payload = {
             "config": {
                 "model": "qwen",
@@ -1287,9 +1309,18 @@ class TestPromptOptimizerLearner:
                 "section_name": "TEST",
                 "provider": "ollama",
             },
+            "observed_prompt_identities": [
+                {
+                    "prompt_candidate_hash": "hasha",
+                    "section_name": "TEST",
+                    "provider": "ollama",
+                }
+            ],
             "tasks": [
-                {"task_id": "task-1", "status": "passed"},
-                {"task_id": "task-2", "status": "failed"},
+                {"task_id": "task-1", "status": "passed", "metadata": served},
+                {"task_id": "task-2", "status": "failed", "metadata": served},
+                {"task_id": "never-sent", "status": "error", "metadata": {}},
+                {"task_id": "broke", "status": "error", "metadata": served},
             ],
         }
         eval_path = tmp_path / "eval_swe_bench_test.json"
@@ -1319,6 +1350,13 @@ class TestPromptOptimizerLearner:
         frontier.add_candidate("cand-123", "Prompt A", 1)
         learner._pareto_frontiers[key] = frontier
 
+        served = {
+            "prompt_binding": {
+                "status": "served",
+                "prompt_candidate_hash": "cand-123",
+                "section_name": "GROUNDING_RULES",
+            }
+        }
         eval_payload = {
             "config": {
                 "model": "claude-sonnet",
@@ -1326,9 +1364,18 @@ class TestPromptOptimizerLearner:
                 "section_name": "GROUNDING_RULES",
                 "provider": "anthropic",
             },
+            "observed_prompt_identities": [
+                {
+                    "prompt_candidate_hash": "cand-123",
+                    "section_name": "GROUNDING_RULES",
+                    "provider": "anthropic",
+                }
+            ],
             "tasks": [
-                {"task_id": "dr3-1", "status": "passed"},
-                {"task_id": "dr3-2", "status": "failed"},
+                {"task_id": "dr3-1", "status": "passed", "metadata": served},
+                {"task_id": "dr3-2", "status": "failed", "metadata": served},
+                {"task_id": "never-sent", "status": "error", "metadata": {}},
+                {"task_id": "broke", "status": "error", "metadata": served},
             ],
         }
         eval_path = tmp_path / "eval_dr3_eval_test.json"
@@ -1633,133 +1680,131 @@ class TestPromptOptimizerLearner:
 class TestPromptRewardLoop:
     """Closing the prompt-optimization reward loop (FEP-0017)."""
 
-    def test_should_serve_proven_candidate(self):
-        rec = RLRecommendation(
-            value="x", confidence=0.9, reason="r", sample_size=5, is_baseline=False
-        )
-        assert should_serve_candidate(rec, exploration_enabled=True, exploration_epsilon=0.1)
-
-    def test_should_serve_benchmark_approved_even_unproven(self):
-        # sample_count=0 → is_baseline; suite-validated must still be served.
+    @pytest.mark.parametrize(
+        "metadata, served",
+        [
+            ({"benchmark_passed": True}, True),
+            ({"benchmark_passed": True, "requires_benchmark": True}, True),
+            ({"benchmark_passed": False}, False),
+            ({"requires_benchmark": True}, False),
+            ({}, False),
+        ],
+    )
+    @pytest.mark.parametrize("confidence", [0.0, 1.0])
+    def test_only_an_approved_candidate_is_served(self, metadata, served, confidence):
+        """Approval decides, however much or little a posterior claims."""
         rec = RLRecommendation(
             value="x",
-            confidence=0.0,
+            confidence=confidence,
             reason="r",
-            sample_size=0,
-            is_baseline=True,
-            metadata={"benchmark_passed": True},
+            sample_size=40,
+            is_baseline=confidence == 0.0,
+            metadata=metadata,
         )
-        assert should_serve_candidate(rec, exploration_enabled=False, exploration_epsilon=0.0)
+        assert should_serve_candidate(rec) is served
 
-    def test_should_explore_fresh_candidate_when_enabled(self):
-        rec = RLRecommendation(
-            value="x", confidence=0.0, reason="r", sample_size=0, is_baseline=True
+    def test_no_recommendation_serves_nothing(self):
+        assert should_serve_candidate(None) is False
+
+    @staticmethod
+    def _candidate_and_outcome(learner, *, success=True, score=0.9, **metadata):
+        """A fresh and an active candidate of one section, and an outcome for it."""
+        fresh, active = (
+            PromptCandidate(
+                section_name="GROUNDING_RULES",
+                text=name,
+                text_hash=name,
+                generation=1,
+                parent_hash="p",
+                provider="zai",
+                is_active=name == "active",
+                sample_count=3 if name == "active" else 0,
+            )
+            for name in ("fresh", "active")
         )
-        rng = random.Random(0)
-        # epsilon=1.0 → always explore
-        assert should_serve_candidate(
-            rec, exploration_enabled=True, exploration_epsilon=1.0, rng=rng
-        )
-
-    def test_should_not_serve_when_explore_off_and_unproven(self):
-        rec = RLRecommendation(
-            value="x", confidence=0.0, reason="r", sample_size=0, is_baseline=True
-        )
-        assert not should_serve_candidate(rec, exploration_enabled=False, exploration_epsilon=0.0)
-
-    def test_should_not_serve_none_rec(self):
-        assert not should_serve_candidate(None, exploration_enabled=True, exploration_epsilon=1.0)
-
-    def test_record_outcome_rewards_fresh_candidate_via_served_hash(self, db):
-        """A sample_count=0 / is_active=False candidate earns its first reward
-        when the outcome carries the served candidate hash (chicken-and-egg fix).
-        """
-        learner = PromptOptimizerLearner(name="test", db_connection=db)
-        candidate = PromptCandidate(
-            section_name="GROUNDING_RULES",
-            text="t",
-            text_hash="h1",
-            generation=1,
-            parent_hash="p",
-            provider="zai",
-        )  # sample_count=0, is_active=False, alpha=beta=1.0
-        key = learner._candidate_key("GROUNDING_RULES", "zai")
-        learner._candidates[key] = [candidate]
-        learner._save_candidate(candidate)
-
+        learner._candidates[learner._candidate_key("GROUNDING_RULES", "zai")] = [fresh, active]
         outcome = RLOutcome(
             provider="zai",
             model="glm-5.2",
             task_type="action",
-            success=True,
-            quality_score=0.9,
-            metadata={
-                "prompt_section": "GROUNDING_RULES",
-                "prompt_candidate_hash": "h1",
-            },
+            success=success,
+            quality_score=score,
+            metadata={"prompt_section": "GROUNDING_RULES", **metadata},
         )
-        learner.record_outcome(outcome)
+        return fresh, active, outcome
 
-        assert candidate.sample_count == 1
-        assert candidate.alpha == 2.0  # success → alpha++
-        assert candidate.scores["completion_score"] > 0.0
-
-    def test_record_outcome_falls_back_to_last_served_ledger(self, db):
-        """Without a hash on the outcome, record_outcome uses the last-served
-        ledger set by record_served()."""
+    @pytest.mark.parametrize("source", ["oracle", "hidden_tests", "benchmark_verifier"])
+    @pytest.mark.parametrize("success", [True, False])
+    def test_a_served_candidate_is_rewarded_by_an_independent_check(self, db, source, success):
+        """The verdict decides, whatever the agent thought of its own work."""
         learner = PromptOptimizerLearner(name="test", db_connection=db)
-        candidate = PromptCandidate(
-            section_name="GROUNDING_RULES",
-            text="t",
-            text_hash="h1",
-            generation=1,
-            parent_hash="p",
-            provider="zai",
-        )
-        key = learner._candidate_key("GROUNDING_RULES", "zai")
-        learner._candidates[key] = [candidate]
-        learner._save_candidate(candidate)
-        learner.record_served("GROUNDING_RULES", "zai", "h1")
-
-        outcome = RLOutcome(
-            provider="zai",
-            model="glm-5.2",
-            task_type="action",
-            success=False,
-            quality_score=0.2,
-            metadata={"prompt_section": "GROUNDING_RULES"},  # no hash
+        fresh, active, outcome = self._candidate_and_outcome(
+            learner,
+            success=success,
+            score=0.1 if success else 0.9,
+            prompt_candidate_hash="fresh",
+            verdict_source=source,
         )
         learner.record_outcome(outcome)
 
-        assert candidate.sample_count == 1
-        assert candidate.beta_val == 2.0  # failure → beta++
+        assert (fresh.alpha, fresh.beta_val) == ((2.0, 1.0) if success else (1.0, 2.0))
+        assert fresh.sample_count == 1
+        assert active.sample_count == 3
 
-    def test_record_outcome_no_reward_for_unserved_fresh_candidate(self, db):
-        """The legacy chicken-and-egg: a fresh candidate with no served hash and
-        no active/sampled sibling cannot be rewarded."""
+    @pytest.mark.parametrize(
+        "metadata",
+        [
+            {},
+            {"prompt_candidate_hash": "fresh"},
+            {"verdict_source": "oracle"},
+            {"prompt_candidate_hash": "fresh", "verdict_source": "completion_score"},
+            {"prompt_candidate_hash": "fresh", "verdict_source": ""},
+            {"prompt_candidate_hash": "unknown", "verdict_source": "oracle"},
+        ],
+    )
+    def test_without_the_served_hash_and_a_verdict_nothing_moves(self, db, metadata):
+        """No fallback to the active candidate, or to the one that has samples."""
         learner = PromptOptimizerLearner(name="test", db_connection=db)
-        candidate = PromptCandidate(
-            section_name="GROUNDING_RULES",
-            text="t",
-            text_hash="h1",
-            generation=1,
-            parent_hash="p",
-            provider="zai",
-        )
-        key = learner._candidate_key("GROUNDING_RULES", "zai")
-        learner._candidates[key] = [candidate]
-
-        outcome = RLOutcome(
-            provider="zai",
-            model="glm-5.2",
-            task_type="action",
-            success=True,
-            quality_score=0.9,
-            metadata={"prompt_section": "GROUNDING_RULES"},
-        )
+        fresh, active, outcome = self._candidate_and_outcome(learner, **metadata)
         learner.record_outcome(outcome)
 
-        assert candidate.sample_count == 0  # no attribution signal
+        assert [(c.alpha, c.beta_val, c.scores) for c in (fresh, active)] == [(1.0, 1.0, {})] * 2
+        assert (fresh.sample_count, active.sample_count) == (0, 3)
+
+    def test_the_loops_own_score_is_stored_and_rewards_nothing(self, db):
+        """The per-turn event reaches the learner, and is only a diagnostic there."""
+        from victor.agent.services.prompt_optimization_reward import emit_prompt_candidate_outcome
+        from victor.agent.services.runtime_intelligence import PromptOptimizationIdentity
+        from victor.framework.rl.hooks import RLHookRegistry
+
+        learner = PromptOptimizerLearner(name="test", db_connection=db)
+        fresh, active, _ = self._candidate_and_outcome(learner)
+        seen = []
+
+        class Coordinator:
+            is_closed = False
+
+            def record_outcome(self, name, outcome, vertical):
+                seen.append((name, outcome.quality_score))
+                learner.record_outcome(outcome)
+
+        hooks = RLHookRegistry()
+        hooks.set_coordinator(Coordinator())
+        with patch("victor.core.rl.hooks.get_rl_hooks", return_value=hooks):
+            emit_prompt_candidate_outcome(
+                [
+                    PromptOptimizationIdentity(
+                        provider="zai",
+                        prompt_candidate_hash="fresh",
+                        section_name="GROUNDING_RULES",
+                        prompt_section_name="GROUNDING_RULES",
+                    )
+                ],
+                completion_score=1.0,
+            )
+
+        assert seen == [("prompt_optimizer", 1.0)]
+        assert (fresh.sample_count, active.sample_count) == (0, 3)
 
     def test_prompt_candidate_used_routes_to_prompt_optimizer(self):
         """EVENT_TO_LEARNER wires PROMPT_CANDIDATE_USED to prompt_optimizer."""

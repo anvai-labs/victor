@@ -2718,9 +2718,14 @@ class RuntimeIntelligenceService:
         model_name = getattr(turn_context, "model", "")
         task_type = getattr(turn_context, "task_type", "default")
         evolved_sections: List[str] = []
-        identities: List[PromptOptimizationIdentity] = []
+        served: List[Dict[str, Any]] = []
         few_shots = None
         failure_hint = None
+        system_prompt = getattr(turn_context, "system_prompt", "") or ""
+        injector = self._optimization_injector
+        injector = injector if isinstance(injector, OptimizationInjector) else None
+        if injector:
+            served.extend(injector.candidates_in(system_prompt))
         if self._optimization_injector is not None:
             payloads: Optional[Any] = None
             if hasattr(self._optimization_injector, "get_evolved_section_payloads"):
@@ -2735,12 +2740,12 @@ class RuntimeIntelligenceService:
                     if not isinstance(payload, dict):
                         continue
                     used_payload_sections = True
+                    if injector and injector.system_prompt_has_section(payload, system_prompt):
+                        continue
                     text = str(payload.get("text", "")).strip()
                     if text:
                         evolved_sections.append(text)
-                    identity = self._build_prompt_identity(payload)
-                    if identity is not None:
-                        identities.append(identity)
+                    served.append(payload)
             if not used_payload_sections:
                 evolved_sections = self._optimization_injector.get_evolved_sections(
                     provider=provider_name,
@@ -2756,14 +2761,10 @@ class RuntimeIntelligenceService:
                     model=model_name,
                     task_type=task_type,
                 )
-            used_payload_few_shot = False
             if isinstance(few_shot_payload, dict) and few_shot_payload:
-                used_payload_few_shot = True
                 few_shots = str(few_shot_payload.get("text", "")).strip() or None
-                identity = self._build_prompt_identity(few_shot_payload)
-                if identity is not None:
-                    identities.append(identity)
-            if not used_payload_few_shot:
+                served.append(few_shot_payload)
+            else:
                 few_shots = self._optimization_injector.get_few_shots(
                     user_message,
                     provider=provider_name,
@@ -2777,8 +2778,10 @@ class RuntimeIntelligenceService:
                     getattr(turn_context, "last_failure_error", None),
                 )
 
+        identities = [i for i in map(self._build_prompt_identity, served) if i is not None]
         experiment_memory_hints: Dict[str, Any] = {}
-        if not frozen_prompts_enabled():
+        # Hints from earlier results would tell a bound run about the arm before it.
+        if not frozen_prompts_enabled() and not (injector and injector.has_prompt_bindings()):
             experiment_memory_hints = self.get_experiment_routing_context(
                 query=user_message,
                 scope_context={
@@ -2792,9 +2795,7 @@ class RuntimeIntelligenceService:
             )
         experiment_guidance = self._build_experiment_prompt_guidance(experiment_memory_hints)
 
-        # Cache the identities actually served this turn so the agentic loop can
-        # attribute the turn's outcome to them at turn-evaluation time. Only
-        # identities carrying a candidate hash are rewardable.
+        # The agentic loop records this turn's outcome beside these.
         self._last_served_prompt_identities = [
             identity for identity in identities if identity.prompt_candidate_hash
         ]

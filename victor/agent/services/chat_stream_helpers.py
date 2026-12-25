@@ -1367,8 +1367,8 @@ class ChatStreamHelperMixin:
                     model=getattr(orch, "model", None),
                     content_length=content_length,
                 )
-                logger.warning(f"Stream completed with very short content ({content_length} chars)")
-                logger.debug(f"Short content: {full_content}")
+                # A short answer is often the right one; the event above keeps the record.
+                logger.debug(f"Short content ({content_length} chars): {full_content}")
 
         cleanup_stats = consume_last_tool_message_cleanup_stats()
         if cleanup_stats.get("history_repaired"):

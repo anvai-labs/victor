@@ -596,7 +596,19 @@ class TestBenchmarkRun:
                     ),
                     result=EvaluationResult(
                         config=base_config,
-                        task_results=[TaskResult(task_id="task-1", status=TaskStatus.PASSED)],
+                        task_results=[
+                            TaskResult(
+                                task_id="task-1",
+                                status=TaskStatus.PASSED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "cand-123",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            )
+                        ],
                     ),
                     label="GROUNDING_RULES:anthropic:cand-123",
                 ),
@@ -615,7 +627,19 @@ class TestBenchmarkRun:
                     ),
                     result=EvaluationResult(
                         config=base_config,
-                        task_results=[TaskResult(task_id="task-2", status=TaskStatus.FAILED)],
+                        task_results=[
+                            TaskResult(
+                                task_id="task-2",
+                                status=TaskStatus.FAILED,
+                                metadata={
+                                    "prompt_binding": {
+                                        "status": "served",
+                                        "prompt_candidate_hash": "cand-456",
+                                        "section_name": "GROUNDING_RULES",
+                                    }
+                                },
+                            )
+                        ],
                     ),
                     label="GROUNDING_RULES:anthropic:cand-456",
                 ),
@@ -661,6 +685,7 @@ class TestBenchmarkRun:
         assert saved["section_name"] == "GROUNDING_RULES"
         assert saved["best_prompt_candidate_hash"] == "cand-123"
         assert len(saved["runs"]) == 2
+        assert [run["serving_problem"] for run in saved["runs"]] == [None, None]
         assert saved["runs"][0]["prompt_candidate_hash"] == "cand-123"
         assert saved["runs"][1]["prompt_candidate_hash"] == "cand-456"
 
@@ -794,7 +819,6 @@ class TestBenchmarkPromptEvolution:
         monkeypatch.setattr(registry_module, "_registry", fresh_registry)
 
         calls = []
-        saved_candidates = []
         candidate = PromptCandidate(
             section_name="ASI_TOOL_EFFECTIVENESS_GUIDANCE",
             provider="openai",
@@ -810,12 +834,11 @@ class TestBenchmarkPromptEvolution:
                 return candidate
 
             def _save_candidate(self, saved_candidate):
-                saved_candidates.append(saved_candidate)
+                raise AssertionError("the learner saves what it evolves")
 
         evolved = benchmark_cmd._auto_evolve_prompt_candidate(
             _Learner(),
             model_name="gpt-4.1",
-            metrics={"passed": 2, "failed": 1, "errors": 1},
         )
 
         assert evolved is not None
@@ -829,9 +852,29 @@ class TestBenchmarkPromptEvolution:
                 "openai",
             )
         ]
-        assert saved_candidates == [candidate]
-        assert candidate.sample_count == 4
-        assert candidate.mean == pytest.approx(0.5)
+        # The run finished before this text existed, so its results are not evidence for it.
+        assert (candidate.sample_count, candidate.alpha, candidate.beta_val) == (0, 1.0, 1.0)
+
+    @pytest.mark.parametrize(
+        "command, candidate_option",
+        [("run", "--prompt-candidate-hash"), ("run-prompt-suite", "--candidate-hash")],
+    )
+    def test_a_bound_run_is_refused_in_parallel(self, monkeypatch, command, candidate_option):
+        """The tasks share one agent, whose record of what it sent would mix."""
+        from victor.evaluation.agent_adapter import VictorAgentAdapter
+
+        started = AsyncMock(side_effect=AssertionError("an agent was built"))
+        monkeypatch.setattr(VictorAgentAdapter, "create_from_session_config", started)
+        monkeypatch.setattr(VictorAgentAdapter, "verify_prompt_bindings", started)
+        arguments = [command, "humaneval", "--prompt-section", "GROUNDING_RULES"]
+        arguments += [candidate_option, "cand-123", "--provider", "anthropic", "--model", "m"]
+
+        with patch("victor.evaluation.benchmarks.HumanEvalRunner", return_value=MagicMock()):
+            result = runner.invoke(benchmark_app, [*arguments, "--parallel", "2"])
+
+        assert result.exit_code == 1
+        assert "cannot use --parallel 2" in " ".join(result.stdout.split())
+        started.assert_not_awaited()
 
     def test_run_prompt_suite_rejects_promote_best_without_recording(self):
         result = runner.invoke(

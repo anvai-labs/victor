@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from ..harness.oracle import identifiers
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, JsonMember, run_team
 from ..harness.world import EXPENSE_POLICY, EXPENSES, EXPENSE_VIOLATIONS
@@ -24,7 +26,7 @@ CONTEXT = {"consensus_agreement_threshold": 0.66, "consensus_max_rounds": 3}
 
 
 def _key(reply: dict[str, Any]) -> dict[str, Any]:
-    return {"consensus_key": json.dumps(sorted(str(item) for item in reply.get("violations", [])))}
+    return {"consensus_key": json.dumps(identifiers(reply.get("violations")))}
 
 
 class ConsensusCommittee(DemoBase):
@@ -37,6 +39,9 @@ class ConsensusCommittee(DemoBase):
         "two of three; later rounds show the other votes."
     )
     shows = ["explicit consensus keys", "bounded rounds", "a split committee reports no consensus"]
+
+    def prompts(self) -> dict[str, str]:
+        return {"reviewer": REVIEWER, "task": TASK}
 
     def prepare(self) -> Inputs:
         return Inputs(
@@ -65,7 +70,9 @@ class ConsensusCommittee(DemoBase):
         }
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
-        agreed = json.dumps(TRUTH) in outcome["keys"]
+        # The list most members voted for. One right member who is outvoted is not agreement.
+        ranked = Counter(outcome["keys"]).most_common(1)
+        agreed, votes = ranked[0] if ranked else ("", 0)
         return [
             Check("team succeeded", outcome["success"] is True),
             Check(
@@ -75,8 +82,8 @@ class ConsensusCommittee(DemoBase):
             ),
             Check(
                 "the agreed list is exactly the four violating claims",
-                agreed,
-                str(outcome["keys"])[:160],
+                agreed == json.dumps(TRUTH) and votes >= 2,
+                f"{votes} vote(s) for {agreed}; all: {outcome['keys']}",
             ),
         ]
 

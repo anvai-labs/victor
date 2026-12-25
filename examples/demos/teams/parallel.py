@@ -7,22 +7,37 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.model import parse_json
+from ..harness.oracle import amount, identifiers
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, JsonMember, run_team
-from ..harness.world import ORDER_BOOK, PACKING_SLIPS, SHORT_ORDERS, UNKNOWN_ORDERS, UNSHIPPED_UNITS
+from ..harness.world import (
+    ORDER_BOOK,
+    ORDERED_BOOK,
+    PACKING_SLIPS,
+    SHORT_ORDERS,
+    UNKNOWN_ORDERS,
+    UNSHIPPED_UNITS,
+)
 from victor.teams import TeamFormation
 
+# PARALLEL gives every member the same task, so each source is in its own counter's brief. If
+# both were in the task, either count could be read from the other source.
 BOOK = (
-    "You are the order-book counter. Use the order book's ordered and shipped quantities: "
-    'unshipped = ordered - shipped. Return only JSON: {"unshipped_units": number, "short_orders": [...]}.'
+    "You are the order-book counter. Your only source is the order book below. For each order, "
+    'unshipped = ordered - shipped. Return only JSON: {"unshipped_units": number, "short_orders": '
+    '["SO-xxxx", ...]} with order ids only, no objects.\n\nOrder book:\n' + json.dumps(ORDER_BOOK)
 )
 SLIPS = (
     "You are the packing-slip counter. Use the quantity shipped as written on each packing slip and "
-    "the ordered quantity from the order book. Flag slip order ids that are not in the order book. "
-    'Return only JSON: {"unshipped_units": number, "short_orders": ["SO-1002", ...], '
-    '"unknown_orders": ["SO-xxxx", ...]} with order ids only, no objects.'
+    "the ordered quantity from the order book; the book does not say what was shipped. Flag slip "
+    "order ids that are not in the order book. "
+    'Return only JSON: {"unshipped_units": number, "short_orders": ["SO-xxxx", ...], '
+    '"unknown_orders": ["SO-xxxx", ...]} with order ids only, no objects.\n\nPacking slips:\n'
+    + "\n".join(PACKING_SLIPS)
+    + "\n\nOrder book:\n"
+    + json.dumps(ORDERED_BOOK)
 )
-TASK = "Order book:\n" + json.dumps(ORDER_BOOK) + "\n\nPacking slips:\n" + "\n".join(PACKING_SLIPS)
+TASK = "Count the units that were ordered but not shipped, from your own source."
 _TRUTH = {"unshipped_units": UNSHIPPED_UNITS, "short_orders": SHORT_ORDERS}
 
 
@@ -36,24 +51,11 @@ def both_sources_required(result: dict[str, Any]) -> bool:
     )
 
 
-def order_ids(value: Any) -> list[str]:
-    """Accept ids as strings or as objects carrying ``order_id``/``id``."""
-    items = value if isinstance(value, list) else []
-    return sorted(
-        (
-            str(item.get("order_id") or item.get("id") or item.get("order") or item).upper()
-            if isinstance(item, dict)
-            else str(item).upper()
-        )
-        for item in items
-    )
-
-
 def count_problems(report: dict[str, Any]) -> list[str]:
     problems = []
-    if report.get("unshipped_units") != UNSHIPPED_UNITS:
+    if amount(report.get("unshipped_units")) != UNSHIPPED_UNITS:
         problems.append(f"unshipped_units={report.get('unshipped_units')}")
-    if order_ids(report.get("short_orders")) != SHORT_ORDERS:
+    if identifiers(report.get("short_orders")) != SHORT_ORDERS:
         problems.append(f"short_orders={report.get('short_orders')}")
     return problems
 
@@ -72,6 +74,9 @@ class ParallelStockCount(DemoBase):
         "redundancy tolerance is by contract",
         "a both-required gate",
     ]
+
+    def prompts(self) -> dict[str, str]:
+        return {"book_counter": BOOK, "slip_counter": SLIPS, "task": TASK}
 
     def prepare(self) -> Inputs:
         return Inputs(
@@ -94,12 +99,17 @@ class ParallelStockCount(DemoBase):
             "reports": {
                 key: parse_json(value.output) for key, value in result["member_results"].items()
             },
+            "handed_over": [
+                member.id
+                for member in members
+                if any("Previous member output" in task for task in member.tasks)
+            ],
         }
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
         reports = outcome["reports"]
         problems = {name: count_problems(report) for name, report in reports.items()}
-        unknown = order_ids(reports.get("slip_counter", {}).get("unknown_orders"))
+        unknown = identifiers(reports.get("slip_counter", {}).get("unknown_orders"))
         return [
             Check("team succeeded", outcome["success"] is True),
             Check(
@@ -111,6 +121,11 @@ class ParallelStockCount(DemoBase):
                 "both counts equal 6 units across SO-1002 and SO-1004",
                 len(problems) == 2 and not any(problems.values()),
                 str(problems),
+            ),
+            Check(
+                "neither counter saw the other's report",
+                not outcome["handed_over"],
+                str(outcome["handed_over"]),
             ),
             Check(
                 "slip counter flags the unknown order SO-1009",

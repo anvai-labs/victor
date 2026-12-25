@@ -1947,3 +1947,29 @@ def test_runtime_intelligence_prefers_scope_adjacent_validated_feedback(tmp_path
     assert service.evaluation_policy.completion_threshold > 0.73
     assert service.evaluation_policy.enhanced_progress_threshold is not None
     assert service.evaluation_policy.enhanced_progress_threshold > 0.58
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_a_bound_run_gets_no_hints_from_earlier_results(bound, monkeypatch):
+    """Hints learned from one arm would reach the arm that runs after it."""
+    from victor.agent.optimization_injector import BASELINE_CANDIDATE_HASH, OptimizationInjector
+
+    injector = OptimizationInjector()
+    if bound:
+        injector.bind_prompt_candidate(
+            section_name="GROUNDING_RULES", prompt_candidate_hash=BASELINE_CANDIDATE_HASH
+        )
+    service = RuntimeIntelligenceService(
+        task_analyzer=MagicMock(),
+        perception_integration=None,
+        optimization_injector=injector,
+        decision_service=None,
+    )
+    asked = MagicMock(return_value={})
+    monkeypatch.setattr(service, "get_experiment_routing_context", asked)
+
+    service.get_prompt_optimization_bundle(
+        "Fix the bug", SimpleNamespace(provider_name="test", model="m", task_type="edit")
+    )
+
+    assert asked.called is not bound

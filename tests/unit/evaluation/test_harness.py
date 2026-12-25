@@ -477,6 +477,17 @@ class TestCheckpointPaths:
         assert harness._get_checkpoint_path(first) != harness._get_checkpoint_path(second)
 
 
+def _served(candidate_hash: str, section: str) -> dict:
+    """Task metadata of a request that carried the bound candidate."""
+    return {
+        "prompt_binding": {
+            "status": "served",
+            "prompt_candidate_hash": candidate_hash,
+            "section_name": section,
+        }
+    }
+
+
 class TestPromptCandidateEvaluationSuite:
     """Tests for candidate-bound benchmark suite fanout."""
 
@@ -532,13 +543,21 @@ class TestPromptCandidateEvaluationSuite:
                 return EvaluationResult(
                     config=config,
                     task_results=[
-                        TaskResult(task_id="task-1", status=TaskStatus.PASSED),
+                        TaskResult(
+                            task_id="task-1",
+                            status=TaskStatus.PASSED,
+                            metadata=_served("cand-123", "GROUNDING_RULES"),
+                        ),
                     ],
                 )
             return EvaluationResult(
                 config=config,
                 task_results=[
-                    TaskResult(task_id="task-2", status=TaskStatus.FAILED),
+                    TaskResult(
+                        task_id="task-2",
+                        status=TaskStatus.FAILED,
+                        metadata=_served("cand-456", "COMPLETION_GUIDANCE"),
+                    ),
                 ],
             )
 
@@ -568,6 +587,27 @@ class TestPromptCandidateEvaluationSuite:
             {"label": "completion-openai"},
         ]
         assert suite.to_dict()["best_label"] == "GROUNDING_RULES:anthropic:cand-123"
+
+    async def test_an_arm_that_cannot_be_set_up_stops_the_suite_before_the_first_run(self):
+        harness = EvaluationHarness()
+        harness.run_evaluation = AsyncMock()
+
+        def callback_factory(spec, config):
+            if spec.prompt_candidate_hash == "cand-missing":
+                raise ValueError("unknown candidate")
+            return object()
+
+        with pytest.raises(ValueError, match="unknown candidate"):
+            await harness.run_prompt_candidate_evaluation_suite(
+                base_config=EvaluationConfig(benchmark=BenchmarkType.GUIDE, model="m"),
+                candidate_specs=[
+                    PromptCandidateEvaluationSpec("GROUNDING_RULES", "cand-123"),
+                    PromptCandidateEvaluationSpec("GROUNDING_RULES", "cand-missing"),
+                ],
+                agent_callback_factory=callback_factory,
+            )
+
+        harness.run_evaluation.assert_not_awaited()
 
     def test_prompt_candidate_evaluation_suite_from_dict_reconstructs_runs(self, tmp_path):
         suite_payload = {
@@ -607,6 +647,7 @@ class TestPromptCandidateEvaluationSuite:
                             "graph_calls": 0,
                             "failure_category": None,
                             "failure_details": {},
+                            "metadata": _served("cand-123", "GROUNDING_RULES"),
                         }
                     ],
                 },
@@ -628,6 +669,7 @@ class TestPromptCandidateEvaluationSuite:
                             "graph_calls": 0,
                             "failure_category": "test_failure",
                             "failure_details": {"reason": "assertion"},
+                            "metadata": _served("cand-456", "GROUNDING_RULES"),
                         }
                     ],
                 },
@@ -1850,3 +1892,19 @@ class TestHarnessErrorHandling:
         # (can't easily test without mocking subprocess)
 
         await env.cleanup()
+
+
+@pytest.mark.parametrize("bound, parallel", [(True, 1), (False, 4)])
+def test_only_a_bound_parallel_run_is_refused(bound, parallel):
+    """One task at a time, or no candidate, is as before."""
+    from victor.evaluation.harness import refuse_parallel_bound_run
+    from victor.evaluation.protocol import BenchmarkType, EvaluationConfig
+
+    refuse_parallel_bound_run(
+        EvaluationConfig(
+            benchmark=BenchmarkType.HUMAN_EVAL,
+            model="m",
+            parallel_tasks=parallel,
+            prompt_candidate_hash="h" if bound else None,
+        )
+    )

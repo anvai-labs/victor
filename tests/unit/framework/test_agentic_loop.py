@@ -65,6 +65,7 @@ class TestLoopStage:
 
 def test_map_to_task_type_handles_analysis_enum_labels():
     loop = AgenticLoop.__new__(AgenticLoop)
+    loop._start_run = lambda: None  # no assembled settings to fix here
     perception = SimpleNamespace(
         task_analysis=SimpleNamespace(
             task_type=SimpleNamespace(value="analyze"),
@@ -233,6 +234,7 @@ class TestAgenticLoop:
 
         loop._evaluate = evaluate
         loop.turn_evaluation_controller = MagicMock(spec=TurnEvaluationController)
+        loop._start_run = MagicMock()  # a stand-in controller has no thresholds to fix
         loop.turn_evaluation_controller.evaluate.return_value = TurnDecision(
             stop=controller_stop,
             terminal_success=controller_success,

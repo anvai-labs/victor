@@ -203,6 +203,7 @@ if TYPE_CHECKING:
         TurnResult,
     )
     from victor.framework.loop_state import LoopState
+    from victor.framework.run_config import RunConfig
     from victor.storage.memory.unified import UnifiedMemoryCoordinator
     from victor.framework.verification import VerificationResult
 
@@ -709,6 +710,8 @@ class AgenticLoop(TopologyPlanningMixin):
         self._verifier = verifier
         self._max_verify_retries = max_verify_retries
         self._verify_retries = 0
+        # The settings of the current or latest run; None before the first.
+        self.run_config: Optional[RunConfig] = None
         self._graph_evaluation_state: Dict[str, Any] = {}
         # The caller's keys in it, and which of them still lack what its context gives.
         self._graph_criteria: Set[str] = set()
@@ -904,6 +907,15 @@ class AgenticLoop(TopologyPlanningMixin):
             return snapshot.perception
         raise RuntimeError("Runtime intelligence did not produce a perception snapshot")
 
+    def _start_run(self) -> None:
+        """Fix the settings this run decides with (FEP-0052).
+
+        Called once at the start of a run. A verification retry belongs to the same run.
+        """
+        from victor.framework.run_config import RunConfig
+
+        self.run_config = RunConfig.of(self)
+
     def _reset_run_state(self) -> None:
         """Reset run-owned evaluation state for buffered and token-streamed execution.
 
@@ -1056,6 +1068,7 @@ class AgenticLoop(TopologyPlanningMixin):
         """
         import time
 
+        self._start_run()
         # Phase 1 Consolidation: Use StateGraph-based executor when enabled
         from victor.framework.agentic_loop_executor import use_stategraph_executor
 
@@ -1624,11 +1637,8 @@ class AgenticLoop(TopologyPlanningMixin):
             duration = time.time() - start_time
 
             _loop_guards.enforce()
-            # Attribute this turn's outcome to the served prompt candidates so
-            # their Thompson posteriors update (closes the prompt-optimization
-            # reward loop — FEP-0017). Shared with run_streaming() so buffered
-            # and streaming chat train the learner identically; success is
-            # derived from the completion SCORE, not the COMPLETE flag.
+            # Record this turn's own score beside the prompt candidates it was
+            # served, as a diagnostic (FEP-0017). It rewards no candidate.
             self._emit_prompt_reward_outcome(
                 iterations[-1].evaluation if iterations else None, state
             )
@@ -2115,14 +2125,12 @@ class AgenticLoop(TopologyPlanningMixin):
         evaluation: Optional[EvaluationResult],
         state: Dict[str, Any],
     ) -> None:
-        """Attribute a turn's outcome to the prompt candidates served this turn.
+        """Record the loop's own score beside the prompt candidates served this turn.
 
-        Shared by ``run()`` and ``run_streaming()`` so buffered and streaming
-        chat update the ``prompt_optimizer`` learner identically (FEP-0017
-        streaming parity). Non-blocking; no-op when no candidate was served or
-        no evaluation exists. Success is derived from the completion score
-        inside the emitter, not the COMPLETE flag — a mid-task CONTINUE turn with
-        good progress should reward (not penalize) the served candidate.
+        A diagnostic, not a reward (FEP-0017): reflection reads it as context, and
+        no candidate's posterior moves on it. Shared by ``run()`` and
+        ``run_streaming()``. Non-blocking; no-op when no candidate was served or
+        no evaluation exists.
         """
         if evaluation is None:
             return
@@ -2263,6 +2271,7 @@ class AgenticLoop(TopologyPlanningMixin):
         Raises:
             RuntimeError: if no streaming ACT port has been wired.
         """
+        self._start_run()
         from victor.framework.agentic_loop_executor import use_stategraph_executor
 
         if use_stategraph_executor(self.config.executor):
@@ -2540,7 +2549,7 @@ class AgenticLoop(TopologyPlanningMixin):
                     EvaluationDecision.FAIL,
                     EvaluationDecision.ESCALATE,
                 ):
-                    # Streaming parity: attribute the turn outcome to served prompt
+                    # Streaming parity: record the turn score beside the served prompt
                     # candidates before ending the stream (FEP-0017; mirrors run()).
                     _loop_guards.enforce()
                     self._emit_prompt_reward_outcome(evaluation, state)
@@ -2563,8 +2572,8 @@ class AgenticLoop(TopologyPlanningMixin):
                     return
                 self._inject_decide_nudges(evaluation, turn_decision)
 
-            # Loop exhausted without a terminal decision — attribute the final turn's
-            # evaluation too (FEP-0017 streaming parity; mirrors run()'s epilogue).
+            # Loop exhausted without a terminal decision — record the final turn's
+            # score too (FEP-0017 streaming parity; mirrors run()'s epilogue).
             self._emit_prompt_reward_outcome(evaluation, state)
             exhausted = f"Maximum iterations ({effective_max}) reached without completion"
             yield self._terminal_stream_outcome(
@@ -2611,6 +2620,7 @@ class AgenticLoop(TopologyPlanningMixin):
             raise NotImplementedError(
                 "Iteration streaming does not support verification; use run or run_streaming"
             )
+        self._start_run()
         from victor.framework.agentic_loop_executor import use_stategraph_executor
 
         if use_stategraph_executor(self.config.executor):
@@ -4167,9 +4177,11 @@ class AgenticLoop(TopologyPlanningMixin):
             return heuristic_result
 
         try:
-            from victor.core.feature_flags import FeatureFlag, get_feature_flag_manager
+            from victor.framework.run_config import edge_refinement_enabled
 
-            if not get_feature_flag_manager().is_enabled(FeatureFlag.USE_EDGE_MODEL):
+            # A loop that never ran has no fixed settings; after a run, the latest ones apply.
+            fixed = getattr(self, "run_config", None)
+            if not (fixed.completion.edge_refinement if fixed else edge_refinement_enabled()):
                 return heuristic_result
 
             from victor.agent.decisions.schemas import DecisionType

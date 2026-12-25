@@ -34,7 +34,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, Sequence, TYPE_CHECKING
 
 from victor.config.settings import load_settings
 from victor.framework.workspace import workspace_git_diff
@@ -43,6 +43,7 @@ from victor.framework.workspace import workspace_git_diff
 # Chain: orchestrator → code_correction_middleware → evaluation → agent_adapter → orchestrator
 if TYPE_CHECKING:
     from victor.agent.orchestrator import AgentOrchestrator
+    from victor.agent.prompt_candidate_binding import ServedPromptObserver
     from victor.framework.session_config import SessionConfig
 else:
     # Deferred import at runtime - only when actually needed
@@ -204,6 +205,20 @@ class AdapterConfig:
         return policy.calculate(self.total_timeout, self.max_turns)
 
 
+def _vertical_for_bound_run(vertical: Optional[str]) -> Any:
+    """Resolve a vertical's class, so that every arm of a comparison gets its prompt.
+
+    ``AgentFactory`` looks a name up before the vertical is registered, so the first
+    agent of a process runs without its vertical's prompt and later ones with it.
+    Arms must not differ by which ran first.
+    """
+    if not vertical:
+        return vertical
+    from victor.core.verticals.vertical_loader import get_vertical_loader
+
+    return get_vertical_loader().resolve(vertical) or vertical
+
+
 @dataclass(frozen=True)
 class BenchmarkToolReadiness:
     """Live benchmark tool readiness for a session-scoped tool registry."""
@@ -278,7 +293,7 @@ class VictorAgentAdapter:
             pass
 
         # Execution tracking
-        self._served_prompt_identities: Dict[tuple, Dict[str, Any]] = {}
+        self._prompt_observer: Optional["ServedPromptObserver"] = None
         self._tool_calls: List[EvalToolCall] = []
         self._file_edits: List[FileEdit] = []
         # The ground-truth combined patch (git diff of the workspace after the
@@ -349,32 +364,62 @@ class VictorAgentAdapter:
         self._apply_prompt_binding()
 
     def _apply_prompt_binding(self) -> None:
-        """Apply any explicit prompt binding to the live optimization injector.
+        """Put the bound candidate, if any, in the live prompt and watch the requests.
 
-        Targeted evaluations must bind the runtime candidate up front so the
-        executed prompt content matches the prompt identity saved in artifacts.
+        Raises:
+            ValueError: If the bound section is not in this agent's prompt, or the
+                candidate is unknown. No request has been made at this point.
+            RuntimeError: If a binding is asked for and the agent cannot apply or show it
         """
+        from victor.agent.prompt_candidate_binding import ServedPromptObserver
+
         binding = self.config.prompt_binding
-        if binding is None:
-            return
+        payload = self._bind_prompt(binding) if binding is not None else None
 
         injector = getattr(self.orchestrator, "_optimization_injector", None)
-        if injector is None or not hasattr(injector, "bind_prompt_candidate"):
-            raise RuntimeError(
-                "Prompt optimization binding requires an orchestrator optimization injector"
-            )
+        requests = getattr(self.orchestrator, "_metrics_coordinator", None)
+        if injector is None or not hasattr(requests, "add_request_observer"):
+            if binding is not None:
+                raise RuntimeError("Prompt binding needs an agent whose requests can be observed")
+            return
+        self._prompt_observer = ServedPromptObserver(injector, payload)
+        requests.add_request_observer(
+            self._prompt_observer.observe, on_failure=self._prompt_observer.request_failed
+        )
+
+    def _bind_prompt(self, binding: "PromptOptimizationBinding") -> Dict[str, Any]:
+        from victor.agent.prompt_candidate_binding import bind_section
 
         provider = (
             binding.provider
             or getattr(self.orchestrator, "provider_name", None)
             or getattr(getattr(self.orchestrator, "provider", None), "name", None)
         )
-        injector.bind_prompt_candidate(
+        return bind_section(
+            self.orchestrator,
             section_name=binding.section_name,
             prompt_candidate_hash=binding.prompt_candidate_hash,
             provider=str(provider or "").strip(),
-            strict=True,
         )
+
+    def check_prompt_bindings(self, bindings: Sequence["PromptOptimizationBinding"]) -> None:
+        """Try each binding on this agent, without a request, and leave it unbound.
+
+        Raises:
+            ValueError: Naming every binding that could not be served
+        """
+        from victor.agent.prompt_candidate_binding import unbind_sections
+
+        problems = []
+        for binding in bindings:
+            try:
+                self._bind_prompt(binding)
+            except (ValueError, RuntimeError) as exc:
+                problems.append(f"{binding.prompt_candidate_hash}: {exc}")
+            else:
+                unbind_sections(self.orchestrator)
+        if problems:
+            raise ValueError("; ".join(problems))
 
     @staticmethod
     def _has_test_pass_signal(content: str) -> bool:
@@ -412,56 +457,23 @@ class VictorAgentAdapter:
         ]
         return any(marker in lower for marker in test_pass_markers)
 
-    def _sample_served_prompt_identities(self) -> None:
-        """Fold the runtime's current per-turn served identities into the task record.
-
-        ``_last_served_prompt_identities`` is overwritten every turn — correct for
-        reward attribution, which only cares about the turn that just ended, but a
-        task spans many turns. Sampling on each tool call (plus once at payload
-        time) unions them without the runtime having to track a second lifetime.
-        """
-        intelligence = getattr(self.orchestrator, "runtime_intelligence", None)
-        identities = getattr(intelligence, "_last_served_prompt_identities", None) or []
-        for identity in identities:
-            candidate_hash = getattr(identity, "prompt_candidate_hash", None)
-            if not candidate_hash:
-                continue
-            section = getattr(identity, "prompt_section_name", None) or getattr(
-                identity, "section_name", None
-            )
-            key = (section, getattr(identity, "provider", None), candidate_hash)
-            if key not in self._served_prompt_identities:
-                self._served_prompt_identities[key] = identity.to_metadata()
-
     def get_served_prompt_identities(self) -> List[Dict[str, Any]]:
-        """Prompt candidates actually served during this task.
+        """Prompt candidates seen in a request during this task.
 
         Written into the evaluation artifact so ``seed_from_evaluations()`` can
-        attribute the task's pass/fail to the candidates that produced it. Until
-        this existed, only an explicit ``--prompt-candidate-hash`` A/B stamped
-        identity, so ordinary benchmark runs — the overwhelming majority —
-        carried ground-truth outcomes that no candidate could ever claim.
-
-        Falls back to the configured binding when nothing was observed (a
-        targeted run still knows what it bound).
+        attribute the task's pass/fail to the candidates that produced it. A
+        configured binding is not evidence, so it is never reported here;
+        :meth:`get_prompt_binding_report` says what became of it.
         """
-        self._sample_served_prompt_identities()
-        if self._served_prompt_identities:
-            return list(self._served_prompt_identities.values())
+        return self._prompt_observer.served_identities() if self._prompt_observer else []
 
-        binding = self.config.prompt_binding
-        if binding is None:
-            return []
-        return [
-            {
-                "provider": binding.provider,
-                "prompt_candidate_hash": binding.prompt_candidate_hash,
-                "section_name": binding.section_name,
-                "prompt_section_name": binding.section_name,
-                "strategy_name": None,
-                "source": "explicit_binding",
-            }
-        ]
+    def get_failed_request_count(self) -> int:
+        """How many model requests of this task the provider did not answer."""
+        return self._prompt_observer.failed_requests if self._prompt_observer else 0
+
+    def get_prompt_binding_report(self) -> Optional[Dict[str, Any]]:
+        """Whether this task's requests carried the bound candidate; None when unbound."""
+        return self._prompt_observer.binding_report() if self._prompt_observer else None
 
     def get_conversation_trace(self) -> Dict[str, Any]:
         """Serialize the full execution trace for post-hoc analysis.
@@ -501,7 +513,6 @@ class VictorAgentAdapter:
 
     def _on_tool_start_hook(self, tool_name: str, arguments: Dict[str, Any]) -> None:
         """Hook called by ToolRegistry before tool execution."""
-        self._sample_served_prompt_identities()
         self._on_tool_start(tool_name, arguments)
 
     def _on_tool_complete_hook(self, result: Any) -> None:
@@ -845,6 +856,8 @@ class VictorAgentAdapter:
             **_summarize_eval_tool_calls(self._tool_calls),
             "conversation_trace": self.get_conversation_trace(),
             "prompt_identities": self.get_served_prompt_identities(),
+            "prompt_binding": self.get_prompt_binding_report(),
+            "failed_requests": self.get_failed_request_count(),
         }
 
     def reset(self) -> None:
@@ -860,7 +873,8 @@ class VictorAgentAdapter:
         self._made_edit_tool_call = False
         # Served prompt identities are per-task evidence; carrying them across
         # tasks would credit one task's candidates with another task's outcome.
-        self._served_prompt_identities = {}
+        if self._prompt_observer is not None:
+            self._prompt_observer.reset()
         # Reset circuit breaker for new task
         self._tool_failures = {}
         self._tool_failure_counts = {}
@@ -1851,13 +1865,47 @@ class VictorAgentAdapter:
         """
         from victor.framework.agent import Agent
 
+        bound = config is not None and config.prompt_binding is not None
         agent = await Agent.create(
             profile=profile or session_config.agent_profile,
             session_config=session_config,
-            vertical=vertical,
+            vertical=_vertical_for_bound_run(vertical) if bound else vertical,
             enable_observability=enable_observability,
         )
-        return cls(agent.get_orchestrator(), config)
+        try:
+            return cls(agent.get_orchestrator(), config)
+        except Exception:
+            await agent.close()
+            raise
+
+    @classmethod
+    async def verify_prompt_bindings(
+        cls,
+        session_config: "SessionConfig",
+        bindings: Sequence["PromptOptimizationBinding"],
+        *,
+        profile: Optional[str] = None,
+        vertical: Optional[str] = None,
+    ) -> None:
+        """Check that every binding can be served, before any arm spends a token.
+
+        Builds one agent as an arm would, tries the bindings on it, and closes it.
+
+        Raises:
+            ValueError: Naming every binding that could not be served
+        """
+        from victor.framework.agent import Agent
+
+        agent = await Agent.create(
+            profile=profile or session_config.agent_profile,
+            session_config=session_config,
+            vertical=_vertical_for_bound_run(vertical),
+            enable_observability=False,
+        )
+        try:
+            cls(agent.get_orchestrator()).check_prompt_bindings(bindings)
+        finally:
+            await agent.close()
 
 
 def create_victor_agent_callback(

@@ -179,6 +179,12 @@ class EvolvedContentResolver:
 
         return results
 
+    def has_evolved_content(
+        self, section_name: str, provider: str = "", model: str = "", task_type: str = "default"
+    ) -> bool:
+        """Whether a section resolves to a candidate rather than its shipped text."""
+        return self.resolve_section(section_name, provider, model, task_type).is_evolved()
+
     def clear_cache(self) -> None:
         """Clear resolution cache.
 
@@ -246,6 +252,8 @@ class EvolvedContentResolver:
                                 "prompt_candidate_hash": payload.get("prompt_candidate_hash"),
                                 "strategy_name": payload.get("strategy_name"),
                                 "strategy_chain": payload.get("strategy_chain"),
+                                "content_source": payload.get("source"),
+                                "benchmark_passed": payload.get("benchmark_passed", False),
                             },
                         )
 

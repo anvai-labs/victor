@@ -566,3 +566,32 @@ def test_running_out_of_iterations_is_not_a_success(iteration, interrupted, reas
 
     assert (result.termination_reason, result.success) == (reason, success)
     assert ("paused" in result.metadata) is interrupted
+
+
+# 505 is past the graph's default limit of 500 visits to one node.
+@pytest.mark.parametrize("limit", [120, 505])
+async def test_a_long_run_stops_exactly_at_its_own_limit(limit):
+    evaluator = SimpleNamespace(
+        evaluate=AsyncMock(return_value=SimpleNamespace(decision="continue", score=0.5, reason=""))
+    )
+    executor = AgenticLoopGraphExecutor(execution_context=MagicMock(), max_iterations=limit)
+    executor.evaluator = evaluator
+    # The history of 505 turns takes seconds to copy and does not affect the limits.
+    executor.compiled._config.checkpoint.record_state_history = False
+
+    result = await executor.run("Help with code")
+
+    assert result.error is None
+    assert (result.termination_reason, result.iterations) == ("max_iterations", limit)
+    assert evaluator.evaluate.await_count == limit
+
+
+async def test_a_run_can_finish_after_more_than_100_iterations():
+    turns = [SimpleNamespace(decision="continue", score=0.5, reason="")] * 110
+    turns.append(SimpleNamespace(decision="complete", score=1.0, reason=""))
+    executor = AgenticLoopGraphExecutor(execution_context=MagicMock(), max_iterations=150)
+    executor.evaluator = SimpleNamespace(evaluate=AsyncMock(side_effect=turns))
+
+    result = await executor.run("Help with code")
+
+    assert (result.success, result.termination_reason, result.iterations) == (True, "complete", 111)

@@ -123,6 +123,12 @@ def write_as_one_unit(db: Any, statements: Callable[[], None], what: str) -> Non
         logger.warning("Could not write %s: %s", what, error)
 
 
+#: Value of the ``benchmark_passed`` column for a candidate approved by the exact paired
+#: test (FEP-0025). The rules before it stored 1, and most of what they approved proved
+#: nothing, so any other value is read as not approved. A new rule takes the next number.
+APPROVED_BY_PAIRED_TEST = 2
+
+
 class CandidateRepository:
     """Reads, writes, and deletes prompt candidates in the project database.
 
@@ -175,7 +181,7 @@ class CandidateRepository:
                     char_length=row[15] or 0,
                     benchmark_score=row[16] or 0.0,
                     benchmark_runs=row[17] or 0,
-                    benchmark_passed=bool(row[18]),
+                    benchmark_passed=row[18] == APPROVED_BY_PAIRED_TEST,
                     is_active=bool(row[19]),
                     strategy_name=row[20] or "gepa",
                     strategy_chain=row[21] or row[20] or "gepa",
@@ -233,7 +239,7 @@ class CandidateRepository:
             candidate.char_length or len(candidate.text),
             candidate.benchmark_score,
             candidate.benchmark_runs,
-            int(candidate.benchmark_passed),
+            APPROVED_BY_PAIRED_TEST if candidate.benchmark_passed else 0,
             int(candidate.is_active),
             candidate.strategy_name,
             candidate.strategy_chain,
