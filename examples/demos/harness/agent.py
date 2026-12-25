@@ -1,20 +1,16 @@
-"""Single-agent runs on the real framework runtime, plus guarded local execution.
+"""Single-agent runs on the real framework runtime.
 
 ``FrameworkAgent`` is a ``VictorClient`` bound to one operational mode and tool
 list inside a sandbox directory. ``ReferenceAgent`` replaces the model offline
 with a deterministic solver, so oracles can be tested without a key.
 
-The model never gets a shell. When a demo needs code executed, the agent
-writes a file and the operator side of the harness runs it under an import
-allow-list and a time limit, then hands the output back.
+The model never gets a shell. When a demo needs code executed, the agent writes a
+file and ``execution.py`` runs it guarded, then the harness hands the output back.
 """
 
 from __future__ import annotations
 
 import os
-import re
-import subprocess
-import sys
 import time
 import uuid
 from collections.abc import Callable, Iterable
@@ -24,23 +20,6 @@ from typing import Any
 
 from victor.observability.run_source import RunSource, tagged_source
 
-ALLOWED_IMPORTS = frozenset(
-    {
-        "csv",
-        "math",
-        "statistics",
-        "json",
-        "random",
-        "collections",
-        "itertools",
-        "functools",
-        "decimal",
-        "datetime",
-        "re",
-    }
-)
-_IMPORT = re.compile(r"^\s*(?:import|from)\s+([\w.]+)", re.M)
-_DYNAMIC_IMPORT = re.compile(r"\b__import__\s*\(|\bimportlib\b|\bexec\s*\(|\beval\s*\(")
 Outcome = str  # "succeeded" | "failed" | "cancelled" | "unknown"
 # A saved profile that already says "connect directly" with the right context window and
 # budget. When it exists the runtime uses it as the base profile instead of cloning the
@@ -297,48 +276,3 @@ def workspace_hashes(
             continue
         hashes[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     return hashes
-
-
-def run_python(script: Path, *, timeout: int = 20) -> tuple[int, str]:
-    """Run ``script`` locally with no network-capable imports; return (exit code, output)."""
-    script = script.resolve()
-    source = script.read_text(encoding="utf-8")
-    refused = sorted(
-        {match.group(1).split(".")[0] for match in _IMPORT.finditer(source)} - ALLOWED_IMPORTS
-    )
-    if _DYNAMIC_IMPORT.search(source):
-        refused.append("dynamic import or exec/eval")
-    if refused:
-        return 1, f"Guarded execution refused import(s): {', '.join(refused)}."
-    completed = subprocess.run(
-        [sys.executable, str(script)],
-        cwd=script.parent,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        env={
-            "PATH": os.defpath,
-            "HOME": str(script.parent),
-            "PYTHONHASHSEED": "0",
-            "PYTHONDONTWRITEBYTECODE": "1",
-        },
-    )
-    return completed.returncode, (completed.stdout + completed.stderr)[-4000:]
-
-
-def run_pytest(sandbox: Path, test_content: str, *, timeout: int = 60) -> tuple[int, str]:
-    """Copy hidden tests into ``sandbox``, run them there; return (exit code, output)."""
-    hidden = sandbox / "test_hidden.py"
-    hidden.write_text(test_content, encoding="utf-8")
-    try:
-        completed = subprocess.run(
-            [sys.executable, "-m", "pytest", "test_hidden.py", "-q", "-p", "no:cacheprovider"],
-            cwd=sandbox,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env={**os.environ, "PYTHONPATH": str(sandbox), "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-    finally:
-        hidden.unlink(missing_ok=True)
-    return completed.returncode, completed.stdout[-2000:]

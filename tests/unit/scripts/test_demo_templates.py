@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from examples.demos import BY_FORMATION, DEMOS, VARIANTS, catalogue
-from examples.demos.harness.agent import run_python
+from examples.demos.harness.execution import run_python
 from examples.demos.harness.model import ContractError, LiveModel, ScriptedModel, parse_json
 from examples.demos.harness.runner import run_demo
 from victor.teams import TeamFormation

@@ -25,8 +25,9 @@ file in place: the workspace must be byte-identical afterwards.
 hidden suite of 18 tests is the judge.
 
 **Run.** Plan mode with `read` produces a numbered plan. Build mode with `read`,
-`edit`, `write` implements `schedutil.py`. The harness copies the hidden tests into the
-sandbox, runs pytest, and removes them.
+`edit`, `write` implements `schedutil.py`. The harness runs the hidden tests in a private
+directory; the module answers from a [guarded process](index.md#model-written-code) and never
+sees them.
 
 **Checks.** The plan covers both functions and invalid input; plan mode changed no files;
 build touched only `schedutil.py`; the hidden tests pass.
@@ -39,7 +40,7 @@ build touched only `schedutil.py`; the hidden tests pass.
 is statistically significant and whether to ship.
 
 **Run.** Build mode with `read` and `write` writes `analyze.py` (two-proportion z-test).
-The harness runs it under the import allow-list and returns the output; a second turn
+The harness runs it [guarded](index.md#model-written-code) and returns the output; a second turn
 answers with a p-value, a significance flag and a decision.
 
 **Checks.** The script ran; the p-value is within 0.05 of the reference; significance and

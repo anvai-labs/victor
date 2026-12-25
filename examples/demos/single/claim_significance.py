@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ..harness.agent import ToolCall, run_python
+from ..harness.agent import ToolCall
+from ..harness.execution import allowed_modules, run_python
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import AB_TESTS
 
@@ -41,7 +42,7 @@ class ClaimSignificance(DemoBase):
             f"events.csv has visitor_id, variant (A or B) and converted (0/1) for an A/B test. "
             f"Marketing says B lifted conversion by about {lift}% relative. Write analyze.py that "
             "runs a two-proportion z-test (A vs B) and prints one JSON line with p_value and "
-            "significant at alpha 0.05. Use only the Python standard library. Reply DONE."
+            f"significant at alpha 0.05. {allowed_modules()} Reply DONE."
         )
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:

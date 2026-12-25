@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ..harness.agent import ToolCall, run_pytest, workspace_hashes
+from ..harness.agent import ToolCall, workspace_hashes
+from ..harness.execution import allowed_modules, run_pytest
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import (
     SCHEDUTIL_HIDDEN_TESTS,
@@ -14,13 +15,14 @@ from ..harness.world import (
     SCHEDUTIL_STUB,
 )
 
-TASK = """Feature request for schedutil.py:
+TASK = f"""Feature request for schedutil.py:
 - parse_duration(text) -> seconds. Units d, h, m, s may repeat in any order ("1h 30m" = 90,
   "1m 30s" = 90). A bare number means minutes ("10" = 600). Raise ValueError for empty,
   malformed, negative or zero input.
 - validate_cron(expr) -> bool for a five-field expression. Ranges: minute 0-59, hour 0-23,
   day 1-31, month 1-12, weekday 0-6. Steps such as "*/5" are allowed. Anything else is False.
 The public tests in test_schedutil_public.py must keep passing. Hidden tests cover edge cases.
+{allowed_modules()}
 """
 
 

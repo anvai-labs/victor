@@ -14,6 +14,7 @@ from pathlib import Path
 import sys
 
 from . import DEMOS
+from .harness.execution import isolation
 from .harness.model import DEFAULT_ENDPOINT, DEFAULT_MODEL, DirectModel, LiveModel
 from .harness.runner import print_summary, run_demo, summary
 
@@ -67,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"model: {model.label}")
     else:
         print("model: scripted (no model, no key) — proves harness, contracts and oracles only")
+
+    print(f"model-written code: {isolation()}")
 
     async def run_all() -> list:
         evidence = []

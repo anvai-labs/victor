@@ -17,6 +17,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   whether a task is complete now follows that record: changing the flag during a run affects
   the next run, not the current one (FEP-0052).
 
+### Security
+
+- The demos no longer run model-written code with your environment, so exported API keys are
+  out of its reach. The code runs in its own process behind a real import check, and in a
+  `bwrap` sandbox without network where that works. Hidden tests are judged from outside that
+  process, so patching pytest no longer passes them. `docs/demos` says what is missing
+  without `bwrap`.
+
 ### Fixed
 
 - `victor graph impact --type forward` lists what depends on the target, as documented and as

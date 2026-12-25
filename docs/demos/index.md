@@ -55,6 +55,28 @@ demos always run the full framework runtime.
 Reasoning tokens count against a reply's budget on this route, so every call gives the
 model a generous `max_tokens` and an empty reply is a contract failure, never a pass.
 
+## Model-written code
+
+Two demos run Python that the model wrote: `single-claim-significance` and
+`single-plan-build-hidden-tests`. Both go through `harness/execution.py`, and the prompt lists
+the modules the code may import. The header of a run says which protection applies:
+
+| Protection | With `bwrap` | Without it |
+| --- | --- | --- |
+| Syntax check: no other imports, no `eval` or `exec`, none of the usual attribute routes to other modules | yes | yes |
+| Own process with an empty environment, so exported API keys are not in it | yes | yes |
+| Audit hook: refuses files outside the workspace, sockets and child processes | yes | yes |
+| Own namespaces: no network at all, and only the workspace and a read-only Python are visible | yes | **no** |
+
+Only the last row is a sandbox. It needs Linux, the `bubblewrap` package and permission to
+create user namespaces. Without it, the other rows stop mistakes and the known tricks, but
+code written to escape Python could still read your files and use the network as you. Do not
+run the live demos with an untrusted model on such a machine.
+
+The hidden tests never share a process or a directory with the code they judge. Pytest runs
+beside a stand-in for `schedutil.py` that forwards each call to the guarded process and gets
+plain values back, so patching pytest or printing "19 passed" changes nothing.
+
 ## What a pass means, and what it does not
 
 A scripted pass means the harness, the member contracts and the oracles are wired
@@ -205,10 +227,8 @@ refuses the rest of the run. Victor declares `anyio>=4.4.0`; check with
   handoff, voting, delegation and pausing.
 - **Contracts are explicit.** A live member must answer in the JSON the formation expects;
   a reply that breaks the contract is a failed member, never a silently empty one.
-- **No shell for the model.** When a demo needs code executed, the agent writes a file
-  and the operator side of the harness runs it under an import allow-list (static imports
-  plus a refusal of dynamic imports, `exec` and `eval`) and a time limit, then hands the
-  output back. It is a demo guard, not a sandbox: `open()` is a builtin, so it does not stop
-  file reads or writes.
+- **No shell for the model.** When a demo needs code executed, the agent writes a file, the
+  harness runs it guarded and with a time limit, then hands the output back. See
+  [Model-written code](#model-written-code).
 - **Scripted replies may react to the prompt.** A canned reply can be a callable of the
   prompt, so offline runs can mirror a model whose answer depends on the evidence.
