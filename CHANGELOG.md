@@ -73,6 +73,41 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   100, such as `--max-iterations 150` in an interactive chat, now works.
 - Whether an uncertain change of conversation stage may ask the edge model is decided when a
   session starts or is resumed. Changing `use_edge_model` during a session no longer affects it.
+- `victor benchmark run-prompt-suite` compares the prompts it names. A bound candidate is now
+  in every request once and the shipped text of its section is not; before, the shipped text
+  was sent and the result was credited to the candidate. Binding works with prompt
+  optimization off, and starts no learning. Every candidate is checked before the first arm
+  runs, so one that is unknown, or whose section the provider's prompt does not have, costs
+  no tokens.
+- Evaluation artifacts name only the prompt candidates seen in a request. A bound candidate
+  that was not sent is recorded as "bound, not served", the suite verdict is
+  `RED_NOT_SERVED`, and nothing is recorded for the candidate. Older artifacts that name a
+  candidate only because it was configured are no longer counted as evidence.
+- `victor benchmark run-prompt-suite --start-task N` skipped N more tasks for each arm. Every
+  arm now runs the same tasks, and arms that ran different ones are not compared
+  (`RED_DIFFERENT_TASKS`). A task that timed out during setup no longer reports the prompt and
+  metrics of the task before it. A stored candidate whose text was edited is refused.
+- Prompt candidates are rewarded only by an independent check (an oracle, hidden tests or a
+  benchmark verifier) of a run that was sent their text. The agent's score for its own turn is
+  kept as a diagnostic, and ending a chat no longer rewards a candidate (FEP-0017).
+- With prompt optimization on, a chat uses only candidates that a benchmark suite approved.
+  It used to try unmeasured ones in a share of sessions. `exploration_enabled` and
+  `exploration_epsilon` still load and have no effect.
+- Approvals made before this release are not trusted, because the rule behind them let useless
+  candidates through. Such a candidate is not served until it is measured again.
+- A candidate loses its approval when a later suite with a baseline shows it to be worse than
+  the shipped prompt by the same test.
+- An error, a broken environment, a rate limit or a failed model request is not a verdict on a
+  prompt. Such tasks are left out of a comparison, and a win must hold even if the candidate
+  had lost all of them. A task whose provider failed used to count as failed tests.
+- `--parallel` above 1 is refused for a run bound to a prompt candidate, because its tasks
+  share one agent and their records could mix.
+- The candidate evolved after a benchmark run no longer starts with that run's results. No
+  task of the run was sent its text.
+- A prompt candidate is approved only when it beats the shipped prompt by an exact paired test
+  at a one-sided 5% level, shared among the candidates of the suite. The previous rule approved
+  more than one useless candidate in ten. A suite without `--include-baseline` approves nothing,
+  and `--min-approval-pass-rate` no longer has an effect.
 
 ## [0.36.0] - Source candidate, 2026-12-24
 

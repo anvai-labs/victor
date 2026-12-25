@@ -21,6 +21,7 @@ standardized benchmarks like SWE-bench, HumanEval, etc.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -57,6 +58,7 @@ from victor.evaluation.runtime_feedback import (
     build_runtime_evaluation_feedback_payload,
     derive_runtime_evaluation_feedback,
 )
+from victor.evaluation.prompt_serving import prompt_serving_problem, served_bound_prompt
 from victor.evaluation.services import (
     materialize_validated_session_truth_service,
     ValidatedSessionTruthServiceProtocol,
@@ -90,6 +92,15 @@ class PromptCandidateEvaluationRun:
     label: str
 
 
+#: How often a candidate no better than the shipped prompt may be approved.
+APPROVAL_LEVEL = 0.05
+
+
+def _fair_coin_tail(wins: int, tosses: int) -> float:
+    """Probability of at least ``wins`` heads in ``tosses`` tosses of a fair coin."""
+    return sum(math.comb(tosses, i) for i in range(wins, tosses + 1)) / 2**tosses
+
+
 @dataclass(frozen=True)
 class PairedContrast:
     """One variant measured against the baseline on the *same* tasks.
@@ -112,6 +123,8 @@ class PairedContrast:
     baseline_only_pass: int
     both_pass: int
     both_fail: int
+    #: Tasks left out because one arm or both gave no verdict on them.
+    omitted: int = 0
 
     @property
     def discordant(self) -> int:
@@ -122,27 +135,6 @@ class PairedContrast:
     def effect(self) -> int:
         """Net tasks the variant gained. Negative means it lost ground."""
         return self.variant_only_pass - self.baseline_only_pass
-
-    @property
-    def noise_floor(self) -> float:
-        """How large a lead a fair coin would produce on this many disagreements.
-
-        Under the null the variant wins each discordant task with probability
-        one half, so the effect has mean zero and standard deviation
-        ``sqrt(discordant)``. A lead smaller than that is indistinguishable from
-        chance however many tasks were run.
-
-        This is why "positive effect over enough disagreements" was not a
-        sufficient gate: a candidate cleared it at 8 versus 6 — an effect of two
-        against a noise floor of 3.7, which the exact test scored p=0.79. The
-        floor scales with the evidence, so more tasks demand a bigger lead in
-        absolute terms while making a genuine one easier to reach.
-        """
-        return math.sqrt(self.discordant)
-
-    def beats_noise(self) -> bool:
-        """True when the lead exceeds what chance alone would produce."""
-        return self.effect >= self.noise_floor and self.effect > 0
 
     @property
     def mcnemar_p(self) -> float:
@@ -157,8 +149,44 @@ class PairedContrast:
         if n == 0:
             return 1.0
         extreme = max(self.variant_only_pass, self.baseline_only_pass)
-        tail = sum(math.comb(n, i) for i in range(extreme, n + 1)) / (2**n)
-        return min(1.0, 2.0 * tail)
+        return min(1.0, 2.0 * _fair_coin_tail(extreme, n))
+
+    @property
+    def one_sided_p(self) -> float:
+        """Chance that a variant no better than the baseline wins at least this often.
+
+        If the variant is no better, it wins each task the arms disagree on with
+        probability at most one half, so this is an exact upper bound for any
+        number of tasks. Being worse is never evidence for the variant.
+        """
+        return _fair_coin_tail(self.variant_only_pass, self.discordant)
+
+    @property
+    def worst_case_p(self) -> float:
+        """``one_sided_p`` if the variant had lost every omitted task.
+
+        Tasks are not left out at random: a prompt that makes an agent run into
+        rate limits or errors would drop its own losses. Counting them against
+        the variant means no pattern of missing tasks can produce a win.
+        """
+        return _fair_coin_tail(self.variant_only_pass, self.discordant + self.omitted)
+
+    def loses_to_baseline(self, level: float = APPROVAL_LEVEL) -> bool:
+        """Whether the variant is worse, by the same test in the other direction.
+
+        Judged on the pairs that have a verdict. Withdrawing an approval on them
+        only puts the shipped prompt back.
+        """
+        return _fair_coin_tail(self.baseline_only_pass, self.discordant) <= level
+
+    def beats_baseline(self, level: float = APPROVAL_LEVEL) -> bool:
+        """Whether the variant is better by the exact paired test at ``level``.
+
+        The win must hold even if every omitted task had been a loss.
+        A useless variant passes with probability at most ``level``. The rule this
+        replaces, a lead of one standard deviation, let 11-25% through.
+        """
+        return self.worst_case_p <= level
 
     @classmethod
     def from_results(
@@ -200,15 +228,17 @@ class PairedContrast:
             baseline_only_pass=counts["bb"],
             both_pass=counts["both"],
             both_fail=counts["neither"],
+            omitted=len(_task_ids(baseline) | _task_ids(variant)) - len(shared),
         )
 
     def summary(self) -> str:
         """One line for the CLI: the effect, the split it rests on, and the p."""
         sign = "+" if self.effect >= 0 else ""
+        omitted = f", {self.omitted} omitted, p={self.worst_case_p:.3f} if lost"
         return (
             f"{sign}{self.effect}/{self.n_paired} "
             f"(disc {self.variant_only_pass}/{self.baseline_only_pass}, "
-            f"p={self.mcnemar_p:.2f})"
+            f"one-sided p={self.one_sided_p:.3f}{omitted if self.omitted else ''})"
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -221,19 +251,43 @@ class PairedContrast:
             "discordant": self.discordant,
             "effect": self.effect,
             "mcnemar_p": self.mcnemar_p,
+            "one_sided_p": self.one_sided_p,
+            "omitted": self.omitted,
+            "worst_case_p": self.worst_case_p,
         }
 
 
-def was_throttled(task: Any) -> bool:
-    """True when this task failed because the provider refused, not the prompt.
+def refuse_parallel_bound_run(config: EvaluationConfig) -> None:
+    """Refuse to run the tasks of a bound prompt candidate at the same time.
 
-    A task the agent never got a model response for says nothing about the
-    prompt under test. Left in, it reads as a failure caused by the candidate.
+    The tasks share one agent, whose record of its requests could then credit one
+    task with what another one sent.
+
+    Raises:
+        ValueError: If a candidate is bound and more than one task would run at once
+    """
+    if getattr(config, "prompt_candidate_hash", None) and config.parallel_tasks > 1:
+        raise ValueError(
+            f"A run bound to a prompt candidate cannot use --parallel {config.parallel_tasks}: "
+            "its tasks share one agent, so what each of them was sent could not be told apart. "
+            "Run it with --parallel 1."
+        )
+
+
+def was_throttled(task: Any) -> bool:
+    """True when this task may have failed because of the provider, not the prompt.
+
+    A task whose model request was refused or failed says nothing about the prompt
+    under test. The agent ends such a turn normally, so its unfinished work would
+    read as a failure caused by the prompt. A failure that a retry got over counts
+    as well: nothing shows that the rest of the task was unaffected.
     """
     from victor.framework.rl.mutator_rotation import is_rate_limit
 
     if getattr(task, "status", None) == TaskStatus.PASSED:
         return False
+    if (getattr(task, "metadata", None) or {}).get("failed_requests"):
+        return True
     haystack = " ".join(
         str(part)
         for part in (
@@ -245,10 +299,34 @@ def was_throttled(task: Any) -> bool:
     return is_rate_limit(haystack)
 
 
+def gave_verdict(task: Any) -> bool:
+    """Whether a task ended in a verdict on the agent's work.
+
+    An error, a failed environment or a refusing provider says nothing about the
+    prompt. Running out of time does: the prompt decides how the agent spends it.
+    """
+    status = getattr(task, "status", None)
+    if status == TaskStatus.PASSED:
+        return True
+    return (
+        status in (TaskStatus.FAILED, TaskStatus.TIMEOUT)
+        and getattr(task, "failure_category", None) != BenchmarkFailureCategory.ENVIRONMENT_ERROR
+        and not was_throttled(task)
+    )
+
+
+def _task_ids(result: Any) -> set[str]:
+    return {
+        task.task_id
+        for task in getattr(result, "task_results", []) or []
+        if getattr(task, "task_id", "")
+    }
+
+
 def _passed_by_task(result: "EvaluationResult") -> dict[str, bool]:
     """Map task id to whether it passed, for one arm.
 
-    Throttled tasks are omitted, which drops the whole pair — a task only
+    Tasks without a verdict are omitted, which drops the whole pair — a task only
     counts when *both* arms got a real attempt at it. Running three arms back to
     back exhausted one provider's quota and the last arm recorded 0/24 in 128
     seconds: ten explicit 429s and an agent that never received a response. That
@@ -256,13 +334,20 @@ def _passed_by_task(result: "EvaluationResult") -> dict[str, bool]:
     the same defect as the mutator's invisible 429 — a quota failure wearing the
     costume of a quality signal.
 
+    A task of a bound arm is likewise omitted when its requests did not show the
+    bound prompt, for instance because the agent failed before sending one.
+
     Later results win on duplicate ids: a resumed run appends rather than
     replaces, so the last attempt is the one that counts.
     """
+    config = getattr(result, "config", None)
+    bound = bool(getattr(config, "prompt_candidate_hash", None))
     return {
         task.task_id: task.status == TaskStatus.PASSED
         for task in getattr(result, "task_results", []) or []
-        if getattr(task, "task_id", "") and not was_throttled(task)
+        if getattr(task, "task_id", "")
+        and gave_verdict(task)
+        and (not bound or served_bound_prompt(task, config))
     }
 
 
@@ -274,11 +359,17 @@ class PromptCandidateEvaluationSuiteResult:
     runs: list[PromptCandidateEvaluationRun]
 
     def best_run(self) -> Optional[PromptCandidateEvaluationRun]:
-        """Return the strongest run by pass rate, then task count, then shortest duration."""
-        if not self.runs:
+        """Return the strongest run by pass rate, then task count, then shortest duration.
+
+        A run that did not serve its candidate is not a run of that candidate.
+        """
+        served = [
+            run for run in self.runs if prompt_serving_problem(run.result, run.config) is None
+        ]
+        if not served:
             return None
         return max(
-            self.runs,
+            served,
             key=lambda run: (
                 run.result.pass_rate,
                 run.result.total_tasks,
@@ -300,6 +391,7 @@ class PromptCandidateEvaluationSuiteResult:
                     "provider": run.config.provider,
                     "prompt_candidate_hash": run.config.prompt_candidate_hash,
                     "section_name": run.config.prompt_section_name,
+                    "serving_problem": prompt_serving_problem(run.result, run.config),
                     "metrics": run.result.get_metrics(),
                     # Per-task outcomes, not just the aggregate. A paired
                     # contrast needs to know *which* tasks each arm passed;
@@ -1275,6 +1367,7 @@ class EvaluationHarness:
             run_source_scope(RunSource.BENCHMARK),
             durable_evaluation_conversations(),
         ):
+            refuse_parallel_bound_run(config)
             return await self._run_evaluation(
                 config,
                 runner,
@@ -1402,10 +1495,14 @@ class EvaluationHarness:
         saved artifacts, and reported metrics attributable to one exact prompt
         section/candidate pair.
         """
-        runs: list[PromptCandidateEvaluationRun] = []
+        # Every arm is set up first, so one that cannot be fails before any is run.
+        arms = []
         for spec in candidate_specs:
             config = bind_prompt_candidate_evaluation_config(base_config, spec)
-            callback = agent_callback_factory(spec, config)
+            arms.append((spec, config, agent_callback_factory(spec, config)))
+
+        runs: list[PromptCandidateEvaluationRun] = []
+        for spec, config, callback in arms:
             result = await self.run_evaluation(
                 config=config,
                 agent_callback=callback,
@@ -1638,6 +1735,12 @@ class EvaluationHarness:
         prompt_identities = payload.get("prompt_identities")
         if prompt_identities:
             task_result.metadata["prompt_identities"] = list(prompt_identities)
+        prompt_binding = payload.get("prompt_binding")
+        if prompt_binding:
+            task_result.metadata["prompt_binding"] = dict(prompt_binding)
+        failed_requests = int(payload.get("failed_requests", 0) or 0)
+        if failed_requests:
+            task_result.metadata["failed_requests"] = failed_requests
 
         topology_events = payload.get("topology_events")
         if topology_events:
@@ -1677,6 +1780,10 @@ class EvaluationHarness:
             status=TaskStatus.RUNNING,
             start_time=start_time,
         )
+
+        # What an earlier task left behind would be read as this task's own record.
+        with contextlib.suppress(AttributeError):
+            agent_callback._partial_data = None
 
         try:
             # Run agent with timeout
@@ -1954,6 +2061,7 @@ class EvaluationHarness:
         data = {
             "config": result.config.to_artifact_config(),
             "observed_prompt_identities": _collect_observed_prompt_identities(result),
+            "prompt_serving_problem": prompt_serving_problem(result),
             "summary": summary,
             "runtime_evaluation_feedback": runtime_feedback_payload,
             "experiment_memory": experiment_memory.to_dict(),

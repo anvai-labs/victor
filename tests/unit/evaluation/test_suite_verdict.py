@@ -30,11 +30,18 @@ outcomes, and both are unambiguous.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
+
+from victor.evaluation.protocol import TaskResult, TaskStatus
 from victor.evaluation.suite_verdict import (
     ArmValidity,
     SuiteVerdict,
     classify_suite_verdict,
+    verdict_from_sync,
 )
+from victor.framework.rl.learners.prompt_optimizer import PromptOptimizerLearner
 
 
 def _arms(*providers: str, total: int = 60, throttled: int = 0) -> list[ArmValidity]:
@@ -146,3 +153,58 @@ class TestPrecedenceOrder:
             min_tasks=60,
         )
         assert verdict is SuiteVerdict.RED_CROSS_PROVIDER
+
+
+class TestAnArmThatDidNotServeItsPrompt:
+    def test_it_is_invalid_and_not_a_loss(self):
+        arms = _arms("deepseek", "deepseek")
+        arms[1] = ArmValidity("cand", "deepseek", 60, 0, serving_problem="bound, not served on t1")
+        verdict, reason = classify_suite_verdict(
+            arms, has_baseline=True, best_recorded=True, approved=True, min_tasks=60
+        )
+        assert verdict is SuiteVerdict.RED_NOT_SERVED
+        assert "bound, not served on t1" in reason
+
+
+class TestArmsThatRanDifferentTasks:
+    """A lead over whichever tasks happened to be shared is not a comparison."""
+
+    @staticmethod
+    def _run(candidate_hash, *task_ids):
+        config = SimpleNamespace(
+            prompt_candidate_hash=candidate_hash, prompt_section_name="A", provider="zai"
+        )
+        served = {"status": "served", "prompt_candidate_hash": candidate_hash, "section_name": "A"}
+        tasks = [
+            TaskResult(
+                task_id=t, status=TaskStatus.PASSED, metadata={"prompt_binding": dict(served)}
+            )
+            for t in task_ids
+        ]
+        return SimpleNamespace(
+            label=candidate_hash,
+            config=config,
+            result=SimpleNamespace(config=config, task_results=tasks),
+        )
+
+    @pytest.mark.parametrize(
+        "tasks, verdict",
+        [
+            (("t2", "t3"), SuiteVerdict.GREEN),
+            (("t3", "t4"), SuiteVerdict.RED_DIFFERENT_TASKS),
+        ],
+    )
+    def test_the_verdict_names_it(self, tasks, verdict):
+        suite = SimpleNamespace(
+            runs=[self._run("__baseline__", "t2", "t3"), self._run("c", *tasks)]
+        )
+        sync = SimpleNamespace(
+            decisions=[SimpleNamespace(rank=1, recorded=True)], approved_prompt_candidate_hash="c"
+        )
+        assert verdict_from_sync(suite, sync, min_tasks=2)[0] is verdict
+
+    def test_such_arms_are_not_paired(self):
+        pair = PromptOptimizerLearner._paired_contrast
+        baseline = self._run("__baseline__", "t2", "t3")
+        assert pair(baseline, self._run("c", "t2", "t3")).n_paired == 2
+        assert pair(baseline, self._run("c", "t3")) is None

@@ -18,6 +18,7 @@ from victor.evaluation.protocol import (
     TaskResult,
     is_browser_task_benchmark,
 )
+from victor.evaluation.prompt_serving import served_bound_prompt
 from victor.evaluation.runtime_feedback import (
     build_browser_validated_session_feedback_payload,
     build_deep_research_validated_session_feedback_payload,
@@ -98,7 +99,9 @@ def _session_feedback_input(
         "benchmark": config.benchmark.value,
         "provider": config.provider,
         "model": config.model,
-        "prompt_candidate_hash": config.prompt_candidate_hash,
+        "prompt_candidate_hash": (
+            config.prompt_candidate_hash if served_bound_prompt(task_result, config) else None
+        ),
         "section_name": config.prompt_section_name,
         "prompt_section_name": config.prompt_section_name,
         "dataset_metadata": dict(config.dataset_metadata),
@@ -117,13 +120,15 @@ def _artifact_record_from_task_result(
     config = context.config
     if task_result is None or config is None:
         return None
+    # Named only when this task's requests carried it, not because it was configured.
+    served = served_bound_prompt(task_result, config)
     topology_summary = summarize_topology_feedback(task_result)
     return {
         "task_id": task_result.task_id,
         "benchmark": config.benchmark.value,
         "provider": config.provider,
         "model": config.model,
-        "prompt_candidate_hash": config.prompt_candidate_hash,
+        "prompt_candidate_hash": config.prompt_candidate_hash if served else None,
         "section_name": config.prompt_section_name,
         "prompt_section_name": config.prompt_section_name,
         "runtime_evaluation_feedback": dict(payload),

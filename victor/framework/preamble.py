@@ -370,7 +370,10 @@ class PreambleManager:
             from victor.agent.evolved_content_resolver import EvolvedContentResolver
             from victor.agent.optimization_injector import OptimizationInjector
 
-            resolver = EvolvedContentResolver(optimization_injector=OptimizationInjector())
+            injector = getattr(self._prompt_builder, "_optimization_injector", None)
+            resolver = EvolvedContentResolver(
+                optimization_injector=injector or OptimizationInjector()
+            )
             return resolver.has_evolved_content(name)
         except ImportError:
             return False

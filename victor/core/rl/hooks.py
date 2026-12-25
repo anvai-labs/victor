@@ -138,8 +138,9 @@ class RLEventType(str, Enum):
     PROMPT_CANDIDATE_USED = "prompt_candidate_used"
     """An evolved prompt candidate was served for a turn and its outcome is known.
     Carries the served candidate identity (prompt_section, prompt_candidate_hash)
-    + the turn's completion score, so prompt_optimizer can update the candidate's
-    Thompson posterior. Triggers: prompt_optimizer"""
+    + the turn's completion score, which is stored as a diagnostic. The candidate is
+    rewarded only when the event also carries a ``verdict_source`` that
+    prompt_optimizer accepts. Triggers: prompt_optimizer"""
 
 
 # --- Outcome category taxonomy (FEP-0046) -----------------------------------

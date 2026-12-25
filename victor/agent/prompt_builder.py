@@ -49,6 +49,8 @@ from victor.agent.prompting.document import PromptBlock, PromptDocument
 from victor.tools.core_tool_aliases import canonicalize_core_tool_name
 
 if TYPE_CHECKING:
+    from victor.agent.evolved_content_resolver import ResolvedContent
+    from victor.agent.optimization_injector import OptimizationInjector
     from victor.agent.query_classifier import QueryClassification
     from victor.framework.enrichment import (
         PromptEnrichmentService,
@@ -167,6 +169,7 @@ class SystemPromptBuilder:
         provider_has_kv_cache: bool = False,
         system_prompt_strategy: str = "static",
         llm_decision_service: Optional[Any] = None,
+        optimization_injector: Optional["OptimizationInjector"] = None,
     ):
         """Initialize the prompt builder.
 
@@ -193,6 +196,8 @@ class SystemPromptBuilder:
                 - 'dynamic': Rebuild per-turn based on context/tool calls
                 - 'hybrid': Static for API providers, dynamic for local providers
             llm_decision_service: Optional LLM decision service for edge model decisions
+            optimization_injector: The agent's own injector. A builder used without an
+                agent makes one for itself.
         """
         # Handle both string and ProviderSettings object for provider_name
         # (backward compatibility with settings refactor)
@@ -244,6 +249,7 @@ class SystemPromptBuilder:
         self._custom_prompt: Optional[str] = None
         self._cached_prompt: Optional[str] = None
         self._cache_key: Optional[str] = None
+        self._optimization_injector = optimization_injector
         self._evolved_content_resolver: Any = None
 
     @staticmethod
@@ -947,7 +953,11 @@ class SystemPromptBuilder:
         all_sections = baseline_sections | optional_sections
 
         service = getattr(self, "_llm_decision_service", None)
-        if service is None:
+        injector = getattr(self, "_optimization_injector", None)
+        if injector is not None and injector.has_prompt_bindings():
+            # A bound run compares two prompts, so a model must not pick its sections.
+            service = None
+        elif service is None:
             service = self._resolve_llm_decision_service()
             self._llm_decision_service = service
         if service is not None:
@@ -1029,7 +1039,7 @@ class SystemPromptBuilder:
         hints = self.tool_adapter.get_system_prompt_hints() if self.tool_adapter else None
 
         if hints:
-            return f"{base_prompt}\n\n{hints}\n\n{GROUNDING_RULES}"
+            return f"{base_prompt}\n\n{hints}\n\n{self._grounding_rules()}"
 
         # For providers with robust native tool calling, use minimal prompt
         caps = self.capabilities or (
@@ -1044,10 +1054,10 @@ class SystemPromptBuilder:
                 "3. For modification tasks: use write or edit "
                 "after understanding context.\n"
                 "4. Provide clear, working solutions.\n\n"
-                f"{GROUNDING_RULES}"
+                f"{self._grounding_rules()}"
             )
 
-        return f"{base_prompt}\n\n{GROUNDING_RULES}"
+        return f"{base_prompt}\n\n{self._grounding_rules()}"
 
     def _build_for_provider(self) -> str:
         """Build an appropriate system prompt based on the provider type.
@@ -1099,7 +1109,7 @@ class SystemPromptBuilder:
             "5. Always cite specific file paths and line numbers when referencing code.\n"
             "6. You may call multiple tools in parallel when they are independent.\n\n"
             f"{self._resolve_optional_prompt_section('PARALLEL_READ_GUIDANCE', PARALLEL_READ_GUIDANCE)}\n\n"
-            f"{GROUNDING_RULES}"
+            f"{self._grounding_rules()}"
         )
 
     def _build_google_prompt(self) -> str:
@@ -1124,7 +1134,7 @@ class SystemPromptBuilder:
             "• For call-graph questions, use graph(mode='callers'|'callees'|'trace')\n"
             "• Actions: Execute fully, report results\n\n"
             f"{self._resolve_optional_prompt_section('PARALLEL_READ_GUIDANCE', PARALLEL_READ_GUIDANCE)}\n\n"
-            f"{GROUNDING_RULES}"
+            f"{self._grounding_rules()}"
         )
 
     def _build_deepseek_prompt(self) -> str:
@@ -1169,6 +1179,30 @@ class SystemPromptBuilder:
             f"{self._resolve_optional_prompt_section('GROUNDING_RULES_EXTENDED', GROUNDING_RULES_EXTENDED)}"
         )
 
+    def set_optimization_injector(self, injector: "OptimizationInjector") -> None:
+        """Share the agent's injector, so both prompt surfaces serve the same candidate."""
+        self._optimization_injector = injector
+        self.reset_evolved_content()
+
+    def reset_evolved_content(self) -> None:
+        """Forget resolved sections, so the next build asks the injector again."""
+        self._evolved_content_resolver = None
+        self.invalidate_cache()
+
+    def _grounding_rules(self) -> str:
+        """Resolve the grounding rules, which close every provider's base prompt.
+
+        They were always the shipped text here. A candidate replaces them only when it is
+        bound or has passed a benchmark, so this adds no route for an unmeasured one.
+        """
+        resolved = self._resolve_section("GROUNDING_RULES", GROUNDING_RULES)
+        if resolved is None or not resolved.is_evolved():
+            return GROUNDING_RULES
+        trusted = resolved.metadata.get("content_source") in {"bound_candidate", "baseline"}
+        if trusted or resolved.metadata.get("benchmark_passed"):
+            return resolved.text or GROUNDING_RULES
+        return GROUNDING_RULES
+
     def _get_evolved_content_resolver(self) -> Any:
         """Lazily create the scoped evolved-content resolver."""
         if self._evolved_content_resolver is not None:
@@ -1178,8 +1212,10 @@ class SystemPromptBuilder:
             from victor.agent.evolved_content_resolver import EvolvedContentResolver
             from victor.agent.optimization_injector import OptimizationInjector
 
+            if self._optimization_injector is None:
+                self._optimization_injector = OptimizationInjector()
             self._evolved_content_resolver = EvolvedContentResolver(
-                optimization_injector=OptimizationInjector()
+                optimization_injector=self._optimization_injector
             )
         except Exception:
             self._evolved_content_resolver = False
@@ -1187,21 +1223,27 @@ class SystemPromptBuilder:
 
     def _resolve_optional_prompt_section(self, section_name: str, fallback_text: str) -> str:
         """Resolve scoped evolvable prompt text with safe fallback."""
+        resolved = self._resolve_section(section_name, fallback_text)
+        return (resolved.text if resolved is not None else "") or fallback_text
+
+    def _resolve_section(
+        self, section_name: str, fallback_text: str
+    ) -> Optional["ResolvedContent"]:
+        """Resolve one section through the shared injector; None when that is not possible."""
         resolver = self._get_evolved_content_resolver()
         if resolver in (None, False):
-            return fallback_text
+            return None
 
         try:
-            resolved = resolver.resolve_section(
+            return resolver.resolve_section(
                 section_name=section_name,
                 provider=self.provider_name,
                 model=self.model,
                 task_type=self.task_type,
                 fallback_text=fallback_text,
             )
-            return resolved.text or fallback_text
         except Exception:
-            return fallback_text
+            return None
 
     def _build_xai_prompt(self) -> str:
         """Build optimized prompt for xAI/Grok models.
@@ -1230,7 +1272,7 @@ class SystemPromptBuilder:
             "• Provide actionable, concrete suggestions\n"
             "• Structure responses clearly with headers when appropriate\n\n"
             f"{self._resolve_optional_prompt_section('PARALLEL_READ_GUIDANCE', PARALLEL_READ_GUIDANCE)}\n\n"
-            f"{GROUNDING_RULES}"
+            f"{self._grounding_rules()}"
         )
 
     def _get_provider_tool_hint_block(self, provider_name: Optional[str] = None) -> str:
@@ -1313,7 +1355,7 @@ class SystemPromptBuilder:
                 "- Do not output raw JSON tool calls in your text response.\n"
                 "- Do not output XML tags like </function> or </parameter>.\n"
                 "- When you're done using tools, provide a human-readable answer.\n\n"
-                f"{GROUNDING_RULES}"
+                f"{self._grounding_rules()}"
             )
         return (
             "You are a code analyst. You have access to tools via OpenAI-compatible API.\n\n"
@@ -1330,7 +1372,7 @@ class SystemPromptBuilder:
             "- Do not output raw JSON tool calls in your text response.\n"
             "- Do not output XML tags like </function> or </parameter>.\n"
             "- When you're done using tools, provide a human-readable answer.\n\n"
-            f"{GROUNDING_RULES}"
+            f"{self._grounding_rules()}"
         )
 
     def _build_lmstudio_prompt(self) -> str:
@@ -1349,7 +1391,7 @@ class SystemPromptBuilder:
                     "RESPONSE FORMAT:\n"
                     "- For code generation, include the complete implementation.\n"
                     "- Do NOT include JSON, XML, or tool syntax in your response.\n\n"
-                    f"{GROUNDING_RULES}"
+                    f"{self._grounding_rules()}"
                 )
             return (
                 "You are an expert coding assistant. "
@@ -1368,7 +1410,7 @@ class SystemPromptBuilder:
                 "- Provide answers in plain, readable text.\n"
                 "- For code generation, include the complete implementation.\n"
                 "- Do NOT include JSON, XML, or tool syntax in your response.\n\n"
-                f"{GROUNDING_RULES}"
+                f"{self._grounding_rules()}"
             )
         else:
             # Default/non-native mode - stricter guidance needed
@@ -1380,7 +1422,7 @@ class SystemPromptBuilder:
                     "1. When you have read the relevant files.\n"
                     "2. When you can answer the user's question.\n"
                     "3. After calling any tool 3 times.\n\n"
-                    f"{GROUNDING_RULES}"
+                    f"{self._grounding_rules()}"
                 )
             return (
                 "You are a code analyst. Follow these rules EXACTLY:\n\n"
@@ -1397,7 +1439,7 @@ class SystemPromptBuilder:
                 "1. When you have read the relevant files.\n"
                 "2. When you can answer the user's question.\n"
                 "3. After calling any tool 3 times.\n\n"
-                f"{GROUNDING_RULES}"
+                f"{self._grounding_rules()}"
             )
 
     def _build_ollama_prompt(self) -> str:
@@ -1413,7 +1455,7 @@ class SystemPromptBuilder:
                     "- Stop calling tools when you have enough information.\n"
                     "- If you've called a tool 3+ times, stop and summarize.\n"
                     "- Always end with a human-readable answer.\n\n"
-                    f"{GROUNDING_RULES}"
+                    f"{self._grounding_rules()}"
                 )
             base_prompt = (
                 "You are a code analyst with tool calling capability.\n\n"
@@ -1432,7 +1474,7 @@ class SystemPromptBuilder:
                 "- Stop calling tools when you have enough information.\n"
                 "- If you've called a tool 3+ times, stop and summarize.\n"
                 "- Always end with a human-readable answer.\n\n"
-                f"{GROUNDING_RULES}"
+                f"{self._grounding_rules()}"
             )
             return base_prompt
         else:
@@ -1445,7 +1487,7 @@ class SystemPromptBuilder:
                     "1. You have read the relevant files.\n"
                     "2. You can answer the user's question.\n"
                     "3. You have called any tool 3+ times.\n\n"
-                    f"{GROUNDING_RULES}"
+                    f"{self._grounding_rules()}"
                 )
             return (
                 "You are a code analyst. Follow these rules EXACTLY:\n\n"
@@ -1463,7 +1505,7 @@ class SystemPromptBuilder:
                 "1. You have read the relevant files.\n"
                 "2. You can answer the user's question.\n"
                 "3. You have called any tool 3+ times.\n\n"
-                f"{GROUNDING_RULES}"
+                f"{self._grounding_rules()}"
             )
 
     def _build_default_prompt(self) -> str:
@@ -1483,7 +1525,7 @@ class SystemPromptBuilder:
             "- Stop calling tools when you have enough information to answer.\n"
             "- If you've called the same tool 3+ times, stop and summarize.\n"
             "- Always end with a human-readable answer, not more tool calls.\n\n"
-            f"{GROUNDING_RULES}"
+            f"{self._grounding_rules()}"
         )
 
 

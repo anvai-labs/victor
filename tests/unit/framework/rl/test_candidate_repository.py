@@ -78,6 +78,20 @@ class TestRoundTrip:
         assert loaded.instance_scores == {"i1": 0.5}
         assert loaded.coverage_count == 2
 
+    def test_an_approval_of_an_earlier_rule_is_not_trusted(self, repo):
+        """Those rules stored 1. Reading changes nothing in the store."""
+        repo.save(_candidate(benchmark_passed=True))
+        key = candidate_key("GROUNDING_RULES", "ollama")
+        assert repo.load_all()[key][0].benchmark_passed is True
+
+        repo._db.execute(f"UPDATE {Tables.AGENT_PROMPT_CANDIDATE} SET benchmark_passed = 1")
+
+        assert repo.load_all()[key][0].benchmark_passed is False
+        stored = repo._db.execute(
+            f"SELECT benchmark_passed FROM {Tables.AGENT_PROMPT_CANDIDATE}"
+        ).fetchone()
+        assert stored == (1,)
+
     def test_resaving_updates_the_stored_row_in_place(self, repo):
         repo.save(_candidate(text="v1", sample_count=1))
         repo.save(_candidate(text="v2", sample_count=9))  # same text_hash -> same row

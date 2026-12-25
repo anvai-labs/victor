@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 from victor.agent.prompt_builder import SystemPromptBuilder
 from victor.agent.query_classifier import QueryClassification, QueryType
@@ -122,6 +124,31 @@ class TestTaskGuidance:
             "concise_mode",
             "parallel_read",
         ]
+
+    @pytest.mark.parametrize("bound", [False, True])
+    def test_a_model_does_not_pick_the_sections_of_a_bound_run(self, bound):
+        """Two arms must not differ by what an edge model chose for each."""
+        from victor.agent.optimization_injector import (
+            BASELINE_CANDIDATE_HASH,
+            OptimizationInjector,
+        )
+
+        injector = OptimizationInjector()
+        if bound:
+            injector.bind_prompt_candidate(
+                section_name="GROUNDING_RULES", prompt_candidate_hash=BASELINE_CANDIDATE_HASH
+            )
+        builder = _make_builder()
+        builder.set_optimization_injector(injector)
+        builder._llm_decision_service = MagicMock()
+
+        with patch(
+            "victor.agent.edge_model.select_prompt_sections_with_edge_model",
+            return_value=["tool_guidance"],
+        ) as select_sections:
+            builder._get_active_sections()
+
+        assert select_sections.called is not bound
 
     def test_edge_focus_only_enables_concise_mode_when_active(self):
         builder = _make_builder()
@@ -349,6 +376,7 @@ class TestGEPAPromptIntegration:
             reason="GEPA gen-2",
             sample_size=10,
             is_baseline=False,
+            metadata={"benchmark_passed": True},
         )
         mock_learner = MagicMock()
         mock_learner.get_recommendation.return_value = mock_rec
@@ -390,6 +418,7 @@ class TestGEPAPromptIntegration:
             reason="GEPA gen-3",
             sample_size=10,
             is_baseline=False,
+            metadata={"benchmark_passed": True},
         )
         mock_learner = MagicMock()
         mock_learner.get_recommendation.return_value = mock_rec
@@ -627,6 +656,7 @@ class TestOptimizationInjectorFewShots:
             sample_size=12,
             is_baseline=False,
             metadata={
+                "benchmark_passed": True,
                 "provider": "anthropic",
                 "prompt_candidate_hash": "cand-123",
                 "section_name": "GROUNDING_RULES",
@@ -741,6 +771,7 @@ class TestOptimizationInjectorFewShots:
                 sample_size=4,
                 is_baseline=False,
                 metadata={
+                    "benchmark_passed": True,
                     "provider": "anthropic",
                     "prompt_candidate_hash": "cand-custom",
                     "section_name": section_name,

@@ -34,7 +34,7 @@ from collections import Counter
 from contextlib import aclosing
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Mapping, Optional, TYPE_CHECKING, cast
+from typing import Any, AsyncGenerator, Callable, Dict, List, Mapping, Optional, TYPE_CHECKING, cast
 
 from victor.agent.session_cost_tracker import RequestCost, RequestOutcome
 from victor.providers.base import BaseProvider, CompletionResponse, Message, StreamChunk
@@ -260,6 +260,37 @@ class AgentMetricsService:
         self._successful_task_count = 0
         self._successful_task_token_total = 0
         self._last_tool_strategy_event: Optional[Dict[str, Any]] = None
+        self._request_observers: List[Callable[[List[Message]], None]] = []
+        self._failure_observers: List[Callable[[], None]] = []
+
+    def add_request_observer(
+        self,
+        observer: Callable[[List[Message]], None],
+        on_failure: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """Call ``observer`` with the messages of every request, just before it is sent.
+
+        This is the one place every agent request passes, buffered or streamed, so
+        an observer sees what the provider is given rather than what was planned.
+
+        Args:
+            observer: Receives the messages of each request
+            on_failure: Called when a request raises. A cancelled one has not failed.
+        """
+        self._request_observers.append(observer)
+        if on_failure is not None:
+            self._failure_observers.append(on_failure)
+
+    def _notify_failure(self) -> None:
+        for on_failure in self._failure_observers:
+            on_failure()
+
+    def _notify_request(self, messages: List[Message]) -> None:
+        for observer in self._request_observers:
+            try:
+                observer(messages)
+            except Exception:
+                logger.warning("A request observer failed; the request is sent", exc_info=True)
 
     async def complete(
         self, provider: BaseProvider, *, messages: List[Message], model: str, **kwargs: Any
@@ -270,12 +301,16 @@ class AgentMetricsService:
         observation = _InvocationObservation()
         outcome: RequestOutcome = "error"
         try:
+            self._notify_request(messages)
             response = await provider.chat(messages=messages, model=model, **kwargs)
             observation.observe(response)
             outcome = "success"
             return response
         except asyncio.CancelledError:
             outcome = "cancelled"
+            raise
+        except Exception:
+            self._notify_failure()
             raise
         finally:
             self._settle_invocation(request, observation, outcome, started)
@@ -299,6 +334,7 @@ class AgentMetricsService:
         observation = _InvocationObservation()
         outcome: RequestOutcome = "error"
         try:
+            self._notify_request(messages)
             # BaseProvider.stream implementations are async generators; its public
             # annotation exposes only AsyncIterator for consumer compatibility.
             stream = cast(
@@ -315,6 +351,9 @@ class AgentMetricsService:
             raise
         except GeneratorExit:
             outcome = "closed"
+            raise
+        except Exception:
+            self._notify_failure()
             raise
         finally:
             self._settle_invocation(request, observation, outcome, started, usage_totals)

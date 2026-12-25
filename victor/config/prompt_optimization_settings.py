@@ -122,13 +122,9 @@ class PromptOptimizationSettings(BaseModel):
     # Missing key = use default_strategies.
     section_strategies: Dict[str, List[str]] = Field(default_factory=dict)
 
-    # Reward-loop bootstrap: a freshly-evolved candidate starts at sample_count=0,
-    # so the live-confidence serve gate (confidence>0.6 and not is_baseline) would
-    # never serve it and it could never earn a reward. exploration_enabled lets a
-    # structurally-valid fresh (or benchmark-approved) candidate be served with
-    # probability exploration_epsilon when no proven candidate exists, so the
-    # Thompson posterior can start accumulating evidence. Bounded by the persist
-    # structural gate (growth_exceeded/repeated_trigrams).
+    # These two have no effect and are kept so that existing settings still load. They
+    # served an unmeasured candidate in a share of chats. Only a candidate approved by a
+    # benchmark suite is served now (FEP-0017).
     exploration_enabled: bool = True
     exploration_epsilon: float = 0.1
 

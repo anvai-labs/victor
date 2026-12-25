@@ -260,9 +260,15 @@ async def test_a_demo_turn_never_reaches_the_learner(logs, tmp_path, monkeypatch
                 usage.log_event("tool_result", {"tool_name": "read", "success": True})
             yield types.SimpleNamespace(event_type="content", content="ok", metadata={})
 
-    agent = FrameworkAgent.__new__(FrameworkAgent)
+        def get_last_turn_cost(self):
+            return {"task_id": "turn-1", "request_count": 1}
+
+    agent = FrameworkAgent(
+        tmp_path, mode="review", tools=["read"], model="glm-5.3-flash", endpoint="coding"
+    )
     agent._client, agent._reference = _Client(), "run-0a1b2c3d"
-    await agent.turn("Review billing.py")
+    turn = await agent.turn("Review billing.py")
+    assert turn.text == "ok"
 
     events = [json.loads(line) for line in logs.path.read_text().splitlines()]
     assert {event["run_source"] for event in events} == {"demo"}

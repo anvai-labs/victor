@@ -382,6 +382,8 @@ class TurnContext:
     reminder_text: Optional[str] = None
     task_guidance_text: Optional[str] = None
     dynamic_tool_guidance: Optional[str] = None
+    #: System prompt of the same request, so a section it carries is not repeated.
+    system_prompt: str = ""
     prompt_overlays: List[PromptOverlay] = field(default_factory=list)
     prompt_optimization_metadata: Dict[str, Any] = field(default_factory=dict)
 
