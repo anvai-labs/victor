@@ -15,9 +15,10 @@
 """What the loop itself remembers about a run between its turns, as plain versioned data.
 
 :class:`AgenticLoop` keeps the memory of a run in several places: the turn decision
-(:class:`~victor.agent.turn_policy.TurnState`), three completion gates, the criteria builder
-and a few counters of its own. :class:`LoopState` holds all of those, so a run can be saved
-between two turns and continued later, in another process or by the shared core.
+(:class:`~victor.agent.turn_policy.TurnState`), three completion gates, the criteria builder,
+a few counters of its own and what evaluation adds to the run's state. :class:`LoopState`
+holds all of those, so a run can be saved between two turns and continued later, in another
+process or by the shared core.
 
     saved = loop.snapshot_loop_state()          # LoopState
     text = saved.model_dump_json()
@@ -26,17 +27,15 @@ between two turns and continued later, in another process or by the shared core.
 A new run and a run continued from an empty state start the same way: the loop's per-run
 reset is a restore of :meth:`LoopState.empty`.
 
-Not included: the run's state, the dictionary the loop is given and adds to. Three of the
-keys it adds are the framework's own and still need a typed home: ``low_confidence_retries``
-(a bounded retry budget, which a continued run would start over), ``_successful_tool_evidence``
-and ``degradation_events``. The other keys are named by the caller and filled from tool
-results, such as collected criteria entries and completion markers. A run continued from
-:class:`LoopState` alone therefore needs its state as well to decide exactly as the
-original did.
+Not included: what the caller gave the run (its query and context) and the fields of the
+graph's own state, ``degradation_events`` among them. A continued run needs those as well.
+The older loop (``executor: standard``) keeps what evaluation adds in a dictionary of its
+own, so only the graph executor's is saved.
 
-:class:`LoopState` holds file names, shell commands, tool errors and the previous assistant
-answer word for word, which may include secrets. Filter it before writing it anywhere a turn
-record would be filtered.
+The ``run_evidence`` section holds fingerprints and no text from tools, but it does hold the
+names the caller gave its criteria. The other sections hold file names, shell commands, tool
+errors and the previous assistant answer word for word, which may include secrets. Filter
+them before writing them anywhere a turn record would be filtered.
 """
 
 from __future__ import annotations
@@ -50,6 +49,7 @@ from victor.agent.turn_policy import CriteriaBuilderHistory, TurnState
 from victor.framework.criteria_gate import CriteriaGateHistory
 from victor.framework.effect_gate import EffectGateHistory, EffectLedgerHistory
 from victor.framework.per_turn_auditor import PerTurnAuditorHistory
+from victor.framework.run_evidence import RunEvidence
 
 LOOP_STATE_SCHEMA_VERSION: Literal["victor.loop.state.v1"] = "victor.loop.state.v1"
 
@@ -93,6 +93,7 @@ class LoopState(_Part):
     per_turn_auditor: PerTurnAuditorHistory
     criteria_builder: CriteriaBuilderHistory
     counters: LoopCounters
+    run_evidence: RunEvidence
 
     @classmethod
     def empty(cls) -> LoopState:
@@ -105,4 +106,5 @@ class LoopState(_Part):
             per_turn_auditor=PerTurnAuditorHistory(),
             criteria_builder=CriteriaBuilderHistory(),
             counters=LoopCounters(),
+            run_evidence=RunEvidence(),
         )
