@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional, Pattern, Set
 from uuid import UUID
 
 from victor.observability.run_kind import current_run_kind
+from victor.observability.run_source import current_run_source
 
 logger = logging.getLogger(__name__)
 
@@ -556,6 +557,8 @@ class EnhancedUsageLogger:
                 # that consumers used to classify on is emitted by the shared
                 # agentic loop, so delegate work read as benchmark runs.
                 "run_kind": current_run_kind(),
+                # Where the run came from, which the innermost run kind cannot say.
+                "run_source": current_run_source(),
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "event_type": event_type,
                 "data": sanitized_data,
@@ -579,7 +582,13 @@ class EnhancedUsageLogger:
     def _buffer_event(self, event_type: str, data: Dict[str, Any]) -> None:
         """Append to the in-memory buffer; capture event-time facts now,
         defer scrubbing/serialization/rotation/write to flush()."""
-        record = (event_type, data, datetime.now(timezone.utc).isoformat(), current_run_kind())
+        record = (
+            event_type,
+            data,
+            datetime.now(timezone.utc).isoformat(),
+            current_run_kind(),
+            current_run_source(),
+        )
         should_flush = False
         with self._lock:
             self._buffer.append(record)
@@ -609,7 +618,7 @@ class EnhancedUsageLogger:
             return
 
         lines = []
-        for event_type, data, timestamp, run_kind in pending:
+        for event_type, data, timestamp, run_kind, run_source in pending:
             try:
                 if self._scrubber:
                     data = self._scrubber.scrub_dict(data)
@@ -617,6 +626,7 @@ class EnhancedUsageLogger:
                 log_entry = {
                     "session_id": self.session_id,
                     "run_kind": run_kind,
+                    "run_source": run_source,
                     "timestamp": timestamp,
                     "event_type": event_type,
                     "data": sanitized_data,

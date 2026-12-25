@@ -71,6 +71,7 @@ Complete reference for all environment variables recognized by Victor.
 | `VICTOR_EXTRA_READ_ROOTS` | `unset` | Extra directories `read()` may access, `:`-separated. Opt-in only |
 | `VICTOR_CONVERSATION_DB` | `unset` | Pin the conversation store to an explicit path instead of deriving it from the cwd |
 | `VICTOR_RUN_KIND` | `interactive` | Seed the run kind stamped on every usage event: `interactive`, `evaluation`, `delegate`, `headless` |
+| `VICTOR_RUN_SOURCE` | `chat` | Seed the run source stamped on every usage event: `chat`, `demo`, `workflow`, `benchmark` |
 | `VICTOR_DISABLE_WORKSPACE_GUARD` | `unset` | Set to `1` to drop the `read()` workspace scope entirely (testing) |
 
 #### Working across two repositories
@@ -123,6 +124,15 @@ VICTOR_RUN_KIND=evaluation my-eval-runner.sh
 An in-process scope always wins over the variable, and nesting is honoured — a
 delegate spawned inside an evaluation is tagged `delegate` for its duration and
 the evaluation tag resumes afterwards.
+
+Events also carry a `run_source` field, which says where the work came from
+rather than how it ran. Here the outermost source wins: a delegate or a workflow
+inside a demo is still `demo`. `VICTOR_RUN_SOURCE` seeds it and counts as the
+outermost source, unless it is `chat`, the default.
+
+The prompt optimizer ignores demo sessions unless a caller names them with
+`evolve(..., evidence_sources=["demo"])`. Events written before this field
+existed have no source and are read as `unknown`.
 
 ### Mode Settings
 

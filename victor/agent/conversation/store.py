@@ -2669,6 +2669,22 @@ class ConversationStore:
 
             return [dict(row) for row in rows]
 
+    def find_user_messages(self, pattern: str) -> List[Tuple[str, str]]:
+        """Find user messages by content, across all sessions.
+
+        Args:
+            pattern: SQL ``LIKE`` pattern for the message content.
+
+        Returns:
+            ``(session_id, content)`` for every matching user message.
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT session_id, content FROM messages WHERE role = 'user' AND content LIKE ?",
+                (pattern,),
+            ).fetchall()
+        return [(row[0], row[1]) for row in rows]
+
     def get_rl_training_data(
         self,
         limit: int = 1000,
@@ -2680,7 +2696,7 @@ class ConversationStore:
         for training reinforcement learning models on conversation quality.
 
         Args:
-            limit: Maximum sessions to return
+            limit: Maximum sessions to return; a negative value returns all
             min_messages: Minimum messages per session to include
 
         Returns:

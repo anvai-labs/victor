@@ -303,6 +303,9 @@ class ExecutionTrace:
     # ``run_kind`` tag rather than inferred from prompt text, which conflated
     # delegate workers with benchmark runs.
     run_kind: str = "unknown"
+    # Where the session came from (chat, demo, workflow, benchmark). "unknown"
+    # for records written before the source existed.
+    run_source: str = "unknown"
 
 
 @dataclass(frozen=True)

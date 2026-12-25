@@ -48,7 +48,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Collection, Dict, List, Optional
 
 from victor.framework.rl.base import BaseLearner, RLOutcome, RLRecommendation
 
@@ -116,6 +116,7 @@ from victor.framework.rl.learners.trace_collection import (
     enrich_traces_with_credit,
     merge_traces,
     normalize_provider_label,
+    resolve_sources,
     score_session,
     scope_traces_to_provider,
 )
@@ -421,25 +422,32 @@ class PromptOptimizerLearner(BaseLearner):
             self._traces_cache_ttl_cached = ttl
         return ttl
 
-    def _collect_learning_traces(self, limit: int = 50) -> List[ExecutionTrace]:
+    def _collect_learning_traces(
+        self, limit: int = 50, sources: Optional[Collection[str]] = None
+    ) -> List[ExecutionTrace]:
         """Collect and merge traces for prompt optimization.
+
+        ``sources`` names the run sources to learn from; by default every source
+        except demos, whose failures describe an invented world.
 
         Within a task the JSONL + conversation traces are stable across iterations, so when
         ``prompt_optimization.cache_traces_ttl_seconds`` > 0 the merged result is memoized for
         that window — avoiding the repeated read+merge every iteration with an identical result.
         """
+        sources = resolve_sources(sources)
+        cache_key = (limit, sources)
         ttl = self._trace_cache_ttl_seconds()
         if ttl > 0:
             cached = getattr(self, "_traces_cache", None)
-            if cached is not None and cached[0] == limit and time.monotonic() < cached[2]:
+            if cached is not None and cached[0] == cache_key and time.monotonic() < cached[2]:
                 return cached[1]
 
         if self._use_pareto:
-            jsonl_traces = self._collect_traces_v2(limit=limit)
+            jsonl_traces = self._collect_traces_v2(limit=limit, sources=sources)
         else:
-            jsonl_traces = self._collect_traces(limit=limit)
+            jsonl_traces = self._collect_traces(limit=limit, sources=sources)
 
-        conv_traces = self._collect_traces_from_conversations(limit=limit)
+        conv_traces = self._collect_traces_from_conversations(limit=limit, sources=sources)
         traces = self._merge_traces(jsonl_traces, conv_traces)
 
         # Ground the synthetic completion_score/task_type in real linked outcomes
@@ -456,7 +464,7 @@ class PromptOptimizerLearner(BaseLearner):
             )
 
         if ttl > 0:
-            self._traces_cache = (limit, traces, time.monotonic() + ttl)
+            self._traces_cache = (cache_key, traces, time.monotonic() + ttl)
         return traces
 
     def _apply_real_outcomes(self, traces: List[ExecutionTrace]) -> None:
@@ -899,6 +907,7 @@ class PromptOptimizerLearner(BaseLearner):
         provider: str = "default",
         query: Optional[str] = None,
         on_phase: Optional[Callable[..., None]] = None,
+        evidence_sources: Optional[Collection[str]] = None,
     ) -> Optional[PromptCandidate]:
         """Run one GEPA evolution cycle for a section.
 
@@ -906,6 +915,8 @@ class PromptOptimizerLearner(BaseLearner):
             section_name: Which prompt section to evolve
             current_text: Current text of the section
             provider: Provider scope (e.g., "xai", "ollama", "default")
+            evidence_sources: Run sources to learn from (see ``RunSource``). None
+                uses every source except demos, which must be named to be used.
 
         Steps:
         1. Collect execution traces from usage.jsonl + evaluation results
@@ -916,7 +927,7 @@ class PromptOptimizerLearner(BaseLearner):
         Returns:
             New PromptCandidate, or None if insufficient data
         """
-        traces = self._collect_learning_traces(limit=50)
+        traces = self._collect_learning_traces(limit=50, sources=evidence_sources)
         traces = self._scope_traces_to_provider(traces, provider)
 
         # Enrich traces with credit signals (FEP-0001 Phase 3)
@@ -2079,9 +2090,11 @@ class PromptOptimizerLearner(BaseLearner):
         easy = [t for t in traces if classify_trace_zone(t) == TraceZone.SUCCESS][:n_easy]
         return challenging + easy
 
-    def _collect_traces(self, limit: int = 50) -> List[ExecutionTrace]:
+    def _collect_traces(
+        self, limit: int = 50, sources: Optional[Collection[str]] = None
+    ) -> List[ExecutionTrace]:
         """Delegates to :meth:`TraceCollector.collect_v1`."""
-        return self._trace_collector.collect_v1(limit)
+        return self._trace_collector.collect_v1(limit, sources)
 
     @staticmethod
     def _verdict_from_task(task: Dict[str, Any], benchmark: str) -> Optional[HarnessVerdict]:
@@ -2263,13 +2276,17 @@ class PromptOptimizerLearner(BaseLearner):
         """Get the provider-scoped Pareto frontier for a section."""
         return self._pareto_frontiers.get(self._candidate_key(section_name, provider))
 
-    def _collect_traces_v2(self, limit: int = 50) -> List[ExecutionTrace]:
+    def _collect_traces_v2(
+        self, limit: int = 50, sources: Optional[Collection[str]] = None
+    ) -> List[ExecutionTrace]:
         """Delegates to :meth:`TraceCollector.collect_v2`."""
-        return self._trace_collector.collect_v2(limit)
+        return self._trace_collector.collect_v2(limit, sources)
 
-    def _collect_traces_from_conversations(self, limit: int = 50) -> List[ExecutionTrace]:
+    def _collect_traces_from_conversations(
+        self, limit: int = 50, sources: Optional[Collection[str]] = None
+    ) -> List[ExecutionTrace]:
         """Delegates to :meth:`TraceCollector.collect_from_conversations`."""
-        return self._trace_collector.collect_from_conversations(limit)
+        return self._trace_collector.collect_from_conversations(limit, sources)
 
     @staticmethod
     def _merge_traces(

@@ -28,6 +28,7 @@ import os
 from contextlib import contextmanager
 
 from victor.observability.run_kind import RunKind, run_kind_scope
+from victor.observability.run_source import RunSource, run_source_scope
 import shutil
 import tempfile
 from abc import ABC, abstractmethod
@@ -1269,7 +1270,11 @@ class EvaluationHarness:
         if runner is None:
             raise ValueError(f"No runner for benchmark: {config.benchmark}")
 
-        with run_kind_scope(RunKind.EVALUATION), durable_evaluation_conversations():
+        with (
+            run_kind_scope(RunKind.EVALUATION),
+            run_source_scope(RunSource.BENCHMARK),
+            durable_evaluation_conversations(),
+        ):
             return await self._run_evaluation(
                 config,
                 runner,
