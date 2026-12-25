@@ -27,9 +27,11 @@ behavior. No path-specific logic belongs here — only shared decisions.
 
 from __future__ import annotations
 
+import math
 import hashlib
 import logging
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from enum import Enum
@@ -46,7 +48,7 @@ from typing import (
     TypeVar,
 )
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictBool, field_serializer
 
 from victor.agent.search_novelty import (
     Count,
@@ -1237,12 +1239,12 @@ class RepetitionThresholds(_Frozen):
 
 class PlateauThresholds(_Frozen):
     window: int
-    tolerance: float
-    ceiling: float
+    tolerance: FiniteFloat
+    ceiling: FiniteFloat
 
 
 class NoveltyThresholds(_Frozen):
-    novelty_ratio_threshold: float
+    novelty_ratio_threshold: FiniteFloat
     consecutive_low_novelty_limit: int
     nudge_after_low_novelty: int
     min_search_turns: int
@@ -1273,6 +1275,16 @@ def _default_novelty() -> NoveltyThresholds:
     return NoveltyThresholds(
         **{name: getattr(config, name) for name in NoveltyThresholds.model_fields}
     )
+
+
+def _at_least(minimum: Any) -> Any:
+    """A minimum that a counter is compared with, as the whole number that counter must reach."""
+    return math.ceil(minimum) if isinstance(minimum, float) and math.isfinite(minimum) else minimum
+
+
+def as_finite(value: Any) -> float:
+    """``value`` as a float that JSON can carry; no ratio or score reaches the largest one."""
+    return max(-sys.float_info.max, min(sys.float_info.max, float(value)))
 
 
 class TurnConfig(_Frozen):
@@ -1310,19 +1322,28 @@ class TurnConfig(_Frozen):
                 min_content_len=repetition.min_content_len, history=repetition.history
             ),
             plateau=PlateauThresholds(
-                window=plateau.window, tolerance=plateau.tolerance, ceiling=plateau.ceiling
+                window=plateau.window,
+                tolerance=as_finite(plateau.tolerance),
+                ceiling=as_finite(plateau.ceiling),
             ),
             novelty=NoveltyThresholds(
-                **{name: getattr(novelty, name) for name in NoveltyThresholds.model_fields}
+                novelty_ratio_threshold=as_finite(novelty.novelty_ratio_threshold),
+                consecutive_low_novelty_limit=_at_least(novelty.consecutive_low_novelty_limit),
+                nudge_after_low_novelty=_at_least(novelty.nudge_after_low_novelty),
+                min_search_turns=novelty.min_search_turns,
             ),
             enable_budget_warning=controller._enable_budget_warning,
             enable_plateau_nudge=controller._enable_plateau_nudge,
             enable_search_novelty=controller._enable_search_novelty,
-            min_iterations_before_force_complete=controller._min_iterations_before_force_complete,
+            min_iterations_before_force_complete=_at_least(
+                controller._min_iterations_before_force_complete
+            ),
             enable_fulfillment_complete=controller._enable_fulfillment_complete,
-            fulfillment_summary_min_chars=controller._fulfillment_summary_min_chars,
-            fulfillment_min_findings=controller._fulfillment_min_findings,
-            min_iterations_before_fulfillment=controller._min_iterations_before_fulfillment,
+            fulfillment_summary_min_chars=_at_least(controller._fulfillment_summary_min_chars),
+            fulfillment_min_findings=_at_least(controller._fulfillment_min_findings),
+            min_iterations_before_fulfillment=_at_least(
+                controller._min_iterations_before_fulfillment
+            ),
         )
 
 

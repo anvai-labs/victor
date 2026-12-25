@@ -34,17 +34,18 @@ the settings, such as a credential, can be saved with it.
 from __future__ import annotations
 
 import math
-from typing import Annotated, Any, Literal, Mapping, Optional
+import sys
+from typing import Annotated, Any, Callable, Literal, Mapping, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
 from victor.agent.search_novelty import Count
-from victor.agent.turn_policy import TurnConfig
+from victor.agent.turn_policy import TurnConfig, as_finite
 
 RUN_CONFIG_SCHEMA_VERSION: Literal["victor.run.config.v1"] = "victor.run.config.v1"
 
 # JSON cannot carry NaN or infinity.
-Finite = Annotated[float, Field(allow_inf_nan=False)]
+Finite = Annotated[float, Field(allow_inf_nan=False, strict=True)]
 
 
 class _Fixed(BaseModel):
@@ -58,7 +59,8 @@ class RunLimits(_Fixed):
 
     max_iterations: Count
     # None means no deadline.
-    total_timeout_seconds: Optional[Finite]
+    total_timeout_seconds: Optional[Annotated[Finite, Field(ge=0)]]
+    # 0 when nothing verifies the answer.
     max_verify_retries: Count
 
 
@@ -70,7 +72,7 @@ class EvaluationThresholds(_Fixed):
     medium_confidence_threshold: Finite
     completion_threshold: Finite
     enhanced_progress_threshold: Finite
-    low_confidence_retry_limit: int
+    low_confidence_retry_limit: StrictInt
     calibrated_completion_raw_weight: Finite
     calibrated_completion_evidence_weight: Finite
     continuation_request_penalty: Finite
@@ -91,10 +93,14 @@ class CompletionSettings(_Fixed):
     # Ask the decision service when the score is unclear (the USE_EDGE_MODEL flag).
     edge_refinement: StrictBool
     fulfillment_check: StrictBool
+    # A supplied verifier checks a completed answer.
+    verification: StrictBool
+    # A supplied judge gives the per-turn auditor a second opinion.
+    auditor_judge: StrictBool
 
 
 class GateSettings(_Fixed):
-    """One completion gate, and how often it may refuse a completion."""
+    """One completion gate, and how often it may refuse a completion (0 when it is off)."""
 
     enabled: StrictBool
     limit: Count
@@ -115,12 +121,21 @@ def edge_refinement_enabled() -> bool:
     return bool(get_feature_flag_manager().is_enabled(FeatureFlag.USE_EDGE_MODEL))
 
 
-def _gate(gate: Any, limit: str) -> GateSettings:
-    if gate is None:
+def _count(value: Any, whole: Callable[[float], int] = math.ceil) -> int:
+    """``value`` as the whole number that stops a counter at the same point.
+
+    The loop compares its counters with whatever the caller passed, so 2.5 allows three
+    attempts and infinity never stops one. ``whole`` is ``math.floor`` for a limit whose reader
+    truncates it. A run must not fail because of how that is saved.
+    """
+    number = float(value)
+    return sys.maxsize if number == math.inf else max(0, whole(number))
+
+
+def _gate(gate: Any, limit: str, whole: Callable[[float], int] = math.ceil) -> GateSettings:
+    if gate is None or not gate.config.enabled:
         return GateSettings(enabled=False, limit=0)
-    return GateSettings(
-        enabled=bool(gate.config.enabled), limit=max(0, int(getattr(gate.config, limit)))
-    )
+    return GateSettings(enabled=True, limit=_count(getattr(gate.config, limit), whole))
 
 
 class RunConfig(_Fixed):
@@ -158,20 +173,24 @@ class RunConfig(_Fixed):
         timeout = loop.config.total_timeout
         policy = loop._evaluation_policy
         evaluator = loop.enhanced_completion_evaluator
+        verifies = loop._verifier is not None
         rubric = getattr(loop, "rubric_completion_evaluator", None) is not None
         return cls(
             schema_version=RUN_CONFIG_SCHEMA_VERSION,
             limits=RunLimits(
-                max_iterations=max(0, int(loop.max_iterations)),
-                # An infinite deadline is no deadline.
-                total_timeout_seconds=(
-                    None if timeout is None or timeout == math.inf else float(timeout)
-                ),
-                max_verify_retries=max(0, int(loop._max_verify_retries)),
+                max_iterations=_count(loop.max_iterations),
+                total_timeout_seconds=None if timeout is None else float(timeout),
+                max_verify_retries=_count(loop._max_verify_retries) if verifies else 0,
             ),
             turn=TurnConfig.of(loop.turn_evaluation_controller),
             evaluation=EvaluationThresholds(
-                **{name: getattr(policy, name) for name in EvaluationThresholds.model_fields}
+                # The policy itself truncates this one.
+                low_confidence_retry_limit=int(policy.low_confidence_retry_limit),
+                **{
+                    name: as_finite(getattr(policy, name))
+                    for name in EvaluationThresholds.model_fields
+                    if name != "low_confidence_retry_limit"
+                },
             ),
             completion=CompletionSettings(
                 strategy=loop.config.completion_strategy if rubric else "enhanced",
@@ -184,10 +203,12 @@ class RunConfig(_Fixed):
                 calibrated=bool(getattr(evaluator, "enable_calibrated_completion", False)),
                 edge_refinement=edge_refinement_enabled(),
                 fulfillment_check=loop.fulfillment is not None,
+                verification=verifies,
+                auditor_judge=getattr(loop.per_turn_auditor, "_judge", None) is not None,
             ),
             gates=CompletionGates(
-                effect=_gate(loop.effect_gate, "max_downgrades"),
+                effect=_gate(loop.effect_gate, "max_downgrades", math.floor),
                 criteria=_gate(getattr(loop, "criteria_gate", None), "max_downgrades"),
-                auditor=_gate(loop.per_turn_auditor, "max_alarms"),
+                auditor=_gate(loop.per_turn_auditor, "max_alarms", math.floor),
             ),
         )

@@ -251,7 +251,6 @@ def test_extract_turn_content_handles_empty_tool_turn():
 
 def _nudge_loop(chat_ctx):
     loop = AgenticLoop.__new__(AgenticLoop)
-    loop._start_run = lambda: None  # no assembled settings to fix here
     loop.turn_executor = SimpleNamespace(_chat_context=chat_ctx)
     # No policy or detector: dispatch must use the already-selected decision.
     return loop
@@ -291,7 +290,6 @@ def test_inject_decide_nudges_noop_on_terminal_decision(terminal):
 
 def test_inject_decide_nudges_noop_without_turn_executor():
     loop = AgenticLoop.__new__(AgenticLoop)
-    loop._start_run = lambda: None  # no assembled settings to fix here
     loop.turn_executor = None
     loop._inject_decide_nudges(
         EvaluationResult(decision=EvaluationDecision.CONTINUE, score=0.2, reason="x"),
@@ -387,7 +385,6 @@ def test_criteria_retry_downgrade_nudge_lists_every_unmet_key():
 
 def _terminal_loop(total_tool_calls=0):
     loop = AgenticLoop.__new__(AgenticLoop)
-    loop._start_run = lambda: None  # no assembled settings to fix here
     loop.spin_detector = SimpleNamespace(total_tool_calls=total_tool_calls)
     return loop
 
@@ -454,7 +451,6 @@ def test_is_terminal_answer_findings_not_misclassified_as_refusal():
 
 def test_is_refusal_response_patterns():
     loop = AgenticLoop.__new__(AgenticLoop)
-    loop._start_run = lambda: None  # no assembled settings to fix here
     assert loop._is_refusal_response("I can't read any files right now")
     assert loop._is_refusal_response("I cannot access that path")
     assert loop._is_refusal_response("...don't have the information needed...")
@@ -473,7 +469,6 @@ def test_is_intent_only_response_meta_deliberation_narration_true():
     # through as a "substantial answer" and exited the loop before any tool
     # ran. The full-response density check must now classify it as intent-only.
     loop = AgenticLoop.__new__(AgenticLoop)
-    loop._start_run = lambda: None  # no assembled settings to fix here
     narration = (
         "Not yet — I hadn't started merging. Executing now.\n\n"
         "Final command: gh pr checks 435. Going. (Calling.)\n\n"
@@ -489,7 +484,6 @@ def test_is_intent_only_response_real_answer_with_code_false():
     # A real answer carrying a fenced code block must NOT be flagged as
     # intent-only, even if it happens to mention an action word.
     loop = AgenticLoop.__new__(AgenticLoop)
-    loop._start_run = lambda: None  # no assembled settings to fix here
     answer = (
         "Here are the results:\n\n"
         "```bash\n"
@@ -502,7 +496,6 @@ def test_is_intent_only_response_real_answer_with_code_false():
 
 def test_is_intent_only_response_real_answer_with_table_false():
     loop = AgenticLoop.__new__(AgenticLoop)
-    loop._start_run = lambda: None  # no assembled settings to fix here
     answer = (
         "Checks summary:\n\n"
         "| Name | Status | Conclusion |\n"

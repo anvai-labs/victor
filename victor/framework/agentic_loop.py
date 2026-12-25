@@ -4184,7 +4184,7 @@ class AgenticLoop(TopologyPlanningMixin):
         try:
             from victor.framework.run_config import edge_refinement_enabled
 
-            # Only a caller that evaluates a turn outside a run has no fixed settings.
+            # A loop that never ran has no fixed settings; after a run, the latest ones apply.
             fixed = getattr(self, "run_config", None)
             if not (fixed.completion.edge_refinement if fixed else edge_refinement_enabled()):
                 return heuristic_result

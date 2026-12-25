@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sys
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
 
+from victor.config.exploration_settings import ExplorationSettings
 from victor.core.feature_flags import FeatureFlag, get_feature_flag_manager
 from victor.core.runtime_evaluation_policy import RuntimeEvaluationPolicy
 from victor.framework.agentic_loop import AgenticLoop
@@ -61,6 +64,7 @@ def test_it_records_what_the_loop_decides_with():
         },
         max_iterations=17,
         max_verify_retries=2,
+        verifier=MagicMock(),
         enable_fulfillment_check=False,
     )
     config = RunConfig.of(loop)
@@ -95,9 +99,65 @@ def test_a_rubric_strategy_with_a_judge_is_recorded():
     assert RunConfig.of(loop).completion.strategy == "hybrid"
 
 
-def test_an_infinite_deadline_is_no_deadline():
-    config = RunConfig.of(_loop({"total_timeout": float("inf")}))
-    assert config.limits.total_timeout_seconds is None
+INF = float("inf")
+MAX = sys.maxsize
+FLOAT = sys.float_info.max
+
+
+@pytest.mark.parametrize(
+    "kwargs, section, field, expected",
+    [
+        ({"max_verify_retries": None}, "limits", "max_verify_retries", 0),
+        ({"max_verify_retries": INF, "verifier": object()}, "limits", "max_verify_retries", MAX),
+        ({"max_verify_retries": 2.5, "verifier": object()}, "limits", "max_verify_retries", 3),
+        ({"config": {"low_confidence_retry_limit": 2.5}}, "evaluation", None, 2),
+        ({"config": {"completion_threshold": INF}}, "evaluation", "completion_threshold", FLOAT),
+        ({"config": {"effect_gate_max_downgrades": None}}, "gates", "effect", (False, 0)),
+        ({"config": {"per_turn_auditor_max_alarms": None}}, "gates", "auditor", (False, 0)),
+        (
+            {"config": {"enable_effect_gate": True, "effect_gate_max_downgrades": 2.5}},
+            "gates",
+            "effect",
+            (True, 2),
+        ),
+        (
+            {"config": {"enable_criteria_gate": True, "criteria_gate_max_downgrades": 2.5}},
+            "gates",
+            "criteria",
+            (True, 2),
+        ),
+        (
+            {"exploration_settings": SimpleNamespace(min_iterations_before_fulfillment=4.5)},
+            "turn",
+            "min_iterations_before_fulfillment",
+            5,
+        ),
+    ],
+)
+def test_a_value_the_loop_accepts_never_stops_a_run(kwargs, section, field, expected):
+    """It is recorded as the plain value that decides the same, and it survives JSON."""
+    loop = _loop(**kwargs)
+    loop._start_run()
+    recorded = getattr(getattr(loop.run_config, section), field or "low_confidence_retry_limit")
+    if isinstance(expected, tuple):
+        recorded = (recorded.enabled, recorded.limit)
+    assert recorded == expected
+    assert RunConfig.model_validate_json(loop.run_config.model_dump_json()) == loop.run_config
+
+
+def test_an_unreachable_novelty_threshold_survives_json():
+    settings = ExplorationSettings(novelty_ratio_threshold=INF)
+    config = RunConfig.of(_loop(exploration_settings=settings))
+    assert RunConfig.model_validate_json(config.model_dump_json()) == config
+
+
+def test_a_supplied_verifier_and_judge_are_recorded():
+    plain = RunConfig.of(_loop({"enable_per_turn_auditor": True})).completion
+    full = RunConfig.of(
+        _loop({"enable_per_turn_auditor": True}, verifier=object(), per_turn_judge=object())
+    ).completion
+    assert (plain.verification, plain.auditor_judge) == (False, False)
+    assert (full.verification, full.auditor_judge) == (True, True)
 
 
 def test_disabled_enhanced_completion_is_recorded():
@@ -134,6 +194,12 @@ def _saved(**changes):
     return data
 
 
+def _with(section, **changes):
+    data = _saved()
+    data[section].update(changes)
+    return data
+
+
 @pytest.mark.parametrize(
     "data",
     [
@@ -150,10 +216,24 @@ def _saved(**changes):
                 "max_verify_retries": 0,
             }
         ),
+        _with("limits", total_timeout_seconds=-1),
+        _with("evaluation", low_confidence_retry_limit="3"),
+        _with("evaluation", completion_threshold=True),
         {k: v for k, v in _saved().items() if k != "gates"},
         {k: v for k, v in _saved().items() if k != "schema_version"},
     ],
-    ids=["unknown", "newer", "partial", "negative", "nan", "no-gates", "no-version"],
+    ids=[
+        "unknown",
+        "newer",
+        "partial",
+        "negative",
+        "nan",
+        "past",
+        "text",
+        "bool",
+        "no-gates",
+        "no-version",
+    ],
 )
 def test_malformed_saved_settings_are_refused(data):
     with pytest.raises(ValidationError):
