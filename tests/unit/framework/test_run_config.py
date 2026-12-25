@@ -145,6 +145,26 @@ def test_a_value_the_loop_accepts_never_stops_a_run(kwargs, section, field, expe
     assert RunConfig.model_validate_json(loop.run_config.model_dump_json()) == loop.run_config
 
 
+@pytest.mark.parametrize(
+    "setting, value, recorded, expected",
+    [
+        ("min_iterations_before_fulfillment", INF, "min_iterations_before_fulfillment", MAX),
+        ("novelty_consecutive_low_limit", INF, "consecutive_low_novelty_limit", MAX),
+        ("novelty_min_search_turns", 2.5, "min_search_turns", 2),
+    ],
+)
+def test_an_odd_turn_threshold_is_recorded_as_it_is_compared(setting, value, recorded, expected):
+    turn = RunConfig.of(_loop(exploration_settings=SimpleNamespace(**{setting: value}))).turn
+    assert getattr(turn if hasattr(turn, recorded) else turn.novelty, recorded) == expected
+
+
+def test_a_threshold_that_is_not_a_number_is_refused():
+    """Recorded as any number, it would decide the opposite of what the loop decides."""
+    settings = ExplorationSettings(novelty_ratio_threshold=float("nan"))
+    with pytest.raises(ValueError, match="not NaN"):
+        RunConfig.of(_loop(exploration_settings=settings))
+
+
 def test_an_unreachable_novelty_threshold_survives_json():
     settings = ExplorationSettings(novelty_ratio_threshold=INF)
     config = RunConfig.of(_loop(exploration_settings=settings))

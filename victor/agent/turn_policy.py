@@ -39,6 +39,7 @@ from typing import (
     TYPE_CHECKING,
     Annotated,
     Any,
+    Callable,
     Dict,
     List,
     Literal,
@@ -1277,14 +1278,28 @@ def _default_novelty() -> NoveltyThresholds:
     )
 
 
-def _at_least(minimum: Any) -> Any:
-    """A minimum that a counter is compared with, as the whole number that counter must reach."""
-    return math.ceil(minimum) if isinstance(minimum, float) and math.isfinite(minimum) else minimum
+def _whole(limit: Any, rounded: Callable[[float], int] = math.ceil) -> Any:
+    """``limit`` as the whole number that a counter meets at the same point.
+
+    ``rounded`` is ``math.floor`` where the counter has to go beyond the limit.
+    """
+    if not isinstance(limit, float) or math.isnan(limit):
+        return limit
+    if math.isinf(limit):
+        return sys.maxsize if limit > 0 else -sys.maxsize
+    return rounded(limit)
 
 
 def as_finite(value: Any) -> float:
-    """``value`` as a float that JSON can carry; no ratio or score reaches the largest one."""
-    return max(-sys.float_info.max, min(sys.float_info.max, float(value)))
+    """``value`` as a float that JSON can carry; no ratio or score reaches the largest one.
+
+    Raises:
+        ValueError: For NaN. Nothing compares with it, so no number decides the same.
+    """
+    number = float(value)
+    if math.isnan(number):
+        raise ValueError("a threshold must be a number, not NaN")
+    return max(-sys.float_info.max, min(sys.float_info.max, number))
 
 
 class TurnConfig(_Frozen):
@@ -1328,22 +1343,20 @@ class TurnConfig(_Frozen):
             ),
             novelty=NoveltyThresholds(
                 novelty_ratio_threshold=as_finite(novelty.novelty_ratio_threshold),
-                consecutive_low_novelty_limit=_at_least(novelty.consecutive_low_novelty_limit),
-                nudge_after_low_novelty=_at_least(novelty.nudge_after_low_novelty),
-                min_search_turns=novelty.min_search_turns,
+                consecutive_low_novelty_limit=_whole(novelty.consecutive_low_novelty_limit),
+                nudge_after_low_novelty=_whole(novelty.nudge_after_low_novelty),
+                min_search_turns=_whole(novelty.min_search_turns, math.floor),
             ),
             enable_budget_warning=controller._enable_budget_warning,
             enable_plateau_nudge=controller._enable_plateau_nudge,
             enable_search_novelty=controller._enable_search_novelty,
-            min_iterations_before_force_complete=_at_least(
+            min_iterations_before_force_complete=_whole(
                 controller._min_iterations_before_force_complete
             ),
             enable_fulfillment_complete=controller._enable_fulfillment_complete,
-            fulfillment_summary_min_chars=_at_least(controller._fulfillment_summary_min_chars),
-            fulfillment_min_findings=_at_least(controller._fulfillment_min_findings),
-            min_iterations_before_fulfillment=_at_least(
-                controller._min_iterations_before_fulfillment
-            ),
+            fulfillment_summary_min_chars=_whole(controller._fulfillment_summary_min_chars),
+            fulfillment_min_findings=_whole(controller._fulfillment_min_findings),
+            min_iterations_before_fulfillment=_whole(controller._min_iterations_before_fulfillment),
         )
 
 
