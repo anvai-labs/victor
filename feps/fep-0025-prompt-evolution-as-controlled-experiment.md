@@ -74,11 +74,14 @@ read it with this addendum.
   now in every request once and the shipped text of its section is not, in both
   arms' requests nothing else differs, and an artifact names only what a request
   carried (`tests/unit/evaluation/test_prompt_candidate_serving.py` checks this on
-  captured requests). No candidate has been measured since. Not yet unified with
+  captured requests). Approval is an exact one-sided paired test at 5%, divided by
+  the number of candidate arms, in place of the beat-noise floor, which approved
+  11–25% of useless candidates, depending on how many tasks disagreed; a suite without a baseline arm approves nothing.
+  No candidate has been measured since. Not yet unified with
   the interactive epsilon-serve path — that remains Phase 3.
 - **G5 (circular seeding) — narrowed** via per-task `observed_prompt_identities`
-  (every eval whose requests showed the candidate feeds selection). The pre-execution assignment of Phase 3
-  is still the clean fix.
+  (every eval whose requests showed the candidate feeds selection). The
+  pre-execution assignment of Phase 3 is still the clean fix.
 - **G4 (keying is decoration) — open.** Still `(section, provider)`;
   `task_type` still defaults for most traces. Phase 4 remains.
 - **G6 (nothing reaches other users) — open.** Still `scripts/prompt_candidates.py`
@@ -91,8 +94,8 @@ read it with this addendum.
   the output-style section" defect from the 2026-07-27 checkpoint). See
   `docs/architecture/adr/027-prompt-optimization-strategy-fidelity.md`.
 
-Net: Phases 1–2 are built on the benchmark path but have produced no valid result yet; the remaining
-work is Phase 3 (unify interactive + experimental evidence), Phase 4
+Net: Phases 1–2 are built on the benchmark path but have produced no valid
+result yet; the remaining work is Phase 3 (unify interactive + experimental evidence), Phase 4
 (population keying + `task_classification`), and Phase 5 (promotion to source).
 
 ## Motivation
@@ -223,6 +226,11 @@ ships.
 - **Contrastive framing.** Where an experiment has both arms, show the mutator
   where baseline succeeded and the variant failed. That is the signal GEPA's
   reflective step is designed around and currently never receives.
+- **Labelled sources (built).** Every session records where it came from (chat,
+  demo, workflow, benchmark) separately from its run kind. Demo evidence is
+  excluded unless requested.
+- **Held-out tasks (required, not built).** A task used for reflection cannot be
+  used to accept the resulting candidate. The split is stored with the experiment.
 
 ### Keying follows variance, not org chart
 

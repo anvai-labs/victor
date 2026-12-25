@@ -667,11 +667,6 @@ class OptimizationInjector:
                     or rec_metadata.get("prompt_section_name")
                     or section_name
                 )
-                learner.record_served(
-                    resolved_section,
-                    resolved_provider,
-                    str(rec_metadata.get("prompt_candidate_hash") or ""),
-                )
                 logger.info(
                     "[OptimizationInjector] Using evolved '%s' (gen=%s, conf=%.2f)",
                     section_name,

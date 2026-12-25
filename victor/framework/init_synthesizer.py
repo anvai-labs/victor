@@ -2155,12 +2155,6 @@ class InitSynthesizer:
                 exploration_enabled=getattr(po, "exploration_enabled", True),
                 exploration_epsilon=getattr(po, "exploration_epsilon", 0.1),
             ):
-                rec_metadata = dict(getattr(rec, "metadata", {}) or {})
-                learner.record_served(
-                    "INIT_SYNTHESIS_RULES",
-                    provider or "default",
-                    str(rec_metadata.get("prompt_candidate_hash") or ""),
-                )
                 logger.info(
                     "Using GEPA-evolved init rules " "(gen=%s, confidence=%.2f, %d chars)",
                     rec.reason,

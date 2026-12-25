@@ -91,6 +91,15 @@ class PromptCandidateEvaluationRun:
     label: str
 
 
+#: How often a candidate no better than the shipped prompt may be approved.
+APPROVAL_LEVEL = 0.05
+
+
+def _fair_coin_tail(wins: int, tosses: int) -> float:
+    """Probability of at least ``wins`` heads in ``tosses`` tosses of a fair coin."""
+    return sum(math.comb(tosses, i) for i in range(wins, tosses + 1)) / 2**tosses
+
+
 @dataclass(frozen=True)
 class PairedContrast:
     """One variant measured against the baseline on the *same* tasks.
@@ -125,27 +134,6 @@ class PairedContrast:
         return self.variant_only_pass - self.baseline_only_pass
 
     @property
-    def noise_floor(self) -> float:
-        """How large a lead a fair coin would produce on this many disagreements.
-
-        Under the null the variant wins each discordant task with probability
-        one half, so the effect has mean zero and standard deviation
-        ``sqrt(discordant)``. A lead smaller than that is indistinguishable from
-        chance however many tasks were run.
-
-        This is why "positive effect over enough disagreements" was not a
-        sufficient gate: a candidate cleared it at 8 versus 6 — an effect of two
-        against a noise floor of 3.7, which the exact test scored p=0.79. The
-        floor scales with the evidence, so more tasks demand a bigger lead in
-        absolute terms while making a genuine one easier to reach.
-        """
-        return math.sqrt(self.discordant)
-
-    def beats_noise(self) -> bool:
-        """True when the lead exceeds what chance alone would produce."""
-        return self.effect >= self.noise_floor and self.effect > 0
-
-    @property
     def mcnemar_p(self) -> float:
         """Two-sided exact p for the discordant split under a fair coin.
 
@@ -158,8 +146,25 @@ class PairedContrast:
         if n == 0:
             return 1.0
         extreme = max(self.variant_only_pass, self.baseline_only_pass)
-        tail = sum(math.comb(n, i) for i in range(extreme, n + 1)) / (2**n)
-        return min(1.0, 2.0 * tail)
+        return min(1.0, 2.0 * _fair_coin_tail(extreme, n))
+
+    @property
+    def one_sided_p(self) -> float:
+        """Chance that a variant no better than the baseline wins at least this often.
+
+        If the variant is no better, it wins each task the arms disagree on with
+        probability at most one half, so this is an exact upper bound for any
+        number of tasks. Being worse is never evidence for the variant.
+        """
+        return _fair_coin_tail(self.variant_only_pass, self.discordant)
+
+    def beats_baseline(self, level: float = APPROVAL_LEVEL) -> bool:
+        """Whether the variant is better by the exact paired test at ``level``.
+
+        A useless variant passes with probability at most ``level``. The rule this
+        replaces, a lead of one standard deviation, let 11-25% through.
+        """
+        return self.one_sided_p <= level
 
     @classmethod
     def from_results(
@@ -209,7 +214,7 @@ class PairedContrast:
         return (
             f"{sign}{self.effect}/{self.n_paired} "
             f"(disc {self.variant_only_pass}/{self.baseline_only_pass}, "
-            f"p={self.mcnemar_p:.2f})"
+            f"one-sided p={self.one_sided_p:.3f})"
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -222,6 +227,7 @@ class PairedContrast:
             "discordant": self.discordant,
             "effect": self.effect,
             "mcnemar_p": self.mcnemar_p,
+            "one_sided_p": self.one_sided_p,
         }
 
 

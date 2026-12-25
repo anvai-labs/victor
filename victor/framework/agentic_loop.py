@@ -1637,11 +1637,8 @@ class AgenticLoop(TopologyPlanningMixin):
             duration = time.time() - start_time
 
             _loop_guards.enforce()
-            # Attribute this turn's outcome to the served prompt candidates so
-            # their Thompson posteriors update (closes the prompt-optimization
-            # reward loop — FEP-0017). Shared with run_streaming() so buffered
-            # and streaming chat train the learner identically; success is
-            # derived from the completion SCORE, not the COMPLETE flag.
+            # Record this turn's own score beside the prompt candidates it was
+            # served, as a diagnostic (FEP-0017). It rewards no candidate.
             self._emit_prompt_reward_outcome(
                 iterations[-1].evaluation if iterations else None, state
             )
@@ -2128,14 +2125,12 @@ class AgenticLoop(TopologyPlanningMixin):
         evaluation: Optional[EvaluationResult],
         state: Dict[str, Any],
     ) -> None:
-        """Attribute a turn's outcome to the prompt candidates served this turn.
+        """Record the loop's own score beside the prompt candidates served this turn.
 
-        Shared by ``run()`` and ``run_streaming()`` so buffered and streaming
-        chat update the ``prompt_optimizer`` learner identically (FEP-0017
-        streaming parity). Non-blocking; no-op when no candidate was served or
-        no evaluation exists. Success is derived from the completion score
-        inside the emitter, not the COMPLETE flag — a mid-task CONTINUE turn with
-        good progress should reward (not penalize) the served candidate.
+        A diagnostic, not a reward (FEP-0017): reflection reads it as context, and
+        no candidate's posterior moves on it. Shared by ``run()`` and
+        ``run_streaming()``. Non-blocking; no-op when no candidate was served or
+        no evaluation exists.
         """
         if evaluation is None:
             return
@@ -2554,7 +2549,7 @@ class AgenticLoop(TopologyPlanningMixin):
                     EvaluationDecision.FAIL,
                     EvaluationDecision.ESCALATE,
                 ):
-                    # Streaming parity: attribute the turn outcome to served prompt
+                    # Streaming parity: record the turn score beside the served prompt
                     # candidates before ending the stream (FEP-0017; mirrors run()).
                     _loop_guards.enforce()
                     self._emit_prompt_reward_outcome(evaluation, state)
@@ -2577,8 +2572,8 @@ class AgenticLoop(TopologyPlanningMixin):
                     return
                 self._inject_decide_nudges(evaluation, turn_decision)
 
-            # Loop exhausted without a terminal decision — attribute the final turn's
-            # evaluation too (FEP-0017 streaming parity; mirrors run()'s epilogue).
+            # Loop exhausted without a terminal decision — record the final turn's
+            # score too (FEP-0017 streaming parity; mirrors run()'s epilogue).
             self._emit_prompt_reward_outcome(evaluation, state)
             exhausted = f"Maximum iterations ({effective_max}) reached without completion"
             yield self._terminal_stream_outcome(

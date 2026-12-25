@@ -14,7 +14,7 @@
 
 """The FEP-0017 loop must actually turn, end to end.
 
-Each link — the serve gate, the served-hash ledger, reward resolution — has its
+Each link — the serve gate, reward resolution — has its
 own unit test. None of them asserts the property the FEP exists to guarantee:
 that a candidate which starts inert (``alpha=beta=1, sample_count=0``, the state
 GEPA writes) can be served, rewarded, and end up served again *on merit* rather
@@ -85,7 +85,11 @@ def _reward(learner, *, success: bool, score: float) -> None:
             success=success,
             quality_score=score,
             timestamp=datetime.now(),
-            metadata={"prompt_section": SECTION, "prompt_candidate_hash": CANDIDATE_HASH},
+            metadata={
+                "prompt_section": SECTION,
+                "prompt_candidate_hash": CANDIDATE_HASH,
+                "verdict_source": "hidden_tests",
+            },
         )
     )
 
@@ -123,8 +127,6 @@ class TestLoopCloses:
 
     def test_serve_then_reward_moves_the_posterior(self, learner):
         candidate = _fresh_candidate(learner)
-        rec = _recommend(learner)
-        learner.record_served(SECTION, PROVIDER, rec.metadata["prompt_candidate_hash"])
 
         _reward(learner, success=True, score=0.9)
 
@@ -137,7 +139,6 @@ class TestLoopCloses:
         _fresh_candidate(learner)
         rec = _recommend(learner)
         assert should_serve_candidate(rec, exploration_enabled=True, exploration_epsilon=1.0)
-        learner.record_served(SECTION, PROVIDER, rec.metadata["prompt_candidate_hash"])
 
         for _ in range(6):
             _reward(learner, success=True, score=0.9)
@@ -152,8 +153,6 @@ class TestLoopCloses:
 
     def test_failures_push_the_posterior_the_other_way(self, learner):
         candidate = _fresh_candidate(learner)
-        rec = _recommend(learner)
-        learner.record_served(SECTION, PROVIDER, rec.metadata["prompt_candidate_hash"])
 
         for _ in range(5):
             _reward(learner, success=False, score=0.1)
@@ -261,7 +260,6 @@ class TestBenchmarkGateHasAnExit:
         assert should_serve_candidate(
             rec, exploration_enabled=True, exploration_epsilon=1.0, rng=_DrawsLow()
         )
-        learner.record_served(SECTION, PROVIDER, rec.metadata["prompt_candidate_hash"])
 
         _reward(learner, success=True, score=0.9)
 

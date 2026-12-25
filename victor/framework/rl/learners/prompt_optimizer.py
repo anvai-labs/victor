@@ -161,11 +161,12 @@ def should_serve_candidate(
       - **proven** (live confidence above the floor with enough samples), or
       - **benchmark-approved** (validated by a suite, even at sample_count=0), or
       - **explored** — with probability ``exploration_epsilon`` when exploration
-        is enabled, so a fresh candidate can bootstrap its Thompson posterior.
+        is enabled. A chat does not reward it (FEP-0017): evidence comes from a
+        benchmark.
 
     The exploration path is bounded upstream by the persist structural gate
     (growth_exceeded/repeated_trigrams), so explored candidates are never
-    corrupt — at worst mediocre, which the reward signal then corrects.
+    corrupt — at worst mediocre.
     """
     if rec is None:
         return False
@@ -179,10 +180,8 @@ def should_serve_candidate(
             return True
 
     # A candidate still awaiting its benchmark is reachable *only* here. It is
-    # never trusted on merit — no proven path, no approved path — but it can
-    # accumulate the live evidence that a benchmark would otherwise have to
-    # supply. Without this the gate has no exit and the candidate is inert
-    # forever; see _servable_candidates.
+    # never trusted on merit — no proven path, no approved path; see
+    # _pending_benchmark_candidates.
     epsilon = exploration_epsilon
     if pending_benchmark:
         epsilon *= PENDING_BENCHMARK_EXPLORATION_FACTOR
@@ -193,6 +192,9 @@ def should_serve_candidate(
 
 
 _SERVE_RNG = random.Random()
+
+#: Checks whose verdict may reward a candidate. None of them asks the agent.
+INDEPENDENT_CHECKS = frozenset({"oracle", "hidden_tests", "benchmark_verifier"})
 
 _DEFAULT_EVOLVABLE_SECTIONS = [
     "ASI_TOOL_EFFECTIVENESS_GUIDANCE",
@@ -266,11 +268,6 @@ class PromptOptimizerLearner(BaseLearner):
         self._extra_strategies: Dict[str, List["PromptOptimizationStrategy"]] = {}
         # Section-specific strategy overrides (e.g., FEW_SHOT_EXAMPLES → MIPROv2)
         self._candidates: Dict[str, List[PromptCandidate]] = {}
-        # Last candidate actually injected into the live prompt per
-        # (section, provider) — lets record_outcome attribute an outcome to a
-        # brand-new candidate (is_active=False, sample_count=0) so it can earn
-        # its first reward. Set by record_served() at injection time.
-        self._last_served: Dict[str, str] = {}
         # Lazily loaded session_id -> ground-truth outcome from benchmark runs.
         self._harness_verdict_cache: Optional[Dict[str, HarnessVerdict]] = None
         self._use_pareto = use_pareto
@@ -710,88 +707,39 @@ class PromptOptimizerLearner(BaseLearner):
         ]
 
     def record_outcome(self, outcome: RLOutcome) -> None:
-        """Update posteriors for the candidate that was served.
+        """Update the posterior of a candidate that was served and independently checked.
 
-        A freshly-evolved candidate has ``is_active=False`` and
-        ``sample_count=0``, so a pure active/sample_count lookup could never
-        find it (chicken-and-egg: unrewardable until already rewarded). We
-        therefore resolve the served candidate by hash first — from the
-        outcome metadata, then the last-served ledger — before falling back to
-        active / sample_count>0.
+        Two facts are required in ``outcome.metadata``, and without both nothing
+        is updated: ``prompt_candidate_hash``, the text the request actually
+        carried, and ``verdict_source``, one of :data:`INDEPENDENT_CHECKS`.
+        ``outcome.success`` is that check's verdict. ``quality_score`` is not
+        used: it is the agent's view of its own work.
         """
         section = outcome.metadata.get("prompt_section")
-        if not section:
-            return
-
-        provider = outcome.provider or "default"
         served_hash = outcome.metadata.get("prompt_candidate_hash")
+        if not section or not served_hash:
+            return
+        if outcome.metadata.get("verdict_source") not in INDEPENDENT_CHECKS:
+            return
 
         # Try provider-specific first, then default
         for key in [
-            self._candidate_key(section, provider),
+            self._candidate_key(section, outcome.provider or "default"),
             self._candidate_key(section, "default"),
         ]:
-            candidate = self._resolve_reward_candidate(key, served_hash)
+            candidate = next(
+                (c for c in self._candidates.get(key, []) if c.text_hash == served_hash), None
+            )
             if candidate is None:
                 continue
-            success = outcome.success and outcome.quality_score >= 0.5
-            candidate.update(success)
+            verdict = 1.0 if outcome.success else 0.0
+            candidate.update(outcome.success)
             candidate.scores["completion_score"] = (
-                candidate.scores.get("completion_score", 0.0) * 0.9 + outcome.quality_score * 0.1
+                candidate.scores.get("completion_score", 0.0) * 0.9 + verdict * 0.1
             )
-            self._record_pareto_outcome(
-                key=key,
-                candidate=candidate,
-                outcome=outcome,
-            )
+            self._record_pareto_outcome(key=key, candidate=candidate, outcome=outcome)
             self._save_candidate(candidate)
             return
-
-    def _resolve_reward_candidate(
-        self,
-        key: str,
-        served_hash: Optional[str],
-    ) -> Optional[PromptCandidate]:
-        """Find the candidate to reward for a (section, provider) key.
-
-        Preference order:
-          1. exact hash match — from the outcome metadata or the last-served
-             ledger; this unblocks a brand-new ``sample_count=0`` candidate;
-          2. the active candidate;
-          3. the most-recently rewarded candidate (``sample_count > 0``).
-        """
-        candidates = self._candidates.get(key, [])
-        if not candidates:
-            return None
-        wanted = served_hash or self._last_served.get(key)
-        if wanted:
-            for candidate in candidates:
-                if candidate.text_hash == wanted:
-                    return candidate
-        active = [c for c in candidates if c.is_active]
-        if active:
-            return active[-1]
-        sampled = [c for c in candidates if c.sample_count > 0]
-        if sampled:
-            return sampled[-1]
-        return None
-
-    def record_served(
-        self,
-        section_name: str,
-        provider: str,
-        text_hash: str,
-    ) -> None:
-        """Record the candidate most recently served for a (section, provider).
-
-        Called by the optimization injector when a candidate is actually
-        injected into the live prompt, so a subsequent ``record_outcome`` can
-        attribute the turn's outcome to it even before it has any rewards
-        (``sample_count=0``).
-        """
-        if not text_hash:
-            return
-        self._last_served[self._candidate_key(section_name, provider or "default")] = text_hash
 
     def get_recommendation(
         self,
@@ -1299,7 +1247,6 @@ class PromptOptimizerLearner(BaseLearner):
         suite: Any,
         *,
         min_pass_rate: float = 0.5,
-        min_discordant: int = 8,
         promote_best: bool = False,
     ) -> PromptCandidateBenchmarkSyncResult:
         """Write a candidate-bound benchmark suite back into prompt-candidate state.
@@ -1309,26 +1256,27 @@ class PromptOptimizerLearner(BaseLearner):
         - only the suite winner can satisfy benchmark gating by default
         - promotion remains opt-in and only happens after the winner passes the gate
 
-        When the suite carries a baseline arm the gate is **comparative**: the
-        winner must beat the seed on the same tasks, by enough disagreements to
-        mean anything. An absolute pass rate cannot answer the question being
-        asked — it approves a candidate that clears 50% while being worse than
-        the prompt it replaces, and rejects one that beats the seed on a hard
-        benchmark. ``min_discordant`` is the floor on evidence: fewer than this
-        many tasks where the arms disagree is not a result, whichever way it
-        leans.
+        The gate is **comparative**: the winner must beat the seed on the same
+        tasks, by the exact one-sided paired test at :data:`APPROVAL_LEVEL`. The
+        winner is the best of several arms, and the best of many useless prompts
+        often looks good, so the level is divided by the number of arms compared.
+        A suite of useless candidates is then approved at most that often.
 
-        The p-value is reported, never enforced. At these sample sizes it is
-        advisory — a decision aid for the human reading the row, not a gate.
+        Without a baseline arm nothing is approved. Scores are recorded, but a
+        pass rate alone cannot say whether a prompt is better than the one it
+        would replace.
 
-        Without a baseline arm this falls back to the old absolute threshold and
-        says so, because a suite with nothing to compare against is an
-        observation, not an experiment.
+        Args:
+            suite: The evaluated suite
+            min_pass_rate: Accepted for compatibility and has no effect. It
+                approved candidates that were worse than the seed on easy tasks.
+            promote_best: Also promote the winner, if it is approved
+
+        Returns:
+            One decision for each arm that was evaluated
         """
         if min_pass_rate < 0.0 or min_pass_rate > 1.0:
             raise ValueError("min_pass_rate must be between 0.0 and 1.0")
-        if min_discordant < 0:
-            raise ValueError("min_discordant must be non-negative")
 
         runs = list(getattr(suite, "runs", []) or [])
         if not runs:
@@ -1344,10 +1292,8 @@ class PromptOptimizerLearner(BaseLearner):
             return PromptCandidateBenchmarkSyncResult()
         if baseline_run is None:
             logger.warning(
-                "Suite has no baseline arm, so candidates cannot be compared to the "
-                "seed; falling back to the absolute pass-rate gate (>= %.2f). Re-run "
-                "with --include-baseline for a real contrast.",
-                min_pass_rate,
+                "Suite has no baseline arm, so no candidate can be approved. Re-run "
+                "with --include-baseline for a real contrast."
             )
 
         # An arm that did not send its own prompt says nothing about that prompt. Its
@@ -1375,7 +1321,10 @@ class PromptOptimizerLearner(BaseLearner):
             duration_seconds = float(getattr(result, "duration_seconds", 0.0) or 0.0)
             return (pass_rate, total_tasks, -duration_seconds)
 
+        from victor.evaluation.harness import APPROVAL_LEVEL
+
         ranked_runs = sorted(runs, key=_run_sort_key, reverse=True)
+        level = APPROVAL_LEVEL / len(ranked_runs)
         best_run = ranked_runs[0]
         best_hash = getattr(getattr(best_run, "config", None), "prompt_candidate_hash", None)
 
@@ -1425,28 +1374,17 @@ class PromptOptimizerLearner(BaseLearner):
 
             contrast = self._paired_contrast(baseline_run, run)
             is_winner = prompt_candidate_hash == best_hash
-            if contrast is not None:
-                # Enough disagreements *and* a lead bigger than chance would
-                # produce on that many. The first condition alone approved a
-                # candidate at 8 versus 6 — 14 disagreements is plenty of
-                # evidence, and an effect of 2 against a 3.7 noise floor is
-                # still a coin flip (the exact test said p=0.79). Volume of
-                # disagreement is not the same question as asymmetry of it.
-                passed = (
-                    is_winner and contrast.discordant >= min_discordant and contrast.beats_noise()
+            passed = is_winner and contrast is not None and contrast.beats_baseline(level)
+            if is_winner and contrast is not None and not passed:
+                logger.info(
+                    "Candidate %s did not beat the seed: %s (needs one-sided p <= %.4f, "
+                    "%.2f over %d arm(s)).",
+                    prompt_candidate_hash[:12],
+                    contrast.summary(),
+                    level,
+                    APPROVAL_LEVEL,
+                    len(ranked_runs),
                 )
-                if is_winner and not passed:
-                    logger.info(
-                        "Candidate %s did not clear the comparative gate: %s "
-                        "(needs %d+ discordant tasks and an effect above the "
-                        "%.1f noise floor).",
-                        prompt_candidate_hash[:12],
-                        contrast.summary(),
-                        min_discordant,
-                        contrast.noise_floor,
-                    )
-            else:
-                passed = is_winner and score > 0.0 and score >= min_pass_rate
 
             candidate = None
             recorded = bool(section_name and prompt_candidate_hash)
@@ -1713,7 +1651,7 @@ class PromptOptimizerLearner(BaseLearner):
             instance_scores=candidate.instance_scores,
         )
         frontier.update_instance_score(
-            candidate.text_hash, instance_id, self._compute_reward(outcome)
+            candidate.text_hash, instance_id, 1.0 if outcome.success else 0.0
         )
         self._sync_pareto_state(key)
 

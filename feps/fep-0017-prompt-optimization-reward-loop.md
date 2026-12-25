@@ -4,7 +4,7 @@ title: "Close the prompt-optimization reward loop — serve, attribute, and rewa
 type: Standards Track
 status: Implemented
 created: 2026-07-14
-modified: 2026-07-14
+modified: 2026-12-25
 authors:
   - name: Vijaykumar Singh
     email: vijay@anvaiops.com
@@ -27,6 +27,11 @@ relaxed gate (proven OR benchmark-approved OR epsilon-explored); (2) **attribute
 each served turn's outcome through a new `PROMPT_CANDIDATE_USED` RL event wired
 into the existing dispatch; (3) **reward** by fixing the `record_outcome`
 chicken-and-egg so a `sample_count=0` candidate can be found by its served hash.
+
+> **Amended 2026-12-25.** Only independently checked results reward a candidate. See
+> [Reward](#reward-record_outcome-resolution); the score-based rule this FEP first
+> shipped is superseded, and with it the claim that ordinary chat turns move a
+> candidate's posterior.
 
 ## Motivation
 
@@ -88,31 +93,33 @@ outcome)` — no new dispatch code is required.
 
 ### Reward (`record_outcome` resolution)
 
-`record_outcome` resolves the candidate by hash first — from
-`outcome.metadata["prompt_candidate_hash"]`, then the `_last_served` ledger —
-before falling back to active / `sample_count > 0`. This unblocks a brand-new
-candidate. The posterior update (`candidate.update(success)` → α/β/sample_count,
-plus the EMA `completion_score`) is unchanged.
+A reward requires the hash of the text actually served and a verdict from an
+independent check. Without both, nothing is updated. The loop's completion score
+is a diagnostic, not a reward. End-of-chat feedback does not update a candidate.
 
-**Success is derived from the completion score, not the agentic-loop COMPLETE
-flag.** `emit_prompt_candidate_outcome` computes
-`success = reward_success_from_score(completion_score)` (`>= 0.5`). A mid-task
-`CONTINUE` turn is not a prompt failure: scoring `COMPLETE`-only would make every
-non-terminal turn penalize (`beta++`) the served candidate, biasing the posterior
-toward *turn position* rather than prompt quality. Using the continuous score
-removes that bias. (Deeper limitation — per-turn progress is still a confounded
-proxy for prompt quality; session-level attribution remains the principled
-longer-term signal, see Unresolved Questions.)
+- The outcome's metadata must carry `prompt_candidate_hash` and a
+  `verdict_source` of `oracle`, `hidden_tests` or `benchmark_verifier`. There is
+  no fallback to a last-served, active or previously sampled candidate.
+- `outcome.success` is the check's verdict, and it alone moves α/β/sample_count.
+- The agentic loop still emits `PROMPT_CANDIDATE_USED` with its completion score.
+  The score is stored as an outcome row, which reflection reads as context.
+- No chat path produces a verdict, so today evidence comes from benchmark suites
+  only. They record their result and approval on the candidate directly
+  (`sync_evaluation_suite`), by the rule in FEP-0025.
+
+**Superseded (2026-12-25): the score-based rule.** `record_outcome` used to fall
+back from the outcome's hash to the `_last_served` ledger, the active candidate
+and the last sampled one, and `success` was `completion_score >= 0.5`. The loop
+was grading its own work, and a turn could reward a candidate it was not served.
 
 ### Lifecycle (closed loop)
 
 ```
 evolve() stores candidate (gen N)
-  └─ chat turn: injector serves it (proven/approved/explore) → record_served()
-       └─ turn completes → record_prompt_candidate_outcome(score, success)
-            └─ PROMPT_CANDIDATE_USED → dispatch → record_outcome
-                 └─ candidate α/β/sample_count update; confidence rises
-                      └─ next turns serve it more when good (Thompson Sampling)
+  └─ benchmark suite binds it and checks that the requests carry it
+       └─ hidden tests or a verifier decide each task
+            └─ sync_evaluation_suite → exact paired test against the shipped text
+                 └─ approved: served on merit;  otherwise: result recorded only
 ```
 
 ## Benefits
@@ -151,8 +158,11 @@ evolve() stores candidate (gen N)
 - **Multi-section credit assignment**: when several sections are served in one
   turn, each currently receives the same turn-level completion score.
   Per-section/counterfactual attribution is deferred.
-- **Reward cadence vs. noise**: per-turn completion scores are noisy; whether a
-  per-session aggregate would learn faster is left to measurement.
+- ~~**Reward cadence vs. noise**~~ — moot since the 2026-12-25 amendment:
+  completion scores, per turn or per session, are no longer rewards.
+- **Exploration without evidence** (open since the amendment): exploration still
+  serves an unmeasured candidate in a share of chats when prompt optimization is
+  on, but those chats can no longer teach it anything.
 
 ## Implementation Plan
 

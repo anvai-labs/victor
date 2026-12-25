@@ -83,6 +83,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that was not sent is recorded as "bound, not served", the suite verdict is
   `RED_NOT_SERVED`, and nothing is recorded for the candidate. Older artifacts that name a
   candidate only because it was configured are no longer counted as evidence.
+- Prompt candidates are rewarded only by an independent check (an oracle, hidden tests or a
+  benchmark verifier) of a run that was sent their text. The agent's score for its own turn is
+  kept as a diagnostic, and ending a chat no longer rewards a candidate (FEP-0017).
+- A prompt candidate is approved only when it beats the shipped prompt by an exact paired test
+  at a one-sided 5% level, shared among the candidates of the suite. The previous rule approved
+  more than one useless candidate in ten. A suite without `--include-baseline` approves nothing,
+  and `--min-approval-pass-rate` no longer has an effect.
 
 ## [0.36.0] - Source candidate, 2026-12-24
 

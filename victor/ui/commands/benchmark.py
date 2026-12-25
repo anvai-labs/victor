@@ -1585,7 +1585,10 @@ def run_prompt_suite(
         "--min-approval-pass-rate",
         min=0.0,
         max=1.0,
-        help="Minimum pass rate the suite winner must reach before benchmark approval.",
+        help=(
+            "Has no effect and is kept for existing scripts. Approval needs a baseline arm "
+            "(--include-baseline) and a win over it by the exact paired test."
+        ),
     ),
     ci_gate: bool = typer.Option(
         False,

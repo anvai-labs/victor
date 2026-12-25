@@ -21,9 +21,11 @@ task set, so pairing cancels task difficulty and only the disagreements carry
 signal.
 """
 
+import math
+
 import pytest
 
-from victor.evaluation.harness import PairedContrast
+from victor.evaluation.harness import APPROVAL_LEVEL, PairedContrast
 from victor.evaluation.protocol import EvaluationResult, TaskResult, TaskStatus
 
 
@@ -123,8 +125,63 @@ class TestMcNemar:
             assert contrast(v, v).mcnemar_p <= 1.0
 
     def test_summary_reads_as_a_decision_aid(self):
-        assert contrast(11, 3, both=20, neither=6).summary() == "+8/40 (disc 11/3, p=0.06)"
+        assert (
+            contrast(11, 3, both=20, neither=6).summary() == "+8/40 (disc 11/3, one-sided p=0.029)"
+        )
         assert contrast(1, 5).summary().startswith("-4/")
+
+
+def approval_rate(rule, discordant: int, win_probability: float = 0.5) -> float:
+    """Exact probability that ``rule`` approves, summed over every possible split."""
+    p = win_probability
+    return sum(
+        math.comb(discordant, won) * p**won * (1 - p) ** (discordant - won)
+        for won in range(discordant + 1)
+        if rule(contrast(won, discordant - won))
+    )
+
+
+class TestApprovalRule:
+    """How often a useless candidate is approved, computed and not sampled."""
+
+    DISCORDANT = range(0, 201)
+
+    @pytest.mark.parametrize("level", [0.05, 0.05 / 4])
+    def test_a_useless_candidate_passes_at_most_that_often(self, level):
+        rates = [approval_rate(lambda c: c.beats_baseline(level), n) for n in self.DISCORDANT]
+        assert max(rates) <= level
+
+    def test_a_harmful_candidate_passes_even_less(self):
+        for n in (5, 14, 40):
+            harmful = approval_rate(PairedContrast.beats_baseline, n, win_probability=0.4)
+            assert harmful < approval_rate(PairedContrast.beats_baseline, n)
+
+    def test_the_rule_it_replaces_did_not_hold_the_level(self):
+        """Eight disagreements and a lead of one standard deviation: 11% to 25%."""
+
+        def old_rule(c):
+            return c.discordant >= 8 and c.effect > 0 and c.effect >= math.sqrt(c.discordant)
+
+        rates = [approval_rate(old_rule, n) for n in range(8, 201)]
+        assert min(rates) > 2 * APPROVAL_LEVEL
+        assert max(rates) == pytest.approx(0.254, abs=0.001)
+
+    def test_a_real_improvement_still_passes(self):
+        """The rule is strict, not closed: winning 3 of 4 disagreements is found."""
+        assert approval_rate(PairedContrast.beats_baseline, 40, win_probability=0.75) > 0.9
+
+    def test_the_best_of_several_useless_arms_stays_at_the_level(self):
+        """Dividing the level by the number of arms bounds the chance that any passes."""
+        for arms in range(1, 9):
+            each = max(
+                approval_rate(lambda c: c.beats_baseline(APPROVAL_LEVEL / arms), n)
+                for n in self.DISCORDANT
+            )
+            assert arms * each <= APPROVAL_LEVEL
+
+    def test_no_disagreement_is_no_evidence(self):
+        assert contrast(0, 0, both=40).one_sided_p == 1.0
+        assert not contrast(0, 0, both=40).beats_baseline()
 
 
 class TestSuiteArtifactsCarryPerTaskOutcomes:
@@ -309,50 +366,19 @@ class TestThrottledTasksAreNotEvidence:
 
 
 class TestALeadMustBeatChance:
-    """Volume of disagreement is not the same question as asymmetry of it.
+    """Volume of disagreement is not the same question as asymmetry of it."""
 
-    The gate asked for a positive effect over enough discordant tasks, and
-    approved a candidate at 8 versus 6: fourteen disagreements is ample
-    evidence, and a lead of two is still a coin flip. The exact test scored it
-    p=0.79. Under the null the effect has mean zero and standard deviation
-    sqrt(discordant), so that is the bar a real lead has to clear.
-    """
+    @pytest.mark.parametrize(
+        "won, lost, expected",
+        [(5, 0, 1 / 32), (4, 0, 1 / 16), (11, 3, 0.0287), (8, 6, 0.3953), (0, 10, 1.0)],
+    )
+    def test_exact_one_sided_p(self, won, lost, expected):
+        assert contrast(won, lost).one_sided_p == pytest.approx(expected, abs=1e-4)
 
-    @staticmethod
-    def split(variant_only, baseline_only):
-        return PairedContrast(
-            n_paired=variant_only + baseline_only,
-            variant_only_pass=variant_only,
-            baseline_only_pass=baseline_only,
-            both_pass=0,
-            both_fail=0,
-        )
+    @pytest.mark.parametrize("won, lost", [(8, 6), (9, 5), (10, 4), (4, 0), (7, 7), (0, 10)])
+    def test_a_lead_that_luck_explains_is_refused(self, won, lost):
+        assert contrast(won, lost).beats_baseline() is False
 
-    def test_the_floor_is_the_null_standard_deviation(self):
-        assert self.split(7, 7).noise_floor == pytest.approx(14**0.5)
-        assert self.split(5, 5).noise_floor == pytest.approx(10**0.5)
-
-    @pytest.mark.parametrize("v,b", [(8, 6), (6, 4), (4, 5), (7, 7)])
-    def test_leads_inside_the_noise_are_refused(self, v, b):
-        """Every result this session landed here."""
-        c = self.split(v, b)
-        assert c.beats_noise() is False
-        assert c.mcnemar_p > 0.5, "sanity: the exact test agrees these are noise"
-
-    @pytest.mark.parametrize("v,b", [(8, 1), (10, 0), (11, 3), (25, 10)])
-    def test_real_leads_still_pass(self, v, b):
-        c = self.split(v, b)
-        assert c.beats_noise() is True
-        assert c.mcnemar_p < 0.2, "sanity: the exact test agrees these are signal"
-
-    def test_a_tie_never_beats_the_floor(self):
-        assert self.split(0, 0).beats_noise() is False
-        assert self.split(6, 6).beats_noise() is False
-
-    def test_a_loss_never_passes_however_lopsided(self):
-        assert self.split(0, 10).beats_noise() is False
-
-    def test_more_tasks_demand_a_bigger_absolute_lead(self):
-        """The floor scales with evidence rather than being a fixed number."""
-        assert self.split(3, 0).beats_noise() is True  # 3 vs floor 1.7
-        assert self.split(3, 22).noise_floor > self.split(3, 0).noise_floor
+    @pytest.mark.parametrize("won, lost", [(5, 0), (8, 1), (10, 0), (11, 3), (25, 10)])
+    def test_a_real_lead_passes(self, won, lost):
+        assert contrast(won, lost).beats_baseline() is True

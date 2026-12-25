@@ -136,7 +136,7 @@ class TestTheGateIsComparative:
         baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("PPPPPPPPFF"))
         weaker = make_arm("cand-worse", outcomes("PPPPPPFFFF"))
 
-        result = learner.sync_evaluation_suite(suite(baseline, weaker), min_discordant=2)
+        result = learner.sync_evaluation_suite(suite(baseline, weaker))
 
         decision = result.decisions[0]
         assert decision.score == pytest.approx(0.6), "clears the old absolute bar"
@@ -148,30 +148,52 @@ class TestTheGateIsComparative:
         baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("PFFFFFFFFF"))
         better = make_arm("cand-better", outcomes("PPPPPPPFFF"))
 
-        result = learner.sync_evaluation_suite(suite(baseline, better), min_discordant=6)
+        result = learner.sync_evaluation_suite(suite(baseline, better))
 
         decision = result.decisions[0]
         assert decision.paired_contrast.effect == 6
         assert decision.passed is True
         assert result.approved_prompt_candidate_hash == "cand-better"
 
-    def test_too_few_disagreements_is_not_a_result(self, learner):
-        """A one-task lead over forty tasks is noise, whichever way it leans."""
-        baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("PPPPPPPPPF"))
-        marginal = make_arm("cand-marginal", outcomes("PPPPPPPPPP"))
+    @pytest.mark.parametrize(
+        "won, lost, approved",
+        [
+            (1, 0, False),
+            (4, 0, False),
+            (5, 0, True),  # one-sided p = 1/32
+            (8, 6, False),
+            (9, 5, False),  # a lead of one standard deviation, which used to pass
+            (10, 4, False),  # p = 0.09, likewise
+            (11, 3, True),  # p = 0.029
+        ],
+    )
+    def test_the_lead_must_be_beyond_luck(self, learner, won, lost, approved):
+        baseline = make_arm(BASELINE_CANDIDATE_HASH, [False] * won + [True] * lost)
+        candidate = make_arm("cand-marginal", [True] * won + [False] * lost)
 
-        result = learner.sync_evaluation_suite(suite(baseline, marginal), min_discordant=8)
+        result = learner.sync_evaluation_suite(suite(baseline, candidate))
 
-        decision = result.decisions[0]
-        assert decision.paired_contrast.effect == 1
-        assert decision.paired_contrast.discordant == 1
-        assert decision.passed is False, "one discordant task cannot approve a prompt"
+        assert result.decisions[0].passed is approved
+        assert (result.approved_prompt_candidate_hash == "cand-marginal") is approved
+
+    def test_the_best_of_several_arms_needs_a_clearer_win(self, learner):
+        """Five wins to none is luck often enough when four candidates try for it."""
+        baseline = make_arm(BASELINE_CANDIDATE_HASH, [False] * 7)
+        lucky = make_arm("cand-better", [True] * 5 + [False] * 2)
+        others = [make_arm(h, [False] * 7) for h in ("cand-worse", "cand-tied", "cand-a")]
+
+        assert (
+            not learner.sync_evaluation_suite(suite(baseline, lucky, *others)).decisions[0].passed
+        )
+
+        clear = make_arm("cand-better", [True] * 7)
+        assert learner.sync_evaluation_suite(suite(baseline, clear, *others)).decisions[0].passed
 
     def test_a_tie_does_not_pass(self, learner):
         baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("PPFFPPFF"))
         tied = make_arm("cand-tied", outcomes("PPFFFFPP"))
 
-        result = learner.sync_evaluation_suite(suite(baseline, tied), min_discordant=2)
+        result = learner.sync_evaluation_suite(suite(baseline, tied))
 
         assert result.decisions[0].paired_contrast.effect == 0
         assert result.decisions[0].passed is False
@@ -192,7 +214,7 @@ class TestOnlyAServedArmIsEvidence:
         baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("PFFFFFFFFF"))
         better = self.unserve(make_arm("cand-better", outcomes("PPPPPPPPPP")))
 
-        result = learner.sync_evaluation_suite(suite(baseline, better), min_discordant=6)
+        result = learner.sync_evaluation_suite(suite(baseline, better))
 
         assert result.decisions == []
         assert result.approved_prompt_candidate_hash is None
@@ -205,7 +227,7 @@ class TestOnlyAServedArmIsEvidence:
         baseline = self.unserve(make_arm(BASELINE_CANDIDATE_HASH, outcomes("PFFFFFFFFF")))
         better = make_arm("cand-better", outcomes("PPPPPPPPPP"))
 
-        result = learner.sync_evaluation_suite(suite(baseline, better), min_discordant=6)
+        result = learner.sync_evaluation_suite(suite(baseline, better))
 
         assert result.decisions == []
 
@@ -215,7 +237,7 @@ class TestOnlyAServedArmIsEvidence:
         for task in better.result.task_results:
             task.metadata = {}
 
-        result = learner.sync_evaluation_suite(suite(baseline, better), min_discordant=6)
+        result = learner.sync_evaluation_suite(suite(baseline, better))
 
         assert result.decisions == []
 
@@ -226,7 +248,7 @@ class TestTheBaselineIsNeverACandidate:
         baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("PPPPPPPPPP"))
         candidate = make_arm("cand-a", outcomes("PPPPPFFFFF"))
 
-        result = learner.sync_evaluation_suite(suite(baseline, candidate), min_discordant=2)
+        result = learner.sync_evaluation_suite(suite(baseline, candidate))
 
         hashes = [d.prompt_candidate_hash for d in result.decisions]
         assert BASELINE_CANDIDATE_HASH not in hashes
@@ -240,14 +262,17 @@ class TestTheBaselineIsNeverACandidate:
 
 
 class TestWithoutABaseline:
-    def test_it_falls_back_to_the_absolute_gate_and_says_so(self, learner, caplog):
-        candidate = make_arm("cand-a", outcomes("PPPF"))
+    def test_nothing_is_approved_and_the_log_says_why(self, learner, caplog):
+        """A perfect score still does not say the candidate is better than the seed."""
+        candidate = make_arm("cand-a", outcomes("PPPPPPPPPP"))
 
         with caplog.at_level("WARNING"):
-            result = learner.sync_evaluation_suite(suite(candidate), min_pass_rate=0.5)
+            result = learner.sync_evaluation_suite(suite(candidate), min_pass_rate=0.0)
 
+        assert result.decisions[0].recorded is True
         assert result.decisions[0].paired_contrast is None
-        assert result.decisions[0].passed is True
+        assert result.decisions[0].passed is False
+        assert result.approved_prompt_candidate_hash is None
         assert "no baseline arm" in caplog.text
         assert "--include-baseline" in caplog.text
 
@@ -257,12 +282,13 @@ class TestReporting:
         baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("PFFFFFFFFF"))
         better = make_arm("cand-better", outcomes("PPPPPPPFFF"))
 
-        payload = learner.sync_evaluation_suite(suite(baseline, better), min_discordant=6).to_dict()
+        payload = learner.sync_evaluation_suite(suite(baseline, better)).to_dict()
 
         contrast = payload["decisions"][0]["paired_contrast"]
         assert contrast["effect"] == 6
         assert contrast["n_paired"] == 10
         assert "mcnemar_p" in contrast
+        assert contrast["one_sided_p"] == pytest.approx(1 / 64)
 
     def test_a_run_without_a_contrast_serializes_as_null(self, learner):
         payload = learner.sync_evaluation_suite(suite(make_arm("cand-a", [True]))).to_dict()
@@ -310,9 +336,7 @@ class TestAnAbortedArmIsNotRecorded:
         baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("PPPPPPPPPP"))
 
         with caplog.at_level("WARNING"):
-            result = learner.sync_evaluation_suite(
-                suite(baseline, self.throttled_arm("cand-a")), min_discordant=2
-            )
+            result = learner.sync_evaluation_suite(suite(baseline, self.throttled_arm("cand-a")))
 
         assert result.decisions == [], "an untested arm must not become a decision"
         assert "never evaluated" in caplog.text
@@ -323,7 +347,7 @@ class TestAnAbortedArmIsNotRecorded:
         good = make_arm("cand-better", outcomes("PPPPPPPFFF"))
 
         result = learner.sync_evaluation_suite(
-            suite(baseline, good, self.throttled_arm("cand-worse")), min_discordant=6
+            suite(baseline, good, self.throttled_arm("cand-worse"))
         )
 
         recorded = [d.prompt_candidate_hash for d in result.decisions]
@@ -338,7 +362,7 @@ class TestAnAbortedArmIsNotRecorded:
             task_id="task-9", status=TaskStatus.FAILED, error_message="rate limited (429)"
         )
 
-        result = learner.sync_evaluation_suite(suite(baseline, mostly_fine), min_discordant=6)
+        result = learner.sync_evaluation_suite(suite(baseline, mostly_fine))
 
         assert [d.prompt_candidate_hash for d in result.decisions] == ["cand-better"]
         assert result.decisions[0].paired_contrast.n_paired == 9
@@ -431,11 +455,11 @@ class TestCrossProviderRecording:
 
     def test_a_gate_clearing_cross_provider_run_is_approved(self, cross_learner):
         """The n=60 scenario: a winner stored under moonshot, measured under
-        deepseek, beating the seed by enough to clear the noise floor."""
+        deepseek, beating the seed by enough to be beyond luck."""
         baseline = self._arm(BASELINE_CANDIDATE_HASH, outcomes("PFFFFFFFFF"), self.RUN_PROVIDER)
         winner = self._arm("cand-cross", outcomes("PPPPPPPFFF"), self.RUN_PROVIDER)
 
-        result = cross_learner.sync_evaluation_suite(suite(baseline, winner), min_discordant=6)
+        result = cross_learner.sync_evaluation_suite(suite(baseline, winner))
 
         decision = result.decisions[0]
         assert decision.paired_contrast.effect == 6, "the measurement itself is valid"
