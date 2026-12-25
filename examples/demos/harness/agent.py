@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from victor.observability.run_source import RunSource, tagged_source
+
 ALLOWED_IMPORTS = frozenset(
     {
         "csv",
@@ -182,6 +184,7 @@ class FrameworkAgent(Agent):
         self.enabled_tools = sorted(agent.get_orchestrator().get_enabled_tools())
         self.label = f"framework mode={self.mode} profile={self.profile} tools={self.enabled_tools}"
 
+    @tagged_source(RunSource.DEMO)
     async def turn(self, message: str) -> Turn:
         from victor.core.async_utils import aclosing_if_supported
 
