@@ -20,7 +20,7 @@ setup(
             "pytest-cov>=4.1",
             "black==26.12.0",
             "ruff>=0.5",
-            "mypy==2.4.1",
+            "mypy==2.5.0",
         ],
     },
 )
