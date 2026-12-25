@@ -42,8 +42,14 @@ def _session(sid, *, source=None, prompt="fix the bug"):
 def logs(tmp_path, monkeypatch):
     import victor.config.settings as settings
 
+    # The agent's settings read their user profile from here too, so the stub must carry
+    # every directory the runtime asks for, not only the one the tests write to.
     monkeypatch.setattr(
-        settings, "get_project_paths", lambda: types.SimpleNamespace(global_logs_dir=tmp_path)
+        settings,
+        "get_project_paths",
+        lambda: types.SimpleNamespace(
+            global_logs_dir=tmp_path, global_victor_dir=tmp_path / "victor"
+        ),
     )
 
     def write(*sessions):
@@ -248,8 +254,14 @@ def test_evolve_reflects_on_demos_only_when_asked(logs, learner):
 
 async def test_a_demo_turn_never_reaches_the_learner(logs, tmp_path, monkeypatch):
     """The harness's own turn, with a stubbed client that logs as the runtime does."""
+    import victor.config.model_capabilities as model_capabilities
     from examples.demos.harness.agent import FrameworkAgent
     from victor.observability.analytics.enhanced_logger import EnhancedUsageLogger
+
+    # The agent's real settings read the user's profile through the `logs` fixture's stub, but
+    # only when this module-level cache is cold. Another test usually warms it first; whether
+    # it did must not decide this test.
+    monkeypatch.setattr(model_capabilities, "_tool_capable_patterns_cache", None)
 
     usage = EnhancedUsageLogger(log_file=logs.path, enabled=True)
 
