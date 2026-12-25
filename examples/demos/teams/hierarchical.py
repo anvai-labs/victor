@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.model import parse_json
+from ..harness.oracle import amount, entries, identifiers, refund_problems, rows
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, JsonMember, run_team
 from ..harness.world import REFUND_POLICY, REFUND_TRUTH, REFUNDS
@@ -18,7 +19,7 @@ SUPERVISOR = (
     "first for parts_specialist (the parts requests), the second for services_specialist (the "
     "service requests); each task lists its request ids with amount, days and reason. Synthesis: "
     'when you receive specialist results, return only JSON: {"summary": [{"id": "...", "decision": '
-    '"...", "refund_amount": number}], "total_refund": number}.'
+    '"approve" or "deny", "refund_amount": number}], "total_refund": number}.'
 )
 SPECIALIST = (
     "You are a refunds specialist. Decide each request you are given using this policy:\n"
@@ -38,7 +39,7 @@ def _plan_metadata(reply: dict[str, Any]) -> dict[str, Any]:
         return {}
     tasks = [
         AgentMessage(sender_id="supervisor", message_type=MessageType.TASK, content=str(content))
-        for content in reply["delegated_tasks"]
+        for content in entries(reply["delegated_tasks"])
     ]
     return {"delegated_tasks": tasks}
 
@@ -66,6 +67,9 @@ class HierarchicalRefundDesk(DemoBase):
     )
     shows = ["delegation through metadata", "specialists run in parallel", "supervisor synthesis"]
 
+    def prompts(self) -> dict[str, str]:
+        return {"supervisor": SUPERVISOR, "specialist": SPECIALIST, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={
@@ -75,8 +79,8 @@ class HierarchicalRefundDesk(DemoBase):
                             "delegated_tasks": [
                                 "Decide parts refunds RR-502 ($210.50, 120 days, arrived damaged) and "
                                 "RR-504 ($32.75, 55 days, defective).",
-                                "Decide services refunds RR-503 ($45.00, 10 days, not needed) and "
-                                "RR-506 ($150.00, 75 days, missed appointment).",
+                                "Decide services refunds RR-503 ($45.00, 10 days, performed) and "
+                                "RR-506 ($150.00 deposit, 75 days, missed appointment).",
                             ]
                         }
                     ),
@@ -99,18 +103,18 @@ class HierarchicalRefundDesk(DemoBase):
         ]
         result = await run_team(TeamFormation.HIERARCHICAL, members, TASK)
         supervisor = result["member_results"]["supervisor"]  # replaced by the synthesis
-        plan = parse_json(members[0].outputs[0]) if members[0].outputs else {}
+        # The first accepted reply. The first raw reply may be one that needed a repair.
+        plan = parse_json(members[0].accepted[0]) if members[0].accepted else {}
         specialists = {
-            key: parse_json(value.output).get("decisions", [])
+            key: rows(parse_json(value.output).get("decisions"), f"decisions of {key}")
             for key, value in result["member_results"].items()
             if key != "supervisor"
         }
         return {
             "success": result["success"],
-            "delegated": plan.get("delegated_tasks") or [],
+            "delegated": entries(plan.get("delegated_tasks")),
             "synthesis": parse_json(supervisor.output),
             "decisions": specialists,
-            "specialist_runs": {member.id: len(member.tasks) for member in members[1:]},
         }
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
@@ -118,16 +122,10 @@ class HierarchicalRefundDesk(DemoBase):
             (task.content if hasattr(task, "content") else str(task)).upper()
             for task in outcome["delegated"]
         ]
-        decided = [
-            str(item.get("id")) for decisions in outcome["decisions"].values() for item in decisions
-        ]
-        problems = [
-            f"{item['id']}={item.get('decision')}/{item.get('refund_amount')}/rule {item.get('rule')}"
-            for decisions in outcome["decisions"].values()
-            for item in decisions
-            if (item.get("decision"), float(item.get("refund_amount") or 0), item.get("rule"))
-            != REFUND_TRUTH.get(str(item.get("id")))
-        ]
+        decided = [item for decisions in outcome["decisions"].values() for item in decisions]
+        problems = refund_problems(decided, REQUEST_IDS)
+        summary = rows(outcome["synthesis"].get("summary"), "summary")
+        contradictions = refund_problems(summary, REQUEST_IDS, rule=False)
         return [
             Check("team succeeded", outcome["success"] is True),
             Check(
@@ -135,19 +133,25 @@ class HierarchicalRefundDesk(DemoBase):
                 len(delegated) == 2
                 and all(f"RR-50{number}" in delegated[0] for number in (2, 4))
                 and all(f"RR-50{number}" in delegated[1] for number in (3, 6))
-                and not any(f"RR-50{number}" in delegated[0] for number in (3, 6)),
+                and not any(f"RR-50{number}" in delegated[0] for number in (3, 6))
+                and not any(f"RR-50{number}" in delegated[1] for number in (2, 4)),
                 " | ".join(delegated)[:160],
             ),
             Check(
                 "each request decided exactly once across the specialists",
-                sorted(decided) == sorted(REQUEST_IDS),
-                str(sorted(decided)),
+                identifiers(decided) == sorted(REQUEST_IDS),
+                str(identifiers(decided)),
             ),
             Check("specialist decisions match the policy", not problems, "; ".join(problems)),
             Check(
                 "supervisor synthesized a $32.75 total",
-                outcome["synthesis"].get("total_refund") == 32.75,
+                amount(outcome["synthesis"].get("total_refund")) == 32.75,
                 json.dumps(outcome["synthesis"])[:120],
+            ),
+            Check(
+                "the summary repeats the specialists' four decisions",
+                not contradictions,
+                "; ".join(contradictions),
             ),
         ]
 

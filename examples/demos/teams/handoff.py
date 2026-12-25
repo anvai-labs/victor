@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.runner import Check, DemoBase, Env, Inputs
-from ..harness.team import JsonMember, run_team
+from ..harness.team import FunctionMember, JsonMember, run_team
 from ..harness.world import TICKETS
 from victor.teams import TeamFormation
 
@@ -21,11 +21,17 @@ TRIAGE = (
 )
 BILLING = (
     "You are billing support. State the fix for the ticket, then hand off to qa with done=false."
-    + CONTRACT
+    + CONTRACT[:-2]
+    + ', "action": "...", "target": "..."}. action is what the fix does: refund (give money back or '
+    "void a charge), collect (charge the customer), resend (send a document again) or none. target "
+    "is what it does that to: duplicate_charge, whole_invoice, invoice_copy or none."
 )
 TECHNICAL = (
     "You are technical support. State the fix for the ticket, then hand off to qa with done=false."
-    + CONTRACT
+    + CONTRACT[:-2]
+    + ', "action": "...", "target": "..."}. action is what the fix does: clear (delete, revoke or '
+    "invalidate), change (set a new one), restart or none. target is what it does that to: sessions "
+    "(also their cookies and tokens), password, server or none."
 )
 QA = (
     "You are QA. Check that the proposed fix is specific and matches the ticket type. If it is, "
@@ -34,6 +40,20 @@ QA = (
 )
 CONTEXT = {"handoff_start_id": "triage", "conversation_max_turns": 5}
 CASES = {"T-1": ["triage", "billing", "qa"], "T-3": ["triage", "technical", "qa"]}
+# The fix each ticket needs, in the specialists' own two fields. QA's word is not enough,
+# because a QA member that approves anything would pass a ticket without a fix.
+BILLING_FIX = {
+    "action": ("refund", "collect", "resend", "none"),
+    "target": ("duplicate_charge", "whole_invoice", "invoice_copy", "none"),
+}
+TECHNICAL_FIX = {
+    "action": ("clear", "change", "restart", "none"),
+    "target": ("sessions", "password", "server", "none"),
+}
+FIXES = {
+    "T-1": {"action": "refund", "target": "duplicate_charge"},
+    "T-3": {"action": "clear", "target": "sessions"},
+}
 _TICKETS = {row["id"]: row["subject"] for row in TICKETS}
 
 
@@ -47,6 +67,15 @@ class HandoffTicketRelay(DemoBase):
         "then to QA, which closes the ticket only when the fix is specific."
     )
     shows = ["explicit handoff_to", "each unfinished turn must name a peer", "QA closes"]
+
+    def prompts(self) -> dict[str, str]:
+        return {
+            "triage": TRIAGE,
+            "billing": BILLING,
+            "technical": TECHNICAL,
+            "qa": QA,
+            "tickets": json.dumps(_TICKETS),
+        }
 
     def prepare(self) -> Inputs:
         return Inputs(
@@ -73,6 +102,7 @@ class HandoffTicketRelay(DemoBase):
                             "content": "Void the second charge and credit the customer.",
                             "done": False,
                             "handoff_to": "qa",
+                            **FIXES["T-1"],
                         }
                     )
                 ],
@@ -82,6 +112,7 @@ class HandoffTicketRelay(DemoBase):
                             "content": "Clear the stale session cookie and re-issue the reset link.",
                             "done": False,
                             "handoff_to": "qa",
+                            **FIXES["T-3"],
                         }
                     )
                 ],
@@ -104,8 +135,8 @@ class HandoffTicketRelay(DemoBase):
             order: list[str] = []
             members = [
                 JsonMember("triage", env.model, TRIAGE, log=order),
-                JsonMember("billing", env.model, BILLING, log=order),
-                JsonMember("technical", env.model, TECHNICAL, log=order),
+                JsonMember("billing", env.model, BILLING, log=order, choices=BILLING_FIX),
+                JsonMember("technical", env.model, TECHNICAL, log=order, choices=TECHNICAL_FIX),
                 JsonMember("qa", env.model, QA, log=order),
             ]
             result = await run_team(
@@ -117,6 +148,14 @@ class HandoffTicketRelay(DemoBase):
             runs[ticket_id] = {
                 "expected": expected,
                 "order": list(order),
+                "fix": next(
+                    (
+                        item.reports[-1]
+                        for item in members
+                        if item.id == expected[1] and item.reports
+                    ),
+                    None,
+                ),
                 "success": result["success"],
                 "termination": sorted(
                     {
@@ -148,11 +187,16 @@ class HandoffTicketRelay(DemoBase):
                     str(run["termination"]),
                 )
             )
+            checks.append(
+                Check(
+                    f"{ticket_id} got a fix that fits the ticket",
+                    run["fix"] == FIXES[ticket_id],
+                    f"{run['fix']}, needed {FIXES[ticket_id]}",
+                )
+            )
         return checks
 
     async def controls(self, inputs: Inputs, sandbox: Path, env: Env) -> list[Check]:
-        from ..harness.team import FunctionMember
-
         self_handoff = FunctionMember(
             "triage",
             lambda task, context: json.dumps(

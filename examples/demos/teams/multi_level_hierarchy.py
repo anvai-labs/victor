@@ -6,10 +6,11 @@ from pathlib import Path
 from typing import Any
 
 import json
-import re
+from ..harness.model import ContractError, parse_json
+from ..harness.oracle import amount
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import JsonMember, run_team
-from ..harness.world import STORE_LINES
+from ..harness.world import COMPANY_TOTAL, STORE_LINES
 from victor.teams import TeamFormation
 
 SYSTEM = (
@@ -46,20 +47,23 @@ MEMBERS = [
     "westfield_clerk",
 ]
 TASK = "Roll up last week's sales:\n" + "\n".join(STORE_LINES)
-_MONEY = {
-    "northgate_clerk": "18,400",
-    "eastbrook_clerk": "9,250",
-    "southport_clerk": "12,075",
-    "westfield_clerk": "7,600",
-    "north_manager": "27,650",
-    "south_manager": "19,675",
-    "director": "47,325",
+_TOTALS = {
+    "northgate_clerk": 18_400,
+    "eastbrook_clerk": 9_250,
+    "southport_clerk": 12_075,
+    "westfield_clerk": 7_600,
+    "north_manager": 27_650,
+    "south_manager": 19_675,
+    "director": 47_325,
 }
 
 
-def _amount(text: str) -> str:
-    """Digits only, so "$47,325.00" and "47325" compare equal."""
-    return re.sub(r"\D", "", text)
+def _amount(output: str) -> float | None:
+    """The total a member reported; 47325, 47325.0 and "$47,325.00" are the same amount."""
+    try:
+        return amount(parse_json(output).get("total"))
+    except ContractError:
+        return None
 
 
 class MultiLevelRollUp(DemoBase):
@@ -73,16 +77,16 @@ class MultiLevelRollUp(DemoBase):
     )
     shows = ["explicit hierarchy tree", "divide and synthesize upward", "every node runs once"]
 
+    def prompts(self) -> dict[str, str]:
+        return {"member": SYSTEM, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(
-            scripted={
-                name: json.dumps({"total": amount.replace(",", "")})
-                for name, amount in _MONEY.items()
-            }
+            scripted={name: json.dumps({"total": total}) for name, total in _TOTALS.items()}
         )
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
-        members = [JsonMember(name, env.model, SYSTEM) for name in MEMBERS]
+        members = [JsonMember(name, env.model, SYSTEM, require=("total",)) for name in MEMBERS]
         result = await run_team(
             TeamFormation.MULTI_LEVEL_HIERARCHY, members, TASK, context={"hierarchy": TREE}
         )
@@ -91,12 +95,11 @@ class MultiLevelRollUp(DemoBase):
             "amounts": {
                 key: _amount(value.output) for key, value in result["member_results"].items()
             },
-            "runs": {member.id: len(member.tasks) for member in members},
+            "runs": {member.id: member.invocations for member in members},
         }
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
-        expected = {name: _amount(_MONEY[name]) for name in MEMBERS}
-        wrong = sorted(name for name in MEMBERS if outcome["amounts"].get(name) != expected[name])
+        wrong = sorted(name for name in MEMBERS if outcome["amounts"].get(name) != _TOTALS[name])
         return [
             Check("team succeeded", outcome["success"] is True),
             Check(
@@ -111,8 +114,8 @@ class MultiLevelRollUp(DemoBase):
             ),
             Check(
                 "director totals $47,325",
-                outcome["amounts"].get("director") == "47325",
-                outcome["amounts"].get("director", ""),
+                outcome["amounts"].get("director") == COMPANY_TOTAL,
+                str(outcome["amounts"].get("director")),
             ),
         ]
 

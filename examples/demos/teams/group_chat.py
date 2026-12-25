@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.runner import Check, DemoBase, Env, Inputs
-from ..harness.team import JsonMember, run_team
+from ..harness.team import FunctionMember, JsonMember, run_team
 from ..harness.world import INCIDENT_LOGS
 from victor.teams import TeamFormation
 
@@ -18,10 +18,10 @@ ON_CALL = (
     "weigh in. Never set done=true; the operator's stop condition ends the chat."
 )
 DATABASE = (
-    "You are the database administrator. You can see slow queries and connection-pool stats in "
-    "the incident data. Contribute one concrete observation per turn; once the cause is clear, "
-    "propose the mitigation (roll back the release, or add the missing index). Never set "
-    "done=true; the operator's stop condition ends the chat."
+    "You are the database administrator. You can see query timings and session statistics in the "
+    "incident data. Contribute one concrete observation per turn; once the cause is clear, state "
+    "it and propose the mitigation. Never set done=true; the operator's stop condition ends the "
+    "chat."
 )
 NETWORK = (
     "You are network engineering. You checked the load balancer: no packet loss, normal latency. "
@@ -31,10 +31,21 @@ NETWORK = (
 TASK = "Resolve this incident. Logs and metrics:\n" + INCIDENT_LOGS
 CONTRACT = (
     ' Always answer with the requested JSON contract: {"content": "...", "done": boolean, '
-    '"handoff_to": null}. In this group chat the coordinator chooses the next speaker, so '
+    '"handoff_to": null, "cause": "...", "mitigation": "..."}. cause is the root cause as you see '
+    "it now, not a symptom of it: network_fault, missing_index, pool_too_small, traffic_spike or "
+    "unknown. mitigation is what you propose now: rollback_release, add_index, enlarge_pool, "
+    "restart_service or none. The operator ends the chat once nobody disputes the cause and a "
+    "mitigation is proposed. In this group chat the coordinator chooses the next speaker, so "
     "handoff_to is always null, and only the operator's stop condition ends it, so done is "
     "always false."
 )
+
+
+PROMPTS = {
+    "on_call": ON_CALL + CONTRACT,
+    "database": DATABASE + CONTRACT,
+    "network": NETWORK + CONTRACT,
+}
 
 
 def coordinator_owns_speakers(reply: dict[str, Any]) -> dict[str, Any]:
@@ -42,44 +53,31 @@ def coordinator_owns_speakers(reply: dict[str, Any]) -> dict[str, Any]:
     return {**reply, "handoff_to": None, "done": False}
 
 
-def _speaker(entry: Any) -> str:
-    return str(
-        entry.get("member_id", "") if isinstance(entry, dict) else getattr(entry, "member_id", "")
-    )
-
-
 MAX_TURNS = 6
 
 
-def _content(entry: Any) -> str:
-    return str(
-        entry.get("content", "") if isinstance(entry, dict) else getattr(entry, "content", "")
-    )
+CAUSES = ("network_fault", "missing_index", "pool_too_small", "traffic_spike", "unknown")
+MITIGATIONS = ("rollback_release", "add_index", "enlarge_pool", "restart_service", "none")
+CHOICES = {"cause": CAUSES, "mitigation": MITIGATIONS}
+RIGHT_CAUSE = "missing_index"
+RIGHT_MITIGATIONS = {"rollback_release", "add_index"}
 
 
-def cause_and_fix_stated(snapshot: list[Any]) -> bool:
-    """Operator-defined stop: all three engineers have spoken and the transcript names the
-    cause and a mitigation."""
-    joined = " ".join(_content(entry) for entry in snapshot).casefold()
-    cause = "pool" in joined and ("index" in joined or "slow" in joined)
-    fix = any(
-        word in joined
-        for word in (
-            "roll back",
-            "rollback",
-            "roll-back",
-            "revert",
-            "add an index",
-            "adding an index",
-            "add the missing index",
-            "create the index",
-            "build an index",
-            "index build",
-            "create an index",
-        )
+def resolved(reports: dict[str, list[dict[str, str]]]) -> bool:
+    """Operator-defined stop, read from each engineer's latest fields and not from the prose.
+
+    All three have spoken, every cause that is named is the right one, and so is every
+    mitigation. A wrong or disputed diagnosis therefore never ends the chat.
+    """
+    latest = [said[-1] for said in reports.values() if said]
+    causes = {report["cause"] for report in latest} - {"unknown"}
+    mitigations = {report["mitigation"] for report in latest} - {"none"}
+    return (
+        len(latest) == len(PROMPTS)
+        and causes == {RIGHT_CAUSE}
+        and bool(mitigations)
+        and mitigations <= RIGHT_MITIGATIONS
     )
-    speakers = {_speaker(entry) for entry in snapshot}
-    return len(speakers) >= 3 and cause and fix
 
 
 class GroupChatWarRoom(DemoBase):
@@ -93,6 +91,9 @@ class GroupChatWarRoom(DemoBase):
     )
     shows = ["shared transcript", "round-robin speakers", "deterministic termination_func"]
 
+    def prompts(self) -> dict[str, str]:
+        return {**PROMPTS, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={
@@ -101,6 +102,8 @@ class GroupChatWarRoom(DemoBase):
                         "content": "p99 jumped to 410 ms right after deploy 2026.04.14 and 502s began.",
                         "done": False,
                         "handoff_to": None,
+                        "cause": "unknown",
+                        "mitigation": "none",
                     }
                 ),
                 "database": json.dumps(
@@ -108,6 +111,8 @@ class GroupChatWarRoom(DemoBase):
                         "content": "29 of 31 connections are stuck on SELECT ... WHERE tracking_no = ? — the new query has no index, so the pool is exhausted.",
                         "done": False,
                         "handoff_to": None,
+                        "cause": "missing_index",
+                        "mitigation": "none",
                     }
                 ),
                 "network": json.dumps(
@@ -115,6 +120,8 @@ class GroupChatWarRoom(DemoBase):
                         "content": "No packet loss; this is not the network. Mitigation: roll back 2026.04.14 or add an index on shipments.tracking_no.",
                         "done": False,
                         "handoff_to": None,
+                        "cause": "missing_index",
+                        "mitigation": "rollback_release",
                     }
                 ),
             }
@@ -122,17 +129,18 @@ class GroupChatWarRoom(DemoBase):
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         members = [
-            JsonMember("on_call", env.model, ON_CALL + CONTRACT, coerce=coordinator_owns_speakers),
-            JsonMember(
-                "database", env.model, DATABASE + CONTRACT, coerce=coordinator_owns_speakers
-            ),
-            JsonMember("network", env.model, NETWORK + CONTRACT, coerce=coordinator_owns_speakers),
+            JsonMember(name, env.model, system, coerce=coordinator_owns_speakers, choices=CHOICES)
+            for name, system in PROMPTS.items()
         ]
+        reports = {member.id: member.reports for member in members}
         result = await run_team(
             TeamFormation.GROUP_CHAT,
             members,
             TASK,
-            context={"conversation_max_turns": MAX_TURNS, "termination_func": cause_and_fix_stated},
+            context={
+                "conversation_max_turns": MAX_TURNS,
+                "termination_func": lambda transcript: resolved(reports),
+            },
         )
         results = result["member_results"]
         return {
@@ -146,7 +154,7 @@ class GroupChatWarRoom(DemoBase):
                 key: int(value.metadata.get("conversation_turns") or 0)
                 for key, value in results.items()
             },
-            "transcript": " ".join(value.output for value in results.values()),
+            "reports": reports,
         }
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
@@ -163,36 +171,42 @@ class GroupChatWarRoom(DemoBase):
                 str(outcome["turns"]),
             ),
             Check(
-                "cause and mitigation are on the record",
-                cause_and_fix_stated(
-                    [
-                        {"member_id": name, "content": outcome["transcript"]}
-                        for name in outcome["turns"]
-                    ]
-                ),
-                outcome["transcript"][-140:],
+                "nobody disputes the missing index, and a right mitigation is proposed",
+                resolved(outcome["reports"]),
+                str(outcome["reports"]),
             ),
         ]
 
     async def controls(self, inputs: Inputs, sandbox: Path, env: Env) -> list[Check]:
-        from ..harness.team import FunctionMember
+        # All three speak and two are right, but one blames the network until the end.
+        reports: dict[str, list[dict[str, str]]] = {name: [] for name in PROMPTS}
 
-        def vague(task: Any, context: dict[str, Any]) -> str:
-            return json.dumps(
-                {"content": "Still looking at the dashboard.", "done": False, "handoff_to": None}
-            )
+        def engineer(name: str) -> FunctionMember:
+            cause = "network_fault" if name == "network" else RIGHT_CAUSE
 
-        members = [FunctionMember(name, vague) for name in ("on_call", "database", "network")]
+            def speak(task: Any, context: dict[str, Any]) -> str:
+                reports[name].append({"cause": cause, "mitigation": "rollback_release"})
+                return json.dumps(
+                    {"content": f"I still say {cause}.", "done": False, "handoff_to": None}
+                )
+
+            return FunctionMember(name, speak)
+
+        members = [engineer(name) for name in PROMPTS]
         result = await run_team(
             TeamFormation.GROUP_CHAT,
             members,
             TASK,
-            context={"conversation_max_turns": MAX_TURNS, "termination_func": cause_and_fix_stated},
+            context={
+                "conversation_max_turns": MAX_TURNS,
+                "termination_func": lambda transcript: resolved(reports),
+            },
         )
         return [
             Check(
-                "a chat that never converges ends at max_turns as a failure",
+                "a chat with a disputed cause ends at max_turns as a failure",
                 result["success"] is False
+                and all(reports.values())
                 and all(
                     value.metadata.get("conversation_termination") == "max_turns"
                     for value in result["member_results"].values()

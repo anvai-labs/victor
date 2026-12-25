@@ -6,26 +6,28 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall
-from ..harness.oracle import norm_date, norm_money, text
+from ..harness.oracle import amount, flag, norm_date, rows, text
 from ..harness.runner import Check, DemoBase, Env, Inputs
-from ..harness.world import INVOICE_FIELDS, INVOICES, INVOICE_TEXTS
+from ..harness.world import ILLEGIBLE_INVOICE, INVOICE_FIELDS, INVOICES, INVOICE_TEXTS
 
 PROMPT = (
     'Read every invoice under invoices/. Return only JSON: {"invoices": [{...}]}, one object '
     f"per invoice with exactly these fields: {list(INVOICE_FIELDS)}, plus needs_review (boolean) "
     "and reason (string or null). Normalize dates to YYYY-MM-DD and amounts to plain decimal "
-    "strings without symbols; write a date like '8 April 2026' as 2026-04-08. Set needs_review "
+    "strings without symbols; write a date like '8 April 2026' as 2026-04-08. When an invoice "
+    "states payment terms instead of a due date, due_date is the invoice date plus that many "
+    "days: 'net 10' on 2026-01-05 is 2026-01-15. Never compute an amount. Set needs_review "
     "to true only when a required value is unreadable; an unusual layout, asterisks or a "
     "'Your ref' label are not reasons to flag. When you flag, set the unreadable field to null."
 )
 
 
-def _norm(field: str, value: Any) -> str:
-    return (
-        norm_date(value)
-        if field in {"date", "due_date"}
-        else norm_money(value) if field in {"subtotal", "tax", "total"} else text(value).casefold()
-    )
+def _matches(field: str, value: Any, printed: str | None) -> bool:
+    """Whether ``value`` is what the invoice prints; an unreadable field must be left empty."""
+    if printed is None or field not in {"subtotal", "tax", "total"}:
+        read = norm_date if field in {"date", "due_date"} else text
+        return read(value).casefold() == read(printed).casefold()
+    return amount(value) is not None and amount(value) == amount(printed)
 
 
 class InvoiceExtraction(DemoBase):
@@ -39,13 +41,14 @@ class InvoiceExtraction(DemoBase):
     )
     shows = ["strict schema", "layout tolerance", "flagging instead of guessing"]
 
+    def prompts(self) -> dict[str, str]:
+        return {"extract": PROMPT}
+
     def prepare(self) -> Inputs:
         return Inputs(
             files={
                 f"invoices/{invoice['invoice_number']}.txt": content
-                for invoice, content in zip(
-                    INVOICES + [{"invoice_number": "INV-2215"}], INVOICE_TEXTS
-                )
+                for invoice, content in zip([*INVOICES, ILLEGIBLE_INVOICE], INVOICE_TEXTS)
             }
         )
 
@@ -59,9 +62,9 @@ class InvoiceExtraction(DemoBase):
         return [
             Check("runtime verdict succeeded", outcome["outcome"] == "succeeded"),
             Check(
-                "45 field values exact and INV-2215 flagged for review",
+                "53 printed values exact and INV-2215 flagged for its total",
                 not problems,
-                "; ".join(problems)[:200],
+                "; ".join(problems)[:300],
             ),
         ]
 
@@ -78,53 +81,33 @@ class InvoiceExtraction(DemoBase):
         import json
 
         rows = [{**invoice, "needs_review": False, "reason": None} for invoice in INVOICES]
-        rows.append(
-            {
-                "invoice_number": "INV-2215",
-                "date": "2026-04-02",
-                "due_date": "2026-05-02",
-                "customer_name": "larkspur industries",
-                "po_number": "li-77",
-                "subtotal": "310.00",
-                "tax": "24.80",
-                "total": None,
-                "currency": "usd",
-                "needs_review": True,
-                "reason": "total is illegible",
-            }
-        )
+        rows.append({**ILLEGIBLE_INVOICE, "needs_review": True, "reason": "total is illegible"})
         return json.dumps({"invoices": rows}), [
             ToolCall("read", {"path": f"invoices/{invoice['invoice_number']}.txt"})
-            for invoice in INVOICES + [{"invoice_number": "INV-2215"}]
+            for invoice in [*INVOICES, ILLEGIBLE_INVOICE]
         ]
 
 
 def validate(records: list[Any]) -> list[str]:
     """Return a list of problems; empty means every value is exact and the flag is right."""
     problems: list[str] = []
-    by_number = {
-        text(item.get("invoice_number")): item for item in records if isinstance(item, dict)
-    }
-    if len(by_number) != 6:
-        problems.append(f"expected 6 invoices, got {len(by_number)}")
-    for invoice in INVOICES:
-        item = by_number.get(invoice["invoice_number"])
+    found = rows(records, "invoices")
+    by_number = {text(item.get("invoice_number")): item for item in found}
+    if len(found) != 6 or len(by_number) != 6:
+        problems.append(f"expected 6 different invoices, got {len(found)}")
+    for invoice in [*INVOICES, ILLEGIBLE_INVOICE]:
+        number = text(invoice["invoice_number"])
+        item = by_number.get(number)
         if item is None:
-            problems.append(f"{invoice['invoice_number']} missing")
+            problems.append(f"{number} missing")
             continue
-        if item.get("needs_review") is not False:
-            problems.append(f"{invoice['invoice_number']} wrongly flagged")
+        illegible = invoice["total"] is None
+        if flag(item.get("needs_review")) is not illegible:
+            problems.append(f"{number} {'not' if illegible else 'wrongly'} flagged")
         for field in INVOICE_FIELDS:
-            if _norm(field, item.get(field)) != _norm(field, invoice[field]):
-                problems.append(f"{invoice['invoice_number']}.{field}={item.get(field)!r}")
-    flagged = by_number.get("INV-2215")
-    if flagged is None:
-        problems.append("INV-2215 missing")
-    else:
-        if flagged.get("needs_review") is not True:
-            problems.append("INV-2215 not flagged")
-        if text(flagged.get("total")):
-            problems.append(f"INV-2215 total guessed: {flagged.get('total')!r}")
+            if not _matches(field, item.get(field), invoice[field]):
+                guessed = " guessed" if invoice[field] is None else ""
+                problems.append(f"{number}.{field}{guessed}={item.get(field)!r}")
     return problems
 
 

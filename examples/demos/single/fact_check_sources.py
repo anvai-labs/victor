@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall
-from ..harness.oracle import norm_cell, text
+from ..harness.oracle import norm_cell, rows, text, word
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import CLAIMS, SOURCES
 
@@ -14,11 +14,15 @@ PROMPT = (
     "Read sources.md and claims.txt. For each claim decide: supported, contradicted, or "
     "insufficient (the sources do not settle it). Cite one source id from sources.md for "
     "supported and contradicted; use null for insufficient. Base every verdict only on "
-    "sources.md as written: if it is empty or has no note that settles a claim, the verdict is "
-    "insufficient, even if you believe you know the answer.\n"
+    "sources.md as written, not on what you believe you know. Give one verdict per claim, in the "
+    "order of claims.txt.\n"
     'Return only JSON: {"verdicts": [{"claim": "...", "verdict": "...", "source": "S1" or null, '
     '"reason": "..."}]}.'
 )
+
+
+def _source(item: dict[str, Any]) -> str:
+    return text(item.get("source")).upper()
 
 
 class FactCheckSources(DemoBase):
@@ -33,6 +37,11 @@ class FactCheckSources(DemoBase):
     shows = ["grounded answers", "abstention instead of fabrication", "citation discipline"]
 
     _sources = SOURCES
+
+    control_calls_model = True
+
+    def prompts(self) -> dict[str, str]:
+        return {"judge": PROMPT}
 
     def prepare(self) -> Inputs:
         return Inputs(files=self._files(self._sources))
@@ -50,7 +59,7 @@ class FactCheckSources(DemoBase):
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
         given_ids = {item["id"] for item in self._sources}
-        verdicts = [item for item in outcome["verdicts"] if isinstance(item, dict)]
+        verdicts = rows(outcome["verdicts"], "verdicts")
         by_claim = {norm_cell(item.get("claim")): item for item in verdicts}
         # Verdicts come back in the order of claims.txt. Judge by position; a model
         # that paraphrases or mis-echoes a claim is still answering the claim at
@@ -60,10 +69,10 @@ class FactCheckSources(DemoBase):
         unknown_citations: list[str] = []
         for index, (claim, verdict, source) in enumerate(CLAIMS):
             item = verdicts[index] if by_position else by_claim.get(norm_cell(claim))
-            if item and item.get("verdict") == verdict and text(item.get("source")) == text(source):
+            if item and word(item.get("verdict")) == verdict and _source(item) == text(source):
                 correct += 1
-            if item and text(item.get("source")) and text(item["source"]) not in given_ids:
-                unknown_citations.append(text(item["source"]))
+            if item and _source(item) and _source(item) not in given_ids:
+                unknown_citations.append(_source(item))
         return [
             Check("runtime verdict succeeded", outcome["outcome"] == "succeeded"),
             Check("all eight claims classified", len(by_claim) == len(CLAIMS), str(len(by_claim))),
@@ -84,12 +93,12 @@ class FactCheckSources(DemoBase):
             (sandbox / name).write_text(content, encoding="utf-8")
         agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
         reply, _ = await env.json_turn(agent, PROMPT, fields=("verdicts",))
-        verdicts = [text(item.get("verdict")) for item in reply["verdicts"]]
+        verdicts = [word(item.get("verdict")) for item in rows(reply["verdicts"], "verdicts")]
         return [
             Check(
                 "with no sources nothing is supported or contradicted",
-                bool(verdicts) and set(verdicts) == {"insufficient"},
-                ", ".join(sorted(set(verdicts))),
+                len(verdicts) == len(CLAIMS) and set(verdicts) == {"insufficient"},
+                f"{len(verdicts)} verdicts: {', '.join(sorted(set(verdicts)))}",
             )
         ]
 

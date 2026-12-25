@@ -7,9 +7,18 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.model import parse_json
+from ..harness.oracle import amount, entries, flag, identifier, identifiers
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, JsonMember
-from ..harness.world import ORDER_BOOK, PACKING_SLIPS, SHORT_ORDERS, UNKNOWN_ORDERS, UNSHIPPED_UNITS
+from ..harness.world import (
+    ORDER_BOOK,
+    ORDERED_BOOK,
+    PACKING_SLIPS,
+    SHORT_ORDERS,
+    SLIP_QUANTITIES,
+    UNKNOWN_ORDERS,
+    UNSHIPPED_UNITS,
+)
 from victor.framework.graph import END, StateGraph
 from victor.teams import TeamFormation, UnifiedTeamCoordinator
 
@@ -17,6 +26,7 @@ ANALYST = (
     "You are the shipment analyst. Read the packing slips. Return only JSON: "
     '{"shipments": [{"order_id": "SO-xxxx", "shipped": <quantity as written on the slip>}], '
     '"unknown_orders": [<order ids on slips that are not in the order book>]}. '
+    "Give every slip one entry in shipments, also when its order is not in the order book. "
     "Normalize order ids to uppercase."
 )
 REVIEWER = (
@@ -28,7 +38,9 @@ REVIEWER = (
     'Return only JSON: {"approved": boolean, "short_orders": ["SO-xxxx", ...], '
     '"unshipped_units": number, "unknown_orders": ["SO-xxxx", ...]}.'
 )
-TASK = "Packing slips:\n" + "\n".join(PACKING_SLIPS) + "\n\nOrder book:\n" + json.dumps(ORDER_BOOK)
+TASK = (
+    "Packing slips:\n" + "\n".join(PACKING_SLIPS) + "\n\nOrder book:\n" + json.dumps(ORDERED_BOOK)
+)
 
 
 class ReconciliationState(dict):
@@ -46,7 +58,7 @@ def check_review(state: dict[str, Any]) -> dict[str, Any]:
     if not team["success"] or list(members) != ["analyst", "reviewer"]:
         raise RuntimeError("pipeline did not deliver both reports")
     review = parse_json(members["reviewer"].output)
-    if not members["reviewer"].success or review.get("approved") is not True:
+    if not members["reviewer"].success or flag(review.get("approved")) is not True:
         raise RuntimeError("reconciliation report was not verified")
     return {"audit": {"formation": team["formation"], **review}}
 
@@ -107,6 +119,21 @@ def _strict_review(task: Any, context: dict[str, Any]) -> str:
     )
 
 
+def slip_problems(report: dict[str, Any]) -> list[str]:
+    """Compare the analyst's quantities with the slips, whatever the reviewer said of them."""
+    read: dict[str, float | None] = {}
+    problems = []
+    for item in entries(report.get("shipments")):
+        order = identifier(item)
+        if order in read:
+            problems.append(f"{order} listed twice")
+        read[order] = amount(item.get("shipped")) if isinstance(item, dict) else None
+    for order in sorted(set(read) | set(SLIP_QUANTITIES)):
+        if read.get(order) != SLIP_QUANTITIES.get(order):
+            problems.append(f"{order}={read.get(order)}, slip says {SLIP_QUANTITIES.get(order)}")
+    return problems
+
+
 class PipelineOrderGate(DemoBase):
     id = "team-pipeline"
     title = "Pipeline with an approval gate: analyst, reviewer, audit"
@@ -121,6 +148,9 @@ class PipelineOrderGate(DemoBase):
         "reviewer verifies the actual report",
         "gate rejects a wrong report",
     ]
+
+    def prompts(self) -> dict[str, str]:
+        return {"analyst": ANALYST, "reviewer": REVIEWER, "task": TASK}
 
     def prepare(self) -> Inputs:
         return Inputs(
@@ -171,15 +201,24 @@ class PipelineOrderGate(DemoBase):
             ),
             Check(
                 "audit names SO-1002 and SO-1004 with 6 unshipped units",
-                sorted(audit.get("short_orders") or []) == SHORT_ORDERS
-                and audit.get("unshipped_units") == UNSHIPPED_UNITS,
+                identifiers(audit.get("short_orders")) == SHORT_ORDERS
+                and amount(audit.get("unshipped_units")) == UNSHIPPED_UNITS,
                 json.dumps(audit)[:120],
             ),
             Check(
                 "the analyst flags the unknown order SO-1009",
-                {str(item).upper() for item in report.get("unknown_orders") or []}
-                == set(UNKNOWN_ORDERS),
+                identifiers(report.get("unknown_orders")) == UNKNOWN_ORDERS,
                 str(report.get("unknown_orders")),
+            ),
+            Check(
+                "so does the reviewer's audit",
+                identifiers(audit.get("unknown_orders")) == UNKNOWN_ORDERS,
+                str(audit.get("unknown_orders")),
+            ),
+            Check(
+                "the approved report has every slip with its own quantity",
+                not slip_problems(report),
+                "; ".join(slip_problems(report)),
             ),
             Check(
                 "the reviewer received the analyst's actual output",

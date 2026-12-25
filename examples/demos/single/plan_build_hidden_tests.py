@@ -5,23 +5,36 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ..harness.agent import ToolCall, run_pytest, workspace_hashes
+from ..harness.agent import ToolCall, workspace_hashes
+from ..harness.execution import allowed_modules, run_pytest
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import (
     SCHEDUTIL_HIDDEN_TESTS,
     SCHEDUTIL_PUBLIC_TESTS,
     SCHEDUTIL_SOLUTION,
     SCHEDUTIL_STUB,
+    SCHEDUTIL_TEST_COUNT,
 )
 
-TASK = """Feature request for schedutil.py:
-- parse_duration(text) -> seconds. Units d, h, m, s may repeat in any order ("1h 30m" = 90,
-  "1m 30s" = 90). A bare number means minutes ("10" = 600). Raise ValueError for empty,
-  malformed, negative or zero input.
+TASK = f"""Feature request for schedutil.py:
+- parse_duration(text) -> seconds, always. Number and unit pairs (d, h, m, s) add up in any
+  order, with or without spaces between pairs ("1h 30m" = "30m1h" = 5400, "1m 30s" = 90). A
+  bare number means minutes ("10" = 600). Raise ValueError for empty, malformed, negative or
+  zero input.
 - validate_cron(expr) -> bool for a five-field expression. Ranges: minute 0-59, hour 0-23,
-  day 1-31, month 1-12, weekday 0-6. Steps such as "*/5" are allowed. Anything else is False.
+  day 1-31, month 1-12, weekday 0-6. Each field is "*", a number or a range
+  such as "9-17", with an optional step such as "*/5"; a step is at least 1. Anything else is
+  False, also a list such as "1,2".
 The public tests in test_schedutil_public.py must keep passing. Hidden tests cover edge cases.
+{allowed_modules()}
 """
+
+
+PLAN = "Read schedutil.py and the public tests, then write a numbered implementation plan.\n" + TASK
+BUILD = (
+    "Implement the plan below in schedutil.py only. Do not create or modify any other file. "
+    "Summarize what you changed.\n" + TASK + "\nThe plan:\n"
+)
 
 
 class PlanBuildHiddenTests(DemoBase):
@@ -31,9 +44,12 @@ class PlanBuildHiddenTests(DemoBase):
     capability = "Plan mode then Build mode in a sandbox"
     problem = (
         "Plan and implement two scheduling helpers without touching the tests; "
-        "a hidden suite of 18 tests is the judge."
+        f"a hidden suite of {SCHEDUTIL_TEST_COUNT} tests is the judge."
     )
     shows = ["plan mode is read-only", "build mode edits the sandbox", "guarded test execution"]
+
+    def prompts(self) -> dict[str, str]:
+        return {"plan": PLAN, "build": BUILD}
 
     def prepare(self) -> Inputs:
         return Inputs(
@@ -44,24 +60,23 @@ class PlanBuildHiddenTests(DemoBase):
         )
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
+        env.expect_code()
         before = workspace_hashes(sandbox)
         planner = env.agent(sandbox, mode="plan", tools=["read"], solver=self._solve_plan)
-        plan = await planner.turn(
-            "Read schedutil.py and the public tests, then write a numbered implementation plan.\n"
-            + TASK
-        )
+        plan = await planner.turn(PLAN)
         after_plan = workspace_hashes(sandbox)
         await planner.close()  # one relocated agent at a time
         builder = env.agent(
             sandbox, mode="build", tools=["read", "edit", "write"], solver=self._solve_build
         )
-        summary = await builder.turn(
-            "Implement the plan in schedutil.py only. Do not create or modify any other file. "
-            "Summarize what you changed.\n" + TASK
-        )
+        summary = await builder.turn(BUILD + plan.text)
         after_build = workspace_hashes(sandbox)
-        code, output = run_pytest(sandbox, SCHEDUTIL_HIDDEN_TESTS)
+        # The original public tests, not the file in the sandbox, which the builder could edit.
+        public_code, public_output = env.run_pytest(sandbox, SCHEDUTIL_PUBLIC_TESTS)
+        code, output = env.run_pytest(sandbox, SCHEDUTIL_HIDDEN_TESTS)
         return {
+            "public_exit": public_code,
+            "public_output": public_output,
             "plan": plan.text,
             "plan_outcome": plan.outcome,
             "build_outcome": summary.outcome,
@@ -101,14 +116,21 @@ class PlanBuildHiddenTests(DemoBase):
                 str(outcome["changed_by_build"]),
             ),
             Check(
+                "public tests still pass",
+                outcome["public_exit"] == 0,
+                outcome["public_output"][-160:].strip(),
+            ),
+            Check(
                 "hidden tests pass",
-                outcome["hidden_exit"] == 0 and " passed" in outcome["hidden_output"],
+                outcome["hidden_exit"] == 0
+                and f"{SCHEDUTIL_TEST_COUNT} passed" in outcome["hidden_output"],
                 outcome["hidden_output"][-160:].strip(),
             ),
         ]
 
     async def controls(self, inputs: Inputs, sandbox: Path, env: Env) -> list[Check]:
-        code, output = run_pytest(sandbox, SCHEDUTIL_HIDDEN_TESTS)
+        # The stub is the demo's own code, so it may run on a machine without a sandbox.
+        code, output = run_pytest(sandbox, SCHEDUTIL_HIDDEN_TESTS, trusted=True)
         return [
             Check(
                 "hidden tests reject the untouched stub",

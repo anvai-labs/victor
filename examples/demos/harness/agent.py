@@ -1,20 +1,16 @@
-"""Single-agent runs on the real framework runtime, plus guarded local execution.
+"""Single-agent runs on the real framework runtime.
 
 ``FrameworkAgent`` is a ``VictorClient`` bound to one operational mode and tool
 list inside a sandbox directory. ``ReferenceAgent`` replaces the model offline
 with a deterministic solver, so oracles can be tested without a key.
 
-The model never gets a shell. When a demo needs code executed, the agent
-writes a file and the operator side of the harness runs it under an import
-allow-list and a time limit, then hands the output back.
+The model never gets a shell. When a demo needs code executed, the agent writes a
+file and ``execution.py`` runs it guarded, then the harness hands the output back.
 """
 
 from __future__ import annotations
 
 import os
-import re
-import subprocess
-import sys
 import time
 import uuid
 from collections.abc import Callable, Iterable
@@ -24,23 +20,8 @@ from typing import Any
 
 from victor.observability.run_source import RunSource, tagged_source
 
-ALLOWED_IMPORTS = frozenset(
-    {
-        "csv",
-        "math",
-        "statistics",
-        "json",
-        "random",
-        "collections",
-        "itertools",
-        "functools",
-        "decimal",
-        "datetime",
-        "re",
-    }
-)
-_IMPORT = re.compile(r"^\s*(?:import|from)\s+([\w.]+)", re.M)
-_DYNAMIC_IMPORT = re.compile(r"\b__import__\s*\(|\bimportlib\b|\bexec\s*\(|\beval\s*\(")
+from .model import Call, InfrastructureError, Trace, infrastructure_error, redact
+
 Outcome = str  # "succeeded" | "failed" | "cancelled" | "unknown"
 # A saved profile that already says "connect directly" with the right context window and
 # budget. When it exists the runtime uses it as the base profile instead of cloning the
@@ -71,6 +52,7 @@ class Agent:
     label: str
     mode: str
     enabled_tools: list[str]
+    trace: Trace
     record: bool = False  # turns are retained only when a run record is requested
 
     async def turn(self, message: str) -> Turn:
@@ -99,6 +81,9 @@ class FrameworkAgent(Agent):
         from victor.framework.session_runner import FrameworkSessionRunner
 
         self.mode = mode
+        self.trace = Trace(f"framework mode={mode}", "framework", model, endpoint)
+        self._last_report: str | None = None
+        self.trace.thinking = "reasoning_effort=low"
         self._tools = list(tools)
         self._sandbox = sandbox
         self.turns: list[dict[str, Any]] = []
@@ -181,14 +166,66 @@ class FrameworkAgent(Agent):
             self._restore_process_state()
             raise
         agent.set_tools(self._tools)
-        self.enabled_tools = sorted(agent.get_orchestrator().get_enabled_tools())
+        orchestrator = agent.get_orchestrator()
+        self.enabled_tools = sorted(orchestrator.get_enabled_tools())
         self.label = f"framework mode={self.mode} profile={self.profile} tools={self.enabled_tools}"
+        self.trace.label = self.label
+        temperature = getattr(orchestrator, "temperature", None)
+        if isinstance(temperature, (int, float)):
+            self.trace.temperature = float(temperature)
+        usage_log = getattr(orchestrator, "usage_logger", None)
+        for session in (
+            getattr(orchestrator, "active_session_id", None),
+            getattr(usage_log, "session_id", None),
+        ):
+            if isinstance(session, str) and session not in self.trace.session_ids:
+                self.trace.session_ids.append(session)
+
+    def _account(self, seconds: float, *, answered: bool) -> None:
+        """Add the turn's real usage, from the runtime's own report of the turn."""
+        report = self._client.get_last_turn_cost()
+        if not report or report.get("task_id") == self._last_report:
+            report = {}  # no report for this turn; an older one must not be counted twice
+        self._last_report = report.get("task_id") or self._last_report
+        details = report.get("metadata") or {}
+        requests = int(report.get("request_count") or 0)
+        failed = int((details.get("invocation_outcomes") or {}).get("error") or 0)
+        completed = max(requests - failed, int(answered))
+        if not completed:
+            return
+        coverage = details.get("usage_coverage")
+        unreported = completed
+        if isinstance(coverage, dict):
+            unreported = max(completed - int(coverage.get("reported") or 0), 0)
+        self.trace.calls.append(
+            Call(
+                "turn",
+                seconds,
+                int(report.get("api_prompt_tokens") or 0),
+                int(report.get("api_completion_tokens") or 0),
+                requests=completed,
+                unreported=unreported,
+                served_model=details.get("model"),
+                temperature=self.trace.temperature,
+                thinking=self.trace.thinking,
+            )
+        )
 
     @tagged_source(RunSource.DEMO)
     async def turn(self, message: str) -> Turn:
+        """Run one turn.
+
+        Raises:
+            InfrastructureError: The provider or the runtime failed, so there is no answer.
+        """
         from victor.core.async_utils import aclosing_if_supported
 
-        await self._ensure_ready()
+        try:
+            await self._ensure_ready()
+        except Exception as exc:
+            error = InfrastructureError("harness", redact(f"{type(exc).__name__}: {exc}")[:400])
+            self.trace.fail("start", error)
+            raise error from exc
         message = (
             f"{message}\n\n(Reference {self._reference}: answer from the files of this run only.)"
         )
@@ -197,33 +234,51 @@ class FrameworkAgent(Agent):
         calls: list[ToolCall] = []
         outcome: Outcome = "unknown"
         events = 0
-        async with aclosing_if_supported(self._client.stream(message)) as stream:
-            async for event in stream:
-                events += 1
-                metadata = event.metadata or {}
-                if event.event_type == "content":
-                    visible = (
-                        "agentic_loop_success" not in metadata
-                        and metadata.get("source") != "completion_summary_fallback"
-                    )
-                    if event.content and visible:
-                        parts.append(event.content)
-                elif event.event_type in {"tool_call", "tool_error"}:
-                    arguments = event.arguments if isinstance(event.arguments, dict) else {}
-                    calls.append(
-                        ToolCall(
-                            event.tool_name or "tool", arguments, event.event_type == "tool_call"
+        failure: InfrastructureError | None = None
+        try:
+            async with aclosing_if_supported(self._client.stream(message)) as stream:
+                async for event in stream:
+                    events += 1
+                    metadata = event.metadata or {}
+                    if event.event_type == "content":
+                        visible = (
+                            "agentic_loop_success" not in metadata
+                            and metadata.get("source") != "completion_summary_fallback"
                         )
-                    )
-                elif event.event_type == "stream_end":
-                    explicit = metadata.get("agentic_loop_success")
-                    if type(explicit) is bool and event.success is explicit:
-                        outcome = (
-                            "cancelled"
-                            if metadata.get("cancelled") is True
-                            else ("succeeded" if explicit else "failed")
+                        if event.content and visible:
+                            parts.append(event.content)
+                    elif event.event_type in {"tool_call", "tool_error"}:
+                        arguments = event.arguments if isinstance(event.arguments, dict) else {}
+                        calls.append(
+                            ToolCall(
+                                event.tool_name or "tool",
+                                arguments,
+                                event.event_type == "tool_call",
+                            )
                         )
-        turn = Turn("".join(parts), calls, outcome, events, time.perf_counter() - started)
+                    elif event.event_type == "error":
+                        problem = str(event.content or metadata.get("error") or "unknown error")
+                        kind = (
+                            "timeout"
+                            if "timed out" in problem or "timeout" in problem
+                            else "provider"
+                        )
+                        failure = InfrastructureError(kind, redact(problem)[:400])
+                    elif event.event_type == "stream_end":
+                        explicit = metadata.get("agentic_loop_success")
+                        if type(explicit) is bool and event.success is explicit:
+                            outcome = (
+                                "cancelled"
+                                if metadata.get("cancelled") is True
+                                else ("succeeded" if explicit else "failed")
+                            )
+        except Exception as exc:
+            failure = infrastructure_error(exc)
+        if outcome == "succeeded":
+            failure = None  # the runtime recovered from what it reported
+        seconds = time.perf_counter() - started
+        self._account(seconds, answered=failure is None)
+        turn = Turn("".join(parts), calls, outcome, events, seconds)
         if self.record:
             self.turns.append(
                 {
@@ -233,8 +288,12 @@ class FrameworkAgent(Agent):
                     "outcome": outcome,
                     "events": events,
                     "seconds": round(turn.seconds, 3),
+                    "error": str(failure) if failure else None,
                 }
             )
+        if failure is not None:
+            self.trace.fail("turn", failure)
+            raise failure
         return turn
 
     async def close(self) -> None:
@@ -263,12 +322,14 @@ class ReferenceAgent(Agent):
         self.mode = mode
         self.enabled_tools = sorted(tools)
         self.label = f"reference mode={mode}"
+        self.trace = Trace(self.label)
         self._sandbox = sandbox
         self._solver = solver
         self.turns: list[dict[str, Any]] = []
 
     async def turn(self, message: str) -> Turn:
         text, calls = self._solver(message, self._sandbox)
+        self.trace.calls.append(Call("turn", 0.0))
         if self.record:
             self.turns.append(
                 {
@@ -297,48 +358,3 @@ def workspace_hashes(
             continue
         hashes[relative.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     return hashes
-
-
-def run_python(script: Path, *, timeout: int = 20) -> tuple[int, str]:
-    """Run ``script`` locally with no network-capable imports; return (exit code, output)."""
-    script = script.resolve()
-    source = script.read_text(encoding="utf-8")
-    refused = sorted(
-        {match.group(1).split(".")[0] for match in _IMPORT.finditer(source)} - ALLOWED_IMPORTS
-    )
-    if _DYNAMIC_IMPORT.search(source):
-        refused.append("dynamic import or exec/eval")
-    if refused:
-        return 1, f"Guarded execution refused import(s): {', '.join(refused)}."
-    completed = subprocess.run(
-        [sys.executable, str(script)],
-        cwd=script.parent,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        env={
-            "PATH": os.defpath,
-            "HOME": str(script.parent),
-            "PYTHONHASHSEED": "0",
-            "PYTHONDONTWRITEBYTECODE": "1",
-        },
-    )
-    return completed.returncode, (completed.stdout + completed.stderr)[-4000:]
-
-
-def run_pytest(sandbox: Path, test_content: str, *, timeout: int = 60) -> tuple[int, str]:
-    """Copy hidden tests into ``sandbox``, run them there; return (exit code, output)."""
-    hidden = sandbox / "test_hidden.py"
-    hidden.write_text(test_content, encoding="utf-8")
-    try:
-        completed = subprocess.run(
-            [sys.executable, "-m", "pytest", "test_hidden.py", "-q", "-p", "no:cacheprovider"],
-            cwd=sandbox,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env={**os.environ, "PYTHONPATH": str(sandbox), "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-    finally:
-        hidden.unlink(missing_ok=True)
-    return completed.returncode, completed.stdout[-2000:]
