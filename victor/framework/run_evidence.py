@@ -19,14 +19,20 @@ spent, whether a tool succeeded, the entries collected for the caller's criteria
 caller's completion marker (:mod:`victor.framework.criteria_gate`). :class:`RunEvidence` is
 the saved form of those.
 
-Collected entries come from tool results, so their text is not saved. The loop only counts
-them and checks whether an entry was seen before, and a fingerprint is enough for both. A
-continued run holds a :class:`SavedEntry` in the place of each entry, until a tool reports
-the entry again.
+Collected entries come from tool results, so their text is not saved. The criteria gate only
+counts them and checks whether an entry was seen before, and a fingerprint is enough for
+both. A continued run holds a :class:`SavedEntry` in the place of each entry, until a tool
+reports the entry again.
+
+That is not enough for a reader of the text itself. :mod:`victor.framework.fulfillment` looks
+for names in ``found_info`` and reads the values of ``health_checks``, for example. When a
+caller names a criterion like that, a continued run may judge it differently until a tool
+reports the entries again.
 
 An entry that looks like a credential is withheld: not even its fingerprint is saved, because
-a short password can be guessed from one. So is an entry that JSON cannot carry. A withheld
-entry counts as missing in the continued run.
+a short password can be guessed from one. This is a search for known names and forms, so it
+can miss one. An entry that JSON cannot carry is withheld as well. A withheld entry counts as
+missing in the continued run, unless the caller's context supplies it again.
 """
 
 from __future__ import annotations
@@ -34,6 +40,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import struct
 from functools import lru_cache
 from typing import Annotated, Any, Dict, Iterable, Iterator, List, Literal, Optional
@@ -50,6 +57,16 @@ TOOL_EVIDENCE_KEY = "_successful_tool_evidence"
 # Part of every fingerprint, so a later change of the canonical form cannot match by accident.
 _FINGERPRINT_DOMAIN = b"victor.run.entry.v1\n"
 
+# Short values too: those are the ones a fingerprint gives away.
+_CREDENTIAL_TEXT = re.compile(
+    r"(?:passw(?:or)?d|pwd|passphrase|secret|token|api[_-]?key)[\"']?\s*[=:]\s*\S"
+    r"|://[^\s/@]*:[^\s/@]+@",
+    re.IGNORECASE,
+)
+# Some patterns take quadratic time on a long word, so long text is searched in pieces that
+# overlap by more than the length of any key.
+_PIECE, _OVERLAP = 4096, 512
+
 Fingerprint = Annotated[str, Field(pattern=r"\A[0-9a-f]{64}\z")]
 
 
@@ -60,7 +77,11 @@ class SavedEntry(str):
 
 
 def _canonical(value: Any) -> Any:
-    """``value`` in a form that is the same for values Python calls equal (``1 == 1.0``)."""
+    """``value`` in a form that is the same for values Python calls equal (``1 == 1.0``).
+
+    Everything but text, whole numbers and null is a tagged pair, so no entry can imitate
+    another. A tuple counts as a list, as it does in JSON.
+    """
     if value is None or isinstance(value, str):
         return value
     if isinstance(value, int):
@@ -71,13 +92,13 @@ def _canonical(value: Any) -> Any:
         if value != value or value in (float("inf"), float("-inf")):
             raise ValueError("Not a JSON number")
         # The bits, because languages print the same float differently.
-        return {"float64": struct.pack(">d", value).hex()}
+        return ["float64", struct.pack(">d", value).hex()]
     if isinstance(value, (list, tuple)):
-        return [_canonical(item) for item in value]
+        return ["list", [_canonical(item) for item in value]]
     if isinstance(value, dict):
         if not all(isinstance(key, str) for key in value):
             raise TypeError("Not a JSON object")
-        return {key: _canonical(item) for key, item in value.items()}
+        return ["dict", {key: _canonical(item) for key, item in value.items()}]
     raise TypeError(f"Value of type {type(value).__name__} is not JSON-compatible")
 
 
@@ -121,6 +142,18 @@ def add_fields(held: Dict[Any, Any], reported: Dict[Any, Any]) -> Dict[Any, Any]
     return {**held, **reported}
 
 
+def add_context(held: Any, given: Any) -> Any:
+    """``held`` and what the caller's context gives for the same key and ``held`` lacks.
+
+    For the first turn of a continued run: a withheld entry the caller supplied is not lost.
+    """
+    if isinstance(held, list) and isinstance(given, list):
+        return add_entries(held, given)
+    if isinstance(held, dict) and isinstance(given, dict):
+        return add_fields(held, {key: value for key, value in given.items() if key not in held})
+    return held
+
+
 @lru_cache(maxsize=1)
 def _credential_text() -> Any:
     from victor.security.safety.secrets import SecretScanner
@@ -145,12 +178,24 @@ def _texts(value: Any) -> Iterator[str]:
             yield from _texts(item)
 
 
+def _pieces(text: str) -> Iterator[str]:
+    for start in range(0, max(len(text) - _OVERLAP, 1), _PIECE - _OVERLAP):
+        yield text[start : start + _PIECE]
+
+
 def _looks_like_credential(entry: Any) -> bool:
     from victor.framework.agentic_graph.turn_record import _may_hold_credential
 
-    if _may_hold_credential(entry):
-        return True
-    return any(_credential_text().scan(text) for text in _texts(entry))
+    try:
+        if _may_hold_credential(entry):
+            return True
+        return any(
+            _CREDENTIAL_TEXT.search(piece) or _credential_text().scan(piece)
+            for text in _texts(entry)
+            for piece in _pieces(text)
+        )
+    except RecursionError:
+        return True  # it cannot be read, so it cannot be cleared either
 
 
 class CollectedEntries(BaseModel):
@@ -162,7 +207,8 @@ class CollectedEntries(BaseModel):
     kind: Literal["list", "dict"]
     # One per entry, or per field name of a dict.
     fingerprints: List[Fingerprint]
-    # Entries this save left out. The continued run has to collect them again.
+    # Entries this save left out. A run continued from it does not have them, so its own
+    # next save does not count them again.
     withheld: Count
 
     @classmethod
@@ -170,7 +216,7 @@ class CollectedEntries(BaseModel):
         """The saved form of a list, or of the field names of a dict."""
         from victor.framework.agentic_graph.turn_record import _names_credential
 
-        named_credential = _names_credential(name)
+        named_credential = _names_credential(name) or _names_credential(name.removesuffix("s"))
         marks: List[str] = []
         withheld = 0
         for entry in entries:
@@ -194,8 +240,9 @@ class RunEvidence(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    # Retries spent on low-confidence results, bounded by the evaluation policy.
-    low_confidence_retries: Count = 0
+    # Retries spent on low-confidence results, bounded by the evaluation policy. ``None``
+    # before the run counts any; 0 after progress has cleared the count.
+    low_confidence_retries: Optional[Count] = None
     # Whether any tool of the run succeeded.
     tool_evidence: StrictBool = False
     # The caller's ``complete_on_key``, once a tool result has set it.
@@ -203,35 +250,29 @@ class RunEvidence(BaseModel):
     collected: List[CollectedEntries] = Field(default_factory=list)
 
     @classmethod
-    def of(cls, state: Dict[str, Any], *, declared: Iterable[str]) -> RunEvidence:
-        """The saved form of ``state``. ``declared`` are the keys the caller named."""
-        collected = []
-        marker = None
-        for name in sorted(declared):
-            value = state.get(name)
-            if value is True:
-                marker = name
-            elif isinstance(value, (list, dict)):
-                collected.append(CollectedEntries.of(name, value))
+    def of(
+        cls, state: Dict[str, Any], *, criteria: Iterable[str], marker: Optional[str]
+    ) -> RunEvidence:
+        """The saved form of ``state``, given the names the caller declared."""
+        retries = state.get(RETRIES_KEY)
         return cls(
-            low_confidence_retries=int(state.get(RETRIES_KEY, 0)),
-            tool_evidence=bool(state.get(TOOL_EVIDENCE_KEY)),
-            completion_marker=marker,
-            collected=collected,
+            # A criterion may have the same name, and then the value is its entries.
+            low_confidence_retries=retries if type(retries) is int else None,
+            tool_evidence=state.get(TOOL_EVIDENCE_KEY) is True,
+            completion_marker=marker if marker and state.get(marker) is True else None,
+            collected=[
+                CollectedEntries.of(name, state[name])
+                for name in sorted(criteria)
+                if isinstance(state.get(name), (list, dict))
+            ],
         )
-
-    @property
-    def declared(self) -> List[str]:
-        """The caller's keys this evidence has something for."""
-        marker = [self.completion_marker] if self.completion_marker is not None else []
-        return [part.name for part in self.collected] + marker
 
     def to_state(self) -> Dict[str, Any]:
         """The keys evaluation goes on with in a continued run."""
         state: Dict[str, Any] = {part.name: part.held() for part in self.collected}
         if self.completion_marker is not None:
             state[self.completion_marker] = True
-        if self.low_confidence_retries:
+        if self.low_confidence_retries is not None:
             state[RETRIES_KEY] = self.low_confidence_retries
         if self.tool_evidence:
             state[TOOL_EVIDENCE_KEY] = True

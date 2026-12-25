@@ -37,6 +37,7 @@ from victor.framework.run_evidence import (
     CollectedEntries,
     RunEvidence,
     SavedEntry,
+    _pieces,
     add_entries,
     add_fields,
     fingerprint,
@@ -253,7 +254,13 @@ async def test_a_value_the_caller_did_not_declare_is_not_saved():
         {"finding": {"headers": [["Authorization", "Basic abc"]]}},
         f"leaked key {GITHUB_KEY}",
         {"line": f"key {GITHUB_KEY}"},
-        "password: hunter2222",
+        "password: hunter2",
+        "pwd=abc123",
+        '{"api_key": "x1"}',
+        "https://user:pw@host/x",
+        ["a", {"b": ["token: 123456"]}],
+        {f"used {GITHUB_KEY}": 1},
+        "x" * 5000 + " " + GITHUB_KEY,
         "postgres://user:pw@host/db",
         float("nan"),
         {1: "a"},
@@ -281,6 +288,7 @@ def test_an_ordinary_entry_is_saved(entry):
 
 def test_under_a_name_that_says_credential_nothing_is_saved():
     assert CollectedEntries.of("api_keys", ["hunter2"]).withheld == 1
+    assert CollectedEntries.of("access_tokens", ["hunter2"]).withheld == 1
     assert CollectedEntries.of("passwords", {"hunter2": 1}).fingerprints == []
 
 
@@ -302,7 +310,16 @@ def test_entries_the_live_run_calls_equal_have_one_fingerprint(left, right):
 
 @pytest.mark.parametrize(
     ("left", "right"),
-    [(1, "1"), (0, None), (0.1, 0.1 + 2**-56), ("é", "e\u0301"), (["a"], "a"), ([], {})],
+    [
+        (1, "1"),
+        (0, None),
+        (0.1, 0.1 + 2**-56),
+        ("é", "e\u0301"),
+        (["a"], "a"),
+        ([], {}),
+        (0.1, ["float64", "3fb999999999999a"]),
+        (["list", ["a"]], ["a"]),
+    ],
     ids=repr,
 )
 def test_entries_the_live_run_tells_apart_have_two(left, right):
@@ -310,11 +327,86 @@ def test_entries_the_live_run_tells_apart_have_two(left, right):
     assert fingerprint(left) != fingerprint(right)
 
 
+async def test_a_cleared_retry_count_hides_the_callers_in_a_continued_run():
+    """An uninterrupted run carries the 0 over the value in the context."""
+
+    def core(loop, state):
+        return _reset(loop, state) if state["iteration"] == 1 else _unsure(loop, state)
+
+    def _reset(loop, state):
+        return loop._evaluation_policy.apply_retry_budget(_going(loop, state), state)
+
+    decisions = {}
+    for saves in (False, True):
+        run = _Run({"low_confidence_retries": 1}, core=core, saves=saves)
+        decisions[saves] = [(await run.turn())[0] for _ in range(4)]
+
+    assert decisions[False] == ["CONTINUE", "RETRY", "RETRY", "FAIL"]
+    assert decisions[True] == decisions[False]
+
+
+@pytest.mark.parametrize("seed", [[{"password": "hunter2"}], {GITHUB_KEY: 1}], ids=["list", "dict"])
+async def test_a_withheld_entry_the_caller_supplies_is_not_missing(seed):
+    found = ["a"] if isinstance(seed, list) else {"a": 1}
+    run = _Run({"criteria": {"bugs": 2}, "bugs": seed}, core=_done)
+
+    assert (await run.turn(_found(bugs=found)))[0] == "COMPLETE"
+    assert (await run.turn())[0] == "COMPLETE"
+
+
+async def test_saving_twice_without_a_turn_between_loses_nothing():
+    run = _Run({"criteria": {"bugs": 1}, "complete_on_key": "admitted"}, core=_going, saves=False)
+    await run.turn(_found(bugs=["a"], admitted=True))
+
+    first = run.save_and_continue()
+
+    assert json.loads(first)["run_evidence"]["completion_marker"] == "admitted"
+    assert run.save_and_continue() == first
+
+
+async def test_criteria_named_like_the_loops_own_keys_do_not_confuse_it():
+    criteria = {"_successful_tool_evidence": 1, "low_confidence_retries": 2}
+    context = {"criteria": criteria, "complete_on_key": "DONE"}
+    turns = [_found(DONE=True, low_confidence_retries=["a"]), []]
+    decisions = {}
+    for saves in (False, True):
+        run = _Run(context, core=_going, saves=saves)
+        decisions[saves] = [await run.turn(tools) for tools in turns]
+
+    assert [decision for decision, _ in decisions[False]] == ["COMPLETE", "COMPLETE"]
+    assert decisions[True] == decisions[False]
+
+
+@pytest.mark.parametrize("depth", [300, 600, 100_000])
+def test_a_deeply_nested_entry_never_stops_a_save(depth):
+    entry: Any = "a"
+    for _ in range(depth):
+        entry = [entry]
+
+    part = CollectedEntries.of("bugs", [entry])
+
+    assert len(part.fingerprints) + part.withheld == 1
+
+
+def test_a_key_across_two_pieces_of_a_long_text_is_found():
+    for start in range(3500, 4200, 7):
+        text = "." * start + GITHUB_KEY + "." * 3000
+        assert CollectedEntries.of("bugs", [text]).withheld == 1, start
+
+
+def test_long_text_is_searched_in_bounded_pieces():
+    """One long word took time that grew with the square of its length."""
+    pieces = list(_pieces("M" * 40_000))
+
+    assert max(map(len, pieces)) == 4096
+    assert sum(map(len, pieces)) < 50_000
+
+
 def test_the_fingerprint_does_not_change():
     """A saved run is read by later releases and by the shared core."""
     entry = {"b": [1, 0.1, None, True], "a": "é\n"}
 
-    assert fingerprint(entry) == "39cb1cb9695e017ded95461cc132a0163434597c8b36511ab74bd7afec316d55"
+    assert fingerprint(entry) == "0f3b71d9c937e84c8430390e2276cfc1e2a7f708f7336d18693547696d9d4c63"
 
 
 def test_a_reported_entry_takes_its_saved_place():

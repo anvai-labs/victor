@@ -710,8 +710,10 @@ class AgenticLoop(TopologyPlanningMixin):
         self._max_verify_retries = max_verify_retries
         self._verify_retries = 0
         self._graph_evaluation_state: Dict[str, Any] = {}
-        # The caller's keys in it: its criteria and its completion marker.
-        self._graph_declared_keys: Set[str] = set()
+        # The caller's keys in it, and which of them still lack what its context gives.
+        self._graph_criteria: Set[str] = set()
+        self._graph_marker: Optional[str] = None
+        self._graph_continued: Set[str] = set()
         # FEP-0019 Phase 3: proactive LSP context injection. The flag is read off
         # the turn_executor (set by Agent.create from SessionConfig.lsp_perception)
         # so neither AgenticLoop construction site needs a new param.
@@ -946,7 +948,9 @@ class AgenticLoop(TopologyPlanningMixin):
                 last_lsp_signature=self._last_lsp_signature,
             ),
             run_evidence=RunEvidence.of(
-                self._graph_evaluation_state, declared=self._graph_declared_keys
+                self._graph_evaluation_state,
+                criteria=self._graph_criteria,
+                marker=self._graph_marker,
             ),
         )
 
@@ -972,7 +976,9 @@ class AgenticLoop(TopologyPlanningMixin):
         self._verify_retries = remembered.counters.verify_retries  # FEP-0018: one count per run
         self._last_lsp_signature = remembered.counters.last_lsp_signature  # FEP-0019 Phase 3
         self._graph_evaluation_state = remembered.run_evidence.to_state()
-        self._graph_declared_keys = set(remembered.run_evidence.declared)
+        self._graph_criteria = {part.name for part in remembered.run_evidence.collected}
+        self._graph_marker = remembered.run_evidence.completion_marker
+        self._graph_continued = set(self._graph_criteria)
 
     async def evaluate_completed_turn(
         self,
@@ -4534,6 +4540,14 @@ class AgenticLoop(TopologyPlanningMixin):
                 graph_state["degradation_events"] = state["degradation_events"]
         # Evaluation keeps counters and evidence in the state it is given. The graph's
         # state is a value object, so carry them here or every turn starts from zero.
+        while self._graph_continued:
+            from victor.framework.run_evidence import add_context
+
+            key = self._graph_continued.pop()
+            if isinstance(context, dict) and key in self._graph_evaluation_state:
+                self._graph_evaluation_state[key] = add_context(
+                    self._graph_evaluation_state[key], context.get(key)
+                )
         graph_state.update(self._graph_evaluation_state)
         before = dict(graph_state)
 
@@ -4606,8 +4620,8 @@ class AgenticLoop(TopologyPlanningMixin):
         from victor.framework.criteria_gate import _completion_marker, _declared_minimums
 
         declared = _declared_minimums(after.get("criteria"))
-        marker = _completion_marker(after)
-        self._graph_declared_keys.update(declared, [marker] if marker is not None else [])
+        self._graph_criteria.update(declared)
+        self._graph_marker = _completion_marker(after)
         changed = {
             key: value
             for key, value in after.items()

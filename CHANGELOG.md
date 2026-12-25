@@ -57,8 +57,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   low-confidence retry budget, whether a tool succeeded, the caller's completion marker and
   the entries collected for the caller's criteria. Entries are saved as fingerprints, not as
   text. An entry that looks like a credential, or that JSON cannot carry, is left out and
-  counted as withheld; a continued run collects it again. Only the graph executor's state is
-  saved. This is the fourth step of the shared-core plan
+  counted as withheld; a continued run counts it as missing until a tool reports it again. An
+  evaluator that reads the text of entries, as the fulfillment checks do for `found_info` and
+  `health_checks`, may judge a continued run differently until then. Only the graph
+  executor's state is saved. This is the fourth step of the shared-core plan
   ([FEP-0052](feps/fep-0052-shared-rust-core.md)).
 - Black, Ruff and MyPy are pinned in one place. CI now installs Black through
   `scripts/ci/release_contract.py black` (26.10.1; the workflow carried a separate,
