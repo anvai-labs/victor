@@ -264,7 +264,9 @@ async def test_a_value_the_caller_did_not_declare_is_not_saved():
         "postgres://user:pw@host/db",
         float("nan"),
         {1: "a"},
-        object(),
+        # An explicit id: repr(object()) is its address, which differs per process and so
+        # per xdist worker, and xdist refuses a run whose workers collected different tests.
+        pytest.param(object(), id="object"),
         "lone surrogate \ud800",
     ],
     ids=repr,
