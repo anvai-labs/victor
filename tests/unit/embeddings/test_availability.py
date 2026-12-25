@@ -13,15 +13,17 @@ from victor.agent.task_analyzer import TaskAnalyzer
 from victor.storage.embeddings import availability
 from victor.tools.semantic_selector import EmbeddingUnavailable
 
+_LOGGERS = (
+    "victor.storage.embeddings.availability",
+    "victor.agent.task_analyzer",
+    "victor.agent.orchestrator_metrics",
+)
+
 
 @pytest.fixture(autouse=True)
 def fresh_notice(monkeypatch, caplog):
     monkeypatch.setattr(availability, "_notified", False)
-    for name in (
-        "victor.storage.embeddings.availability",
-        "victor.agent.task_analyzer",
-        "victor.agent.orchestrator_metrics",
-    ):
+    for name in _LOGGERS:
         caplog.set_level(logging.DEBUG, logger=name)
 
 
@@ -39,7 +41,11 @@ def _wrapped(cause: BaseException) -> EmbeddingUnavailable:
 
 
 def _warnings(caplog) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name in _LOGGERS and r.levelno >= logging.WARNING
+    ]
 
 
 def _analyzer(error: Exception) -> TaskAnalyzer:
