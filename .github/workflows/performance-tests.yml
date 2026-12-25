@@ -125,7 +125,7 @@ jobs:
     timeout-minutes: 20
     # Budget tracker, not a gate (yet): records size/dep-count/CLI-timings for a
     # bare wheel install on the daily schedule and main pushes. The blocking
-    # gates run at release time (bare-install-smoke in release.yml).
+    # gates run in bare-install-smoke (build.yml on PRs to main, release.yml on tags).
     continue-on-error: true
     steps:
       - name: Checkout code

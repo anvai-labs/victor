@@ -75,6 +75,29 @@ jobs:
           path: dist/
           retention-days: 7
 
+  # The same check gates the release; here it runs before the tag exists.
+  bare-install-smoke:
+    name: Bare Install Smoke (no extras, no numpy)
+    needs: build-python
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Download Python package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-package
+          path: dist/
+
+      - name: Install without extras, then check the CLI, agent creation, size and start time
+        run: scripts/ci/bare_install_smoke.sh dist/victor_ai-*.whl
+
   # Build a local Docker image artifact without remote Buildx bootstrap
   build-docker:
     name: Build Docker Image
@@ -147,16 +170,18 @@ jobs:
   build-summary:
     name: Build Summary
     runs-on: ubuntu-24.04
-    needs: [build-python, build-docker, build-vscode]
+    needs: [build-python, bare-install-smoke, build-docker, build-vscode]
     if: always()
     steps:
       - name: Check build results
         run: |
           echo "Python package: ${{ needs.build-python.result }}"
+          echo "Bare install: ${{ needs.bare-install-smoke.result }}"
           echo "Docker image: ${{ needs.build-docker.result }}"
           echo "VS Code extension: ${{ needs.build-vscode.result }}"
 
           if [ "${{ needs.build-python.result }}" == "success" ] && \
+             [ "${{ needs.bare-install-smoke.result }}" == "success" ] && \
              [ "${{ needs.build-docker.result }}" == "success" ] && \
              [ "${{ needs.build-vscode.result }}" == "success" ]; then
             echo "✅ All builds succeeded"
