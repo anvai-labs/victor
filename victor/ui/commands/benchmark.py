@@ -457,7 +457,7 @@ def _serialize_prompt_candidate_suite(
                         # What this task's requests carried; a reloaded suite needs it.
                         "metadata": {
                             key: task_result.metadata[key]
-                            for key in ("prompt_binding", "prompt_identities")
+                            for key in ("prompt_binding", "prompt_identities", "failed_requests")
                             if key in task_result.metadata
                         },
                     }

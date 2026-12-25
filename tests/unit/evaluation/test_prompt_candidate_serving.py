@@ -26,7 +26,12 @@ from victor.evaluation.agent_adapter import (
     PromptOptimizationBinding,
     VictorAgentAdapter,
 )
-from victor.evaluation.harness import PairedContrast, PromptCandidateEvaluationSpec
+from victor.evaluation.harness import (
+    PairedContrast,
+    PromptCandidateEvaluationSpec,
+    gave_verdict,
+    task_result_from_artifact,
+)
 from victor.evaluation.protocol import (
     BenchmarkTask,
     BenchmarkType,
@@ -348,6 +353,10 @@ async def test_an_outage_neither_approves_nor_withdraws(requests, monkeypatch, d
         PairedContrast.from_results(baseline, variant)
     tasks = (baseline if down == "baseline" else variant).task_results
     assert all(task.metadata["failed_requests"] for task in tasks)
+    saved = benchmark._serialize_prompt_candidate_suite("b", "s", suite)["runs"][
+        down == "candidate"
+    ]
+    assert not any(gave_verdict(task_result_from_artifact(t)) for t in saved["task_results"])
     assert verdict_from_sync(suite, None, min_tasks=1)[0] is SuiteVerdict.RED_THROTTLED
 
 
