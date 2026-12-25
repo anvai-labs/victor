@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- A run decides with the settings it started with. The edge-model flag was read again on every
+  turn, so changing it could change a run already in progress; the next run now uses the new
+  value (FEP-0052).
+
 ### Fixed
 
 - `victor graph impact --type forward` lists what depends on the target, as documented and as
