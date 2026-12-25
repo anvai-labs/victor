@@ -554,7 +554,61 @@ class TestStateGraphCompile:
             compiled = graph.compile()
 
         assert isinstance(compiled, CompiledGraph)
-        assert "has no outgoing edges and will terminate implicitly" in caplog.text
+        assert "Node 'a' has no outgoing edges and will terminate implicitly" in caplog.text
+
+    @staticmethod
+    def _graph_records(caplog):
+        """Records from the graph's own logger, so a stray record from another logger cannot decide."""
+        return [r.getMessage() for r in caplog.records if r.name == "victor.framework.graph"]
+
+    def test_a_name_that_cannot_be_encoded_is_escaped_in_every_build_record(self, caplog):
+        """A log record must be encodable: a parallel test worker that cannot send one dies."""
+        inner = StateGraph(SimpleState).add_node("leaf", lambda state: state)
+        inner.set_entry_point("leaf")
+        inner_compiled = inner.compile()
+        caplog.clear()
+        graph = StateGraph(SimpleState)
+        escaped = "a\\ud800"  # what a record carries in place of the name
+        with caplog.at_level(logging.DEBUG, logger="victor.framework.graph"):
+            graph.add_node("a\ud800", lambda state: state)
+            graph.add_node("b", lambda state: state)
+            graph.add_conditional_edge("a\ud800", lambda state: "next", {"next": "s\ud800"})
+            graph.add_edge("b", "s\ud800")
+            graph.add_edge("a\ud800", "s\ud800")
+            graph.add_subgraph("s\ud800", inner_compiled)
+            graph.set_entry_point("a\ud800")
+            (warning,) = graph._validation_warnings()
+
+        # Every record the builder logs, in order; each site gets an unencodable name in every
+        # position it escapes. The exact list also fails on empty capture.
+        assert self._graph_records(caplog) == [
+            f"Added node: {escaped}",
+            "Added node: b",
+            f"Added conditional edge: {escaped} -> ['s\\ud800']",
+            "Added edge: b -> s\\ud800",
+            f"Added edge: {escaped} -> s\\ud800",
+            "Added subgraph node: s\\ud800",
+        ]
+        assert warning == "Node 's\\ud800' has no outgoing edges and will terminate implicitly"
+
+    def test_a_name_that_is_not_a_str_is_logged_as_it_was(self, caplog):
+        """A name loaded from YAML can be another type; the record must not fail on it."""
+        graph = StateGraph(SimpleState)
+        with caplog.at_level(logging.DEBUG, logger="victor.framework.graph"):
+            graph.add_node(1, lambda state: state)
+        assert self._graph_records(caplog) == ["Added node: 1"]
+
+    def test_a_name_that_can_be_encoded_reads_as_before(self, caplog):
+        """Only an unencodable name is escaped; a quote or a non-ASCII letter is left alone."""
+        for name in ("don't", "café"):
+            caplog.clear()
+            graph = StateGraph(SimpleState)
+            with caplog.at_level(logging.DEBUG, logger="victor.framework.graph"):
+                graph.add_node(name, lambda state: state)
+                graph.set_entry_point(name)
+                (warning,) = graph._validation_warnings()
+            assert self._graph_records(caplog) == [f"Added node: {name}"]
+            assert warning == f"Node '{name}' has no outgoing edges and will terminate implicitly"
 
 
 # =============================================================================
