@@ -11,8 +11,8 @@ python -m examples.demos run team-pipeline --live  # a subset
 ```
 
 `--transport` chooses how team members reach the model: `direct` (default) calls the
-selected endpoint over HTTPS with thinking disabled, because Victor's Z.AI provider can
-enable thinking but not disable it and reasoning counts against the reply budget;
+selected endpoint over HTTPS with thinking disabled, because reasoning counts against the
+reply budget;
 `victor` uses Victor's own provider transport. Single-agent demos always run the full
 framework runtime.
 

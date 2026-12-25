@@ -49,8 +49,7 @@ the provider directly even if `victor profiles pull` has written a gateway block
 call and refuses anything else. Saved profiles are never read for the route or changed.
 Use `--model` and `--endpoint coding|standard` to override. `--transport` selects how
 team members reach the model: `direct` (default) calls the endpoint over HTTPS with thinking
-disabled, because Victor's Z.AI provider can enable thinking but not disable it and reasoning
-counts against the reply budget; `victor` uses Victor's own provider transport. Single-agent
+disabled, because reasoning counts against the reply budget; `victor` uses Victor's own provider transport. Single-agent
 demos always run the full framework runtime.
 
 Reasoning tokens count against a reply's budget on this route, so every call gives the
@@ -122,13 +121,14 @@ prompt change and one scenario clarification. The cost is latency: a run takes l
 **Thinking on.** The same team demos with the model's default reasoning were more often
 right on arithmetic and policy, but a single debate turn could stall for minutes and the
 single-agent turns for far longer; reasoning counts against `max_tokens`. Victor's Z.AI
-provider can enable thinking but not disable it, which is why the team demos call the
+provider could not yet turn thinking off when this was measured (a profile can now set
+`disable_thinking: true`), which is why the team demos call the
 endpoint directly with thinking off and the single-agent demos keep the full runtime.
 
 **Single-agent demos, one run each, full runtime (thinking on).** Four of six passed:
 review, claim significance, invoice extraction and the comparison matrix. Plan-build did not
 finish: one plan-mode turn reasoned for over 25 minutes, which is a property of a reasoning
-model on a path where thinking cannot yet be disabled. Fact-check passes 7 of 8 verdicts and
+model on a path where thinking could not be disabled then. Fact-check passes 7 of 8 verdicts and
 its no-sources control abstains correctly; the remaining miss is traced to hidden context,
 see below.
 

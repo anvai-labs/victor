@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "victor-rag"
-version = "0.16.0"
+version = "0.16.1"
 description = "RAG vertical for Victor AI - Document ingestion, vector search, and knowledge management"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -35,7 +35,7 @@ classifiers = [
     "Topic :: Software Development",
 ]
 dependencies = [
-    "victor-contracts>=0.12.0,<1.0",
+    "victor-contracts>=0.17.0,<1.0",
     "sentence-transformers>=2.2.0",
     "torch>=2.13.0",  # Patched floor for the embeddings backend
     "lancedb>=0.6.0",
@@ -98,6 +98,7 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
+"victor_rag" = ["tool_dependencies.yaml"]
 "victor_rag.workflows" = ["*.yaml"]
 
 [tool.black]
