@@ -5,6 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `tests/unit/framework` runs to the end under `pytest-xdist`, where two defects had stopped it,
+  and no CI job runs these tests in parallel: a test whose generated ID changed from one process
+  to the next, which makes workers collect different tests and `pytest-xdist` refuse the whole
+  directory; and a graph build record that carried a node name which cannot be encoded as UTF-8,
+  which killed the worker reporting it together with the tests it had left. The records
+  `StateGraph` logs while it is built now escape such a name; every other name reads as before.
+  A third test passed only when another test had warmed a cache first; it no longer depends on
+  that.
+
 ## [0.36.1] - Source candidate, 2026-12-25
 
 A patch release. **Upgrade if you use `victor chat`:** in 0.35.1 and 0.36.0 a chat stops working

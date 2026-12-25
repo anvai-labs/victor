@@ -193,6 +193,17 @@ def _pickle_size(payload: Any) -> Optional[int]:
         return None
 
 
+def _log_text(name: object) -> object:
+    """A node name for a log record, with only the code points UTF-8 cannot hold escaped.
+
+    A record holding a lone surrogate cannot be serialized, so a parallel test worker that
+    reports one dies. Any other name is returned unchanged.
+    """
+    if isinstance(name, str):
+        return name.encode("utf-8", "backslashreplace").decode("utf-8")
+    return name
+
+
 class CompiledGraph(Generic[StateType]):
     """Compiled graph ready for execution.
 
@@ -1007,7 +1018,7 @@ class StateGraph(Generic[StateType]):
             raise ValueError(f"Node '{node_id}' already exists")
 
         self._nodes[node_id] = Node(id=node_id, func=func, metadata=metadata)
-        logger.debug(f"Added node: {node_id}")
+        logger.debug(f"Added node: {_log_text(node_id)}")
         return self
 
     @property
@@ -1034,7 +1045,7 @@ class StateGraph(Generic[StateType]):
 
         edge = Edge(source=source, target=target, edge_type=EdgeType.NORMAL)
         self._edges[source].append(edge)
-        logger.debug(f"Added edge: {source} -> {target}")
+        logger.debug(f"Added edge: {_log_text(source)} -> {_log_text(target)}")
         return self
 
     def add_conditional_edge(
@@ -1063,7 +1074,7 @@ class StateGraph(Generic[StateType]):
             condition=condition,
         )
         self._edges[source].append(edge)
-        logger.debug(f"Added conditional edge: {source} -> {list(branches.values())}")
+        logger.debug(f"Added conditional edge: {_log_text(source)} -> {list(branches.values())}")
         return self
 
     def add_subgraph(
@@ -1106,7 +1117,7 @@ class StateGraph(Generic[StateType]):
         # SubgraphNode has the same execute() signature as Node,
         # so NodeExecutor handles it uniformly.
         self._nodes[node_id] = subgraph_node  # type: ignore[assignment]
-        logger.debug(f"Added subgraph node: {node_id}")
+        logger.debug(f"Added subgraph node: {_log_text(node_id)}")
         return self
 
     def add_state_merger(
@@ -1256,7 +1267,9 @@ class StateGraph(Generic[StateType]):
             outgoing_edges = self._edges.get(node_id, [])
             if outgoing_edges:
                 continue
-            warnings.append(f"Node '{node_id}' has no outgoing edges and will terminate implicitly")
+            warnings.append(
+                f"Node '{_log_text(node_id)}' has no outgoing edges and will terminate implicitly"
+            )
 
         return warnings
 
