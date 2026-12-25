@@ -600,20 +600,28 @@ edit. A mock test is not live provider or C5 evidence.
   human-in-the-loop demo went from 0/4 to 3/3 once the environment matched. Merged
   ([#2153](https://github.com/anvai-labs/victor/pull/2153), `d75d362ca`): GLM-5.4 exact-diff
   review PASS, identical squash tree.
-- **PROVIDER-sandhi-thinking-catalog — BLOCKED (cross-repo)** (owner: coding agent,
-  2026-12-23): the thinking off switch (#2149/#2150) cannot take effect on the runtime path
-  for `glm-5.3-flash` because the pinned Sandhi binding's embedded catalog is the only
-  source of model thinking descriptors. Inspected `sandhi_gateway.provider_descriptor_json("zai")`
-  in both 0.27.1 (this environment) and 0.28.0 (Victor's lock): ids are exactly
-  `glm-5.3`, `glm-4.6`, `glm-4.5-air`; `glm-5.3` declares `thinking: {supported: true,
-  effort: {low, high, max}}` without `can_disable`, and `glm-5.3-flash` is absent. The
-  binding rejects an unknown thinking intent with `400 model does not support configurable
-  thinking`, and swapping the runtime to the plain HTTP transport for this would be an
-  architecture decision, not a fix. Request for the Sandhi catalog: add `glm-5.3-flash`
-  and `can_disable: true` for the GLM-5.x entries. Until then `single-plan-build-hidden-tests`
-  stays unqualified live on the runtime (its plan turn completes; the build turn exceeds an
-  eight-minute cap under default reasoning). Unblock condition: a released binding whose
-  catalog declares both, then rerun that demo with `disable_thinking: true`.
+- **PROVIDER-sandhi-thinking-catalog — DONE** (owner: coding agent, 2026-12-25; was BLOCKED,
+  cross-repo). The request as first written was wrong: Z.AI's model pages state that the
+  GLM-5.x family is reasoning-only (`glm-5.3`: "disabling reasoning is not supported";
+  GLM-5.3-Flash and GLM-5.4: "thinking.type only supports enabled"), so the catalog must not
+  declare `can_disable` and no off switch can speed a flash turn. What was missing was the
+  model itself. Sandhi [#573](https://github.com/anvai-labs/sandhi/pull/573), released in
+  v0.28.2, adds `glm-5.3-flash` and `glm-5.4`: a 1M context, a 128K output limit and
+  `reasoning_effort` `low`/`high`/`max` (default `max`). Victor pins 0.28.2
+  ([#2171](https://github.com/anvai-labs/victor/pull/2171)); a `low` effort is admitted from
+  the descriptor, and the demo harness sends it. Pinning the pin:
+  `tests/unit/providers/test_sandhi_catalog_descriptors.py` reads the installed binding and
+  the real transport (TD-0004's descriptor regression; RED on the 0.28.1 binding). Live on
+  the direct coding route under the #2194 harness, 2026-12-25, one run each: 20/20 demos
+  pass, including `single-plan-build-hidden-tests` in 70.6 s (plan and build; the hidden
+  tests pass and still reject the untouched stub) — 71 calls, 255,182 prompt and 12,350
+  completion tokens, 258 s, `bwrap` isolation on every run, and every usage event
+  `run_source=demo` (#2193). Earlier live rates predate #2194 and are not comparable.
+  Evidence: `build/demo-live-requal-20261225/`. Not in this qualification: the standard
+  endpoint and the gateway route. Open: `single-comparison-matrix` first writes outside
+  `.victor/sandbox/`, is refused once and then passes (a prompt-improvement candidate, to be
+  measured with repeated arms); a `SharedSignalPool: 2 Signals leaked` warning at exit on
+  the live path, origin not located.
 - **RUNTIME-init-log-and-runtime-json-repair — LOCAL_PASS** (owner: coding agent,
   `fix/runtime-json-repair-and-init-log`, baseline `a457f87d6`): `PROVIDER_INIT` logged the
   spec's default model (`glm-5.1`) for a provider built without a session model, which
