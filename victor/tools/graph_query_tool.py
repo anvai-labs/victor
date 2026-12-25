@@ -55,7 +55,7 @@ class ImpactAnalysisInput(BaseModel):
     )
     analysis_type: str = Field(
         default="forward",
-        description="Analysis type: forward (downstream) or backward (upstream)",
+        description="forward: what depends on the target; backward: what the target depends on",
     )
     max_depth: int = Field(default=3, description="Maximum depth for impact analysis (1-5)")
     include_test_impact: bool = Field(
@@ -274,7 +274,7 @@ async def impact_analysis(
 
     Args:
         target: Target symbol or file:line (e.g., 'my_function' or 'src/main.py:42')
-        analysis_type: forward (downstream impact) or backward (upstream dependencies)
+        analysis_type: forward (what depends on the target) or backward (what it depends on)
         max_depth: Maximum depth for impact analysis (1-5, default: 3)
         include_test_impact: Whether to include test impact in analysis
         path: Path to search within (default: current directory)
@@ -332,22 +332,11 @@ async def impact_analysis(
                 "execution_time_ms": (time.time() - start_time) * 1000,
             }
 
-        # Traverse for impact
-        # Forward: what depends on target (incoming edges)
-        # Backward: what target depends on (outgoing edges)
-        direction = "in" if analysis_type == "forward" else "out"
-        impacted_edges = await graph_store.get_neighbors(
-            target_node_id,
-            direction=direction,
-            max_depth=max_depth,
-        )
+        # Forward: what depends on target. Backward: what target depends on.
+        from victor.core.graph_rag.impact import find_impact
 
-        # Collect impacted nodes
-        # For forward (incoming edges): we want the source nodes (what calls target)
-        # For backward (outgoing edges): we want the destination nodes (what target calls)
-        impacted_node_ids: set[str] = set()
-        for edge in impacted_edges:
-            impacted_node_ids.add(edge.src if direction == "in" else edge.dst)
+        impact = await find_impact(graph_store, target_node_id, analysis_type, max_depth)
+        impacted_node_ids = impact.node_ids
 
         # Get node details
         impacted_symbols = []
@@ -375,8 +364,8 @@ async def impact_analysis(
         # Build impact paths
         impact_paths = _build_impact_paths(
             target_node_id,
-            impacted_edges,
-            direction,
+            impact.edges,
+            impact.direction,
         )
 
         return {
@@ -390,7 +379,7 @@ async def impact_analysis(
             "execution_time_ms": (time.time() - start_time) * 1000,
             "metadata": {
                 "max_depth": max_depth,
-                "total_edges_analyzed": len(impacted_edges),
+                "total_edges_analyzed": len(impact.edges),
             },
         }
 

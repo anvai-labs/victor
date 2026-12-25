@@ -59,6 +59,33 @@ async def test_every_dependent_is_counted(tmp_path, monkeypatch, printed):
     assert "Found 75 " in text and "and 55 more" in text
 
 
+async def test_a_container_is_not_a_dependent(tmp_path, monkeypatch, printed):
+    """Otherwise every importer of a module depends on each function in it."""
+    store = await _store(tmp_path)
+    await store.upsert_nodes(
+        [
+            GraphNode(node_id=n, type="module", name=n, file=f"{n}.py", line=1)
+            for n in ("shop_module", "web_module")
+        ]
+    )
+    await store.upsert_edges(
+        [
+            GraphEdge(src="shop_module", dst="round_money", type="CONTAINS"),
+            GraphEdge(src="web_module", dst="shop_module", type="IMPORTS"),
+        ]
+    )
+    await _impact(monkeypatch, store, "forward")
+    text = printed.export_text()
+    assert "Found 1 " in text and "_module" not in text
+
+
+async def test_a_recursive_target_does_not_list_itself(tmp_path, monkeypatch, printed):
+    store = await _store(tmp_path)
+    await store.upsert_edges([GraphEdge(src="to_cents", dst="round_money", type="CALLS")])
+    await _impact(monkeypatch, store, "forward")
+    assert "Found 2 " in printed.export_text()  # caller_0 and to_cents
+
+
 def test_a_misspelled_type_is_refused(monkeypatch):
     def never(*args, **kwargs):
         raise AssertionError("analysis ran")

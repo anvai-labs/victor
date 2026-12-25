@@ -573,25 +573,13 @@ async def _impact_async(
         return False
 
     # Traverse for impact
-    # The same meaning as the impact_analysis tool: dependents have edges into the target.
-    direction = "in" if analysis_type == "forward" else "out"
-    edges = await graph_store.get_neighbors(
-        target_node_id,
-        direction=direction,
-        max_depth=max_depth,
-    )
+    from victor.core.graph_rag.impact import find_impact
 
-    # Collect impacted nodes
-    impacted_ids: set[str] = set()
-    for edge in edges:
-        if direction == "out":
-            impacted_ids.add(edge.dst)
-        else:
-            impacted_ids.add(edge.src)
+    impact = await find_impact(graph_store, target_node_id, analysis_type, max_depth)
 
     # Get node details
     impacted_nodes = []
-    for node_id in impacted_ids:
+    for node_id in impact.node_ids:
         node = await graph_store.get_node_by_id(node_id)
         if node:
             impacted_nodes.append(node)
