@@ -13,6 +13,7 @@ import asyncio
 import json
 import re
 from hashlib import md5
+from importlib.util import find_spec
 from types import SimpleNamespace
 
 import pytest
@@ -201,7 +202,8 @@ async def test_the_arms_differ_only_in_the_section(
     assert candidate != baseline
     marker = json.dumps(f"INVENTED MARKER for {section}.\n")[1:-1]
     assert candidate.replace(marker, "") == baseline
-    assert "expert software development assistant" in baseline, "the vertical's prompt is missing"
+    if find_spec("victor_coding"):  # the core is also tested without the domain packages
+        assert "expert software development assistant" in baseline, "the vertical's prompt is gone"
 
 
 async def test_a_frozen_run_serves_no_candidate_and_refuses_a_binding(requests, monkeypatch):
@@ -342,7 +344,12 @@ async def test_an_outage_neither_approves_nor_withdraws(requests, monkeypatch, d
 
     monkeypatch.setattr(provider, "chat", chat)
     failing = BASELINE_CANDIDATE_HASH if down == "baseline" else candidate
-    suite = await run_suite(2 if down else 5, [BASELINE_CANDIDATE_HASH, candidate], fails=failing)
+    suite = await run_suite(
+        2 if down else 5,
+        [BASELINE_CANDIDATE_HASH, candidate],
+        task_timeout=600,  # a slow machine must not turn the outage into a timeout
+        fails=failing,
+    )
     baseline, variant = (run.result for run in suite.runs)
 
     if down is None:
