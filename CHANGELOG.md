@@ -5,12 +5,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Fixed
-
-- A session no longer logs `Resolved section … from evolved source` when nothing is
-  evolved for the tool-effectiveness section. The injector still lists it, as a static
-  fallback payload, and the resolver reported that as evolved content.
-
 ## [0.36.0] - Source candidate, 2026-12-24
 
 ### Security
@@ -126,6 +120,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A session no longer logs `Resolved section … from evolved source` when nothing is
+  evolved for the tool-effectiveness section. The injector still lists it, as a static
+  fallback payload, and the resolver reported that as evolved content.
 - Teams keep to their limits. `total_tool_budget`, `max_iterations` and `timeout_seconds` were
   accepted and ignored; they are now enforced, and a team that breaks one fails. Teams also
   honor their declared supervisor, keep a member's stop outcome across plans and workflows, and
