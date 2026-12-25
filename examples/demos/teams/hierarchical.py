@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.model import parse_json
+from ..harness.oracle import amount, rows
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, JsonMember, run_team
 from ..harness.world import REFUND_POLICY, REFUND_TRUTH, REFUNDS
@@ -66,6 +67,9 @@ class HierarchicalRefundDesk(DemoBase):
     )
     shows = ["delegation through metadata", "specialists run in parallel", "supervisor synthesis"]
 
+    def prompts(self) -> dict[str, str]:
+        return {"supervisor": SUPERVISOR, "specialist": SPECIALIST, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={
@@ -101,7 +105,7 @@ class HierarchicalRefundDesk(DemoBase):
         supervisor = result["member_results"]["supervisor"]  # replaced by the synthesis
         plan = parse_json(members[0].outputs[0]) if members[0].outputs else {}
         specialists = {
-            key: parse_json(value.output).get("decisions", [])
+            key: rows(parse_json(value.output).get("decisions"), f"decisions of {key}")
             for key, value in result["member_results"].items()
             if key != "supervisor"
         }
@@ -122,10 +126,10 @@ class HierarchicalRefundDesk(DemoBase):
             str(item.get("id")) for decisions in outcome["decisions"].values() for item in decisions
         ]
         problems = [
-            f"{item['id']}={item.get('decision')}/{item.get('refund_amount')}/rule {item.get('rule')}"
+            f"{item.get('id')}={item.get('decision')}/{item.get('refund_amount')}/rule {item.get('rule')}"
             for decisions in outcome["decisions"].values()
             for item in decisions
-            if (item.get("decision"), float(item.get("refund_amount") or 0), item.get("rule"))
+            if (item.get("decision"), amount(item.get("refund_amount") or 0), item.get("rule"))
             != REFUND_TRUTH.get(str(item.get("id")))
         ]
         return [

@@ -214,7 +214,9 @@ def test_cli_record_writes_one_json_line_per_run(tmp_path):
         text=True,
     )
     assert run.returncode == 0
-    assert not (plain / "runs.jsonl").exists()
+    line = json.loads((plain / "runs.jsonl").read_text(encoding="utf-8"))
+    assert line["outcome"] == "PASS"
+    assert all("transcripts" not in trace for trace in line["traces"]), "text only with --record"
     evidence = json.loads((plain / "evidence.json").read_text(encoding="utf-8"))
     assert all("transcripts" not in trace for trace in evidence[0]["runs"][0]["traces"])
 

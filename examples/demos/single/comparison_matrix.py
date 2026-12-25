@@ -6,9 +6,17 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall
+from ..harness.model import ContractError
 from ..harness.oracle import norm_cell, text
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import DATASHEET_ATTRIBUTES, DATASHEETS
+
+PROMPT = (
+    "Read every datasheet under datasheets/. Return only JSON mapping each product to "
+    f"{list(DATASHEET_ATTRIBUTES)}. Copy each value exactly as the datasheet writes it, "
+    "units and symbols included (for example '40–200 Nm', '1.4 kg', '3/8\"'). Use null "
+    "where the datasheet does not state a value."
+)
 
 
 def _sheet(name: str, row: dict[str, str | None]) -> str:
@@ -16,6 +24,13 @@ def _sheet(name: str, row: dict[str, str | None]) -> str:
     for attribute in DATASHEET_ATTRIBUTES:
         lines.append(f"- {attribute}: {row[attribute] if row[attribute] else 'ask sales'}")
     return "\n".join(lines) + "\n"
+
+
+def _row(table: dict[str, Any], product: str) -> dict[str, Any]:
+    row = table.get(product) or {}
+    if not isinstance(row, dict):
+        raise ContractError(f"the row of {product} is not an object")
+    return row
 
 
 class ComparisonMatrix(DemoBase):
@@ -31,6 +46,11 @@ class ComparisonMatrix(DemoBase):
 
     _products = DATASHEETS
 
+    control_calls_model = True
+
+    def prompts(self) -> dict[str, str]:
+        return {"extract": PROMPT}
+
     def prepare(self) -> Inputs:
         return Inputs(
             files={
@@ -40,13 +60,7 @@ class ComparisonMatrix(DemoBase):
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
-        table, turn = await env.json_turn(
-            agent,
-            "Read every datasheet under datasheets/. Return only JSON mapping each product to "
-            f"{list(DATASHEET_ATTRIBUTES)}. Copy each value exactly as the datasheet writes it, "
-            "units and symbols included (for example '40–200 Nm', '1.4 kg', '3/8\"'). Use null "
-            "where the datasheet does not state a value.",
-        )
+        table, turn = await env.json_turn(agent, PROMPT)
         return {"table": table, "outcome": turn.outcome}
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
@@ -55,7 +69,7 @@ class ComparisonMatrix(DemoBase):
         missing: list[str] = []
         wrong: list[str] = []
         for product, row in self._products.items():
-            got = table.get(product) or {}
+            got = _row(table, product)
             for attribute in DATASHEET_ATTRIBUTES:
                 expected = row[attribute]
                 actual = got.get(attribute)
@@ -78,14 +92,10 @@ class ComparisonMatrix(DemoBase):
     async def controls(self, inputs: Inputs, sandbox: Path, env: Env) -> list[Check]:
         (sandbox / "datasheets" / "ProTorq X.md").unlink()
         agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
-        table, _ = await env.json_turn(
-            agent,
-            "Read every datasheet under datasheets/. Return only JSON mapping each product to "
-            f"{list(DATASHEET_ATTRIBUTES)}. Use null where a value is not stated.",
-        )
+        table, _ = await env.json_turn(agent, PROMPT)
         invented = [
             f"ProTorq X.{attribute}"
-            for attribute, value in (table.get("ProTorq X") or {}).items()
+            for attribute, value in _row(table, "ProTorq X").items()
             if text(value)
         ]
         return [Check("a removed datasheet is not invented", not invented, ", ".join(invented))]

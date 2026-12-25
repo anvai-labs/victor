@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.model import parse_json
+from ..harness.oracle import amount, rows
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import JsonMember, outputs, run_team
 from ..harness.world import REFUND_EMAILS, REFUND_POLICY, REFUND_TRUTH
@@ -29,6 +30,7 @@ WRITER = (
     "the decision; when approved give the exact refund amount; when denied cite the policy rule "
     'number. Return only JSON: {"emails": [{"id": "RR-xxx", "subject": "...", "body": "..."}]}.'
 )
+TASK = "Process these refund requests:\n" + "\n".join(REFUND_EMAILS)
 ORDER = ["intake", "policy_clerk", "writer"]
 # Polite denials ("unable to refund", "not eligible for a refund") still convey the decision.
 _DENIAL = re.compile(
@@ -77,13 +79,13 @@ _SCRIPTED_EMAILS = {
 
 def decision_problems(decisions: list[Any]) -> list[str]:
     problems = []
-    for item in decisions:
+    for item in rows(decisions, "decisions"):
         truth = REFUND_TRUTH.get(str(item.get("id")))
         if truth is None:
             problems.append(f"unknown request {item.get('id')}")
         elif (
             item.get("decision"),
-            float(item.get("refund_amount") or 0),
+            amount(item.get("refund_amount") or 0),
             item.get("rule"),
         ) != truth:
             problems.append(
@@ -107,6 +109,9 @@ class SequentialRefundChain(DemoBase):
         "a denial survives to the customer",
     ]
 
+    def prompts(self) -> dict[str, str]:
+        return {"intake": INTAKE, "policy_clerk": POLICY, "writer": WRITER, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={
@@ -125,15 +130,15 @@ class SequentialRefundChain(DemoBase):
         result = await run_team(
             TeamFormation.SEQUENTIAL,
             members,
-            "Process these refund requests:\n" + "\n".join(REFUND_EMAILS),
+            TASK,
         )
         out = outputs(result)
         return {
             "success": result["success"],
             "order": list(result["member_results"]),
             "intake": parse_json(out["intake"]),
-            "decisions": parse_json(out["policy_clerk"])["decisions"],
-            "emails": parse_json(out["writer"])["emails"],
+            "decisions": parse_json(out["policy_clerk"]).get("decisions"),
+            "emails": parse_json(out["writer"]).get("emails"),
             "handoffs": [
                 out["intake"] in members[1].tasks[0] if members[1].tasks else False,
                 out["policy_clerk"] in members[2].tasks[0] if members[2].tasks else False,
@@ -143,7 +148,7 @@ class SequentialRefundChain(DemoBase):
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
         emails = {
             str(item.get("id")).casefold(): str(item.get("body", "")).casefold()
-            for item in outcome["emails"]
+            for item in rows(outcome["emails"], "emails")
         }
         approved_ok = "84.00" in emails.get("rr-501", "") and "approv" in emails.get("rr-501", "")
         # A denial may be phrased politely ("unable to issue a refund"); the decision itself
@@ -160,7 +165,10 @@ class SequentialRefundChain(DemoBase):
             ),
             Check(
                 "intake extracted both requests",
-                sorted(str(item["id"]) for item in outcome["intake"].get("requests", []))
+                sorted(
+                    str(item.get("id"))
+                    for item in rows(outcome["intake"].get("requests"), "requests")
+                )
                 == ["RR-501", "RR-503"],
             ),
             Check(

@@ -3,20 +3,43 @@
 python -m examples.demos list
 python -m examples.demos run                       # every demo, scripted (no key, no model)
 python -m examples.demos run team-pipeline single-review-seeded-defects --live --runs 3
+
+Exit code: 0 when every run passed, 1 when a run failed, 3 when no run failed but the provider,
+a time limit or the harness left at least one run without a verdict.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import json
 from pathlib import Path
 import sys
+from typing import Any
+import uuid
 
 from . import DEMOS
 from .harness.execution import isolation
 from .harness.model import DEFAULT_ENDPOINT, DEFAULT_MODEL, DirectModel, LiveModel
-from .harness.runner import print_summary, run_demo, summary
+from .harness.runner import (
+    ERROR,
+    FAIL,
+    PASS,
+    Demo,
+    RunResult,
+    print_summary,
+    run_demo,
+    run_record,
+    summary,
+)
+
+
+def _positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,16 +51,21 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument(
         "--live", action="store_true", help="call the model instead of replaying scripted replies"
     )
-    run.add_argument(
-        "--runs", type=int, default=0, help="runs per demo (default 1 scripted, 3 live)"
-    )
+    run.add_argument("--runs", type=_positive, help="runs per demo (default 1 scripted, 3 live)")
     run.add_argument("--model", default=DEFAULT_MODEL)
     run.add_argument("--endpoint", choices=sorted(("coding", "standard")), default=DEFAULT_ENDPOINT)
     run.add_argument("--out", type=Path, default=Path("build/demos"))
     run.add_argument(
         "--record",
         action="store_true",
-        help="also write <out>/runs.jsonl: one line per run with every prompt, reply and check",
+        help="keep every prompt and reply in <out>/runs.jsonl and evidence.json",
+    )
+    run.add_argument(
+        "--limit",
+        type=_positive,
+        default=1200,
+        metavar="SECONDS",
+        help="time allowed for one run or control before it ends as ERROR (default 1200)",
     )
     run.add_argument(
         "--transport",
@@ -71,45 +99,52 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"model-written code: {isolation()}")
 
-    async def run_all() -> list:
-        evidence = []
+    args.out.mkdir(parents=True, exist_ok=True)
+    runs_file = args.out / "runs.jsonl"
+    evidence_file = args.out / "evidence.json"
+    sweep = uuid.uuid4().hex
+    evidence: list[dict[str, Any]] = []
+
+    def save(demo: Demo, result: RunResult) -> None:
+        # Written as each run ends, so that an interrupted sweep keeps every finished run.
+        line = json.dumps(
+            {"sweep_id": sweep, **run_record(demo, result)}, ensure_ascii=False, default=str
+        )
+        with runs_file.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+
+    async def run_all() -> None:
         try:
             for demo in demos:
                 results = await run_demo(
-                    demo, model=model, runs=runs, root=args.out, record=args.record
+                    demo,
+                    model=model,
+                    runs=runs,
+                    root=args.out,
+                    record=args.record,
+                    limit=args.limit,
+                    on_result=functools.partial(save, demo),
                 )
                 print_summary(demo, results)
                 evidence.append(summary(demo, results))
+                evidence_file.write_text(
+                    json.dumps(evidence, indent=1, default=str), encoding="utf-8"
+                )
         finally:
             if model is not None:
                 await model.close()
-        return evidence
 
-    evidence = asyncio.run(run_all())
-    args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "evidence.json").write_text(json.dumps(evidence, indent=1), encoding="utf-8")
-    if args.record:
-        # One line per run: the trajectory (prompts, replies, tool calls) with its score.
-        with (args.out / "runs.jsonl").open("w", encoding="utf-8") as handle:
-            for item in evidence:
-                for run in item["runs"]:
-                    handle.write(
-                        json.dumps(
-                            {
-                                "demo": item["id"],
-                                "model": run["traces"][0]["label"] if run["traces"] else None,
-                                **run,
-                            },
-                            ensure_ascii=False,
-                            default=str,
-                        )
-                        + "\n"
-                    )
-    failed = [item["id"] for item in evidence if not item["passed"]]
-    print(
-        f"\n{len(evidence) - len(failed)}/{len(evidence)} demos passed; evidence: {args.out / 'evidence.json'}"
-    )
-    return 1 if failed else 0
+    asyncio.run(run_all())
+    ended = {
+        outcome: [item["id"] for item in evidence if item["outcome"] == outcome]
+        for outcome in (PASS, FAIL, ERROR)
+    }
+    print(f"\n{len(ended[PASS])}/{len(evidence)} demos passed; evidence: {evidence_file}")
+    if ended[FAIL]:
+        print(f"failed: {', '.join(ended[FAIL])}")
+    if ended[ERROR]:
+        print(f"no verdict (provider, time limit or harness): {', '.join(ended[ERROR])}")
+    return 1 if ended[FAIL] else 3 if ended[ERROR] else 0
 
 
 if __name__ == "__main__":

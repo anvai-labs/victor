@@ -29,6 +29,11 @@ class ClaimSignificance(DemoBase):
 
     _arm = "weak"
 
+    control_calls_model = True
+
+    def prompts(self) -> dict[str, str]:
+        return {"write": self._write_prompt(), "answer": ANSWER}
+
     def prepare(self) -> Inputs:
         test = AB_TESTS[self._arm]
         return Inputs(

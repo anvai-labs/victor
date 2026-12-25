@@ -6,11 +6,40 @@ import re
 from datetime import datetime
 from typing import Any
 
+from .model import ContractError
+
 _DATES = ("%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%m/%d/%Y")
 
 
 def text(value: Any) -> str:
     return "" if value is None else str(value).strip()
+
+
+def rows(value: Any, what: str) -> list[dict[str, Any]]:
+    """Return ``value`` as a list of objects.
+
+    Raises:
+        ContractError: It is something else. That is the model's failure, so an oracle reads
+            replies through this and does not crash, which would count as a harness failure.
+    """
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ContractError(f"{what} is not a list of objects")
+    return value
+
+
+def entries(value: Any) -> list[Any]:
+    """Return ``value`` when it is a list, otherwise an empty list."""
+    return value if isinstance(value, list) else []
+
+
+def amount(value: Any) -> float | None:
+    """Read 32.75, "32.75" or "$1,032.75" as a number; anything else is None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        return round(float(str(value).strip().removeprefix("$").replace(",", "")), 2)
+    except ValueError:
+        return None
 
 
 def norm_money(value: Any) -> str:

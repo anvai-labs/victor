@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,14 @@ class DynamicRouterTickets(DemoBase):
         "default route for unmatched tasks",
         "literal, order-dependent matching",
     ]
+
+    control_calls_model = True
+
+    def prompts(self) -> dict[str, str]:
+        return {
+            **{name: SYSTEM.format(queue=name) for name in MEMBERS},
+            "tickets": json.dumps(TICKETS),
+        }
 
     def prepare(self) -> Inputs:
         return Inputs(

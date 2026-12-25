@@ -25,6 +25,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   process, so patching pytest no longer passes them. `docs/demos` says what is missing
   without `bwrap`.
 
+### Changed
+
+- Demo run records have a new format (`schema_version` 2). `runs.jsonl` is always written, one
+  line as each run ends, with the commit, start time, transport, model, endpoint, temperature,
+  thinking, prompt hash and session ids. `docs/demos` describes the fields.
+
 ### Fixed
 
 - `victor graph impact --type forward` lists what depends on the target, as documented and as
@@ -38,6 +44,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   before this release are recognised by the demo harness's reference line, and the runs of
   2026-12-22 that predate that line by the opening of their task. An older demo run whose task
   was worded differently, or that was made without the line at another time, is still used.
+
+- A demo run reports its own calls, tokens and time. Team figures used to include earlier
+  runs, and single-agent demos always reported zero.
+- A demo that hits a provider outage, a time limit or a harness fault ends as `ERROR` with the
+  cause and exit code 3, not as a wrong answer. Controls that judge a reply no longer pass
+  when the model never answered.
+- `python -m examples.demos run --runs -1` is rejected; it used to report that every demo
+  passed without running one.
 - A chat without the optional embedding packages says so once, in plain words, instead of
   warning several times on every turn. It no longer promises to load them later, and the
   internal messages about a missing fulfillment strategy and about short replies moved to

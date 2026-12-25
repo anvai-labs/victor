@@ -38,6 +38,9 @@ class ConsensusCommittee(DemoBase):
     )
     shows = ["explicit consensus keys", "bounded rounds", "a split committee reports no consensus"]
 
+    def prompts(self) -> dict[str, str]:
+        return {"reviewer": REVIEWER, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={

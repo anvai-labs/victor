@@ -58,6 +58,9 @@ class ReflectionRefundReply(DemoBase):
     )
     shows = ["explicit critic verdict", "early exit when satisfied", "round limit bounds the loop"]
 
+    def prompts(self) -> dict[str, str]:
+        return {"generator": GENERATOR, "critic": CRITIC, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={

@@ -73,6 +73,9 @@ class MultiLevelRollUp(DemoBase):
     )
     shows = ["explicit hierarchy tree", "divide and synthesize upward", "every node runs once"]
 
+    def prompts(self) -> dict[str, str]:
+        return {"member": SYSTEM, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={

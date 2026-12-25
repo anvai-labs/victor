@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from ..harness.model import parse_json
+from ..harness.model import ContractError, parse_json
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, LiveMember, task_text, run_team
 from ..harness.world import INCIDENT_LOGS
@@ -86,6 +86,11 @@ class HumanInTheLoop(DemoBase):
         "executor accepts only the approved command",
     ]
 
+    control_calls_model = True
+
+    def prompts(self) -> dict[str, str]:
+        return {"on_call": ON_CALL, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={
@@ -108,6 +113,8 @@ class HumanInTheLoop(DemoBase):
             checkpointer=checkpointer,
             lightweight=True,
         )
+        if state["proposed"] is None:
+            raise ContractError("the on-call engineer proposed no command")
         paused_with = list(effects)
         if approved:  # the person approves exactly the proposed command, nothing broader
             state["approved_command"] = state["proposed"]

@@ -73,6 +73,9 @@ class ParallelStockCount(DemoBase):
         "a both-required gate",
     ]
 
+    def prompts(self) -> dict[str, str]:
+        return {"book_counter": BOOK, "slip_counter": SLIPS, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={

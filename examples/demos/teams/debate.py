@@ -66,6 +66,11 @@ class DebateShipOrNot(DemoBase):
 
     _arm = "weak"
 
+    control_calls_model = True
+
+    def prompts(self) -> dict[str, str]:
+        return {"propose": PROPOSE, "oppose": OPPOSE, "judge": JUDGE, "task": pack(self._arm)}
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={

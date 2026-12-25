@@ -18,7 +18,8 @@ framework runtime.
 
 Every demo ships a synthetic world, a run on the real runtime or coordinator, an
 independent oracle and a negative control. Exit code 0 means every run and control
-passed; evidence lands in `build/demos/evidence.json`.
+passed, 1 that one failed, and 3 that a provider, time or harness error left no verdict.
+Each finished run is added to `build/demos/runs.jsonl`; `evidence.json` holds the last sweep.
 
 Layout: `harness/` (model route, members, agents, guarded execution, the run loop and
 `world.py`), `single/` (single-agent demos), `teams/` (formation demos). Start from

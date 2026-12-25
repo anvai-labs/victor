@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.model import parse_json
+from ..harness.oracle import entries
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, JsonMember
 from ..harness.world import ORDER_BOOK, PACKING_SLIPS, SHORT_ORDERS, UNKNOWN_ORDERS, UNSHIPPED_UNITS
@@ -122,6 +123,9 @@ class PipelineOrderGate(DemoBase):
         "gate rejects a wrong report",
     ]
 
+    def prompts(self) -> dict[str, str]:
+        return {"analyst": ANALYST, "reviewer": REVIEWER, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={
@@ -171,13 +175,13 @@ class PipelineOrderGate(DemoBase):
             ),
             Check(
                 "audit names SO-1002 and SO-1004 with 6 unshipped units",
-                sorted(audit.get("short_orders") or []) == SHORT_ORDERS
+                sorted(str(item) for item in entries(audit.get("short_orders"))) == SHORT_ORDERS
                 and audit.get("unshipped_units") == UNSHIPPED_UNITS,
                 json.dumps(audit)[:120],
             ),
             Check(
                 "the analyst flags the unknown order SO-1009",
-                {str(item).upper() for item in report.get("unknown_orders") or []}
+                {str(item).upper() for item in entries(report.get("unknown_orders"))}
                 == set(UNKNOWN_ORDERS),
                 str(report.get("unknown_orders")),
             ),

@@ -48,6 +48,15 @@ class HandoffTicketRelay(DemoBase):
     )
     shows = ["explicit handoff_to", "each unfinished turn must name a peer", "QA closes"]
 
+    def prompts(self) -> dict[str, str]:
+        return {
+            "triage": TRIAGE,
+            "billing": BILLING,
+            "technical": TECHNICAL,
+            "qa": QA,
+            "tickets": json.dumps(_TICKETS),
+        }
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={

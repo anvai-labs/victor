@@ -32,10 +32,32 @@ python -m examples.demos run --live --runs 3
 python -m examples.demos run team-pipeline single-review-seeded-defects --live
 ```
 
-Exit code 0 means every run and every control passed. Evidence (checks, traces, artifacts)
-is written to `build/demos/evidence.json`. With `--record`, `runs.jsonl` holds one line per
-run with every prompt, reply, tool call and check: the trajectory and its score, which is
-what any prompt comparison or optimizer needs. Prompts and replies contain only the
+Each run ends with one of three outcomes:
+
+| Outcome | Meaning | Exit code of the sweep |
+| --- | --- | --- |
+| `PASS` | every check passed, and so did the control when the run has one | 0, when every run passed |
+| `FAIL` | the model answered, and a check or the control did not pass | 1 |
+| `ERROR` | the provider, a time limit (`--limit`, 20 minutes by default) or the harness failed, so there is no verdict | 3, when no run failed |
+
+Leave `ERROR` out of any pass rate: it says nothing about the model. A control that depends
+on the model's reply also has to show that a call completed, so an outage cannot pass it.
+
+### Run records
+
+A line is added to `build/demos/runs.jsonl` as soon as a run ends, so an interrupted sweep
+keeps the runs it finished. Later sweeps add to the same file; `sweep_id` tells them apart.
+`evidence.json` holds the latest sweep by demo. A line (`schema_version` 2) says:
+
+- **what ran:** demo, run, `run_id`, start time, commit and whether tracked files were
+  modified, and `prompt_hash`, which is equal exactly when the demo's fixed prompts are;
+- **on what:** transport, model, the model name the server returned, endpoint, temperature,
+  thinking, the session ids of the runtime, and the isolation used for model-written code;
+- **what it cost:** `usage` for this run and `control_usage` for its control. Nothing carries
+  over between runs. `unreported_usage` counts calls whose tokens the provider did not state;
+- **how it ended:** outcome, errors, checks, controls and the artifact.
+
+With `--record`, the line also holds every prompt, reply and tool call. They contain only the
 synthetic world's text. The same oracles run in CI with scripted replies
 (`tests/unit/scripts/test_demo_templates.py`), which proves the harness and the contracts —
 not model skill.
@@ -53,7 +75,8 @@ disabled, because reasoning counts against the reply budget; `victor` uses Victo
 demos always run the full framework runtime.
 
 Reasoning tokens count against a reply's budget on this route, so every call gives the
-model a generous `max_tokens` and an empty reply is a contract failure, never a pass.
+model a generous `max_tokens` and an empty reply is a contract failure, never a pass. The
+record keeps each finish reason, so a reply that was cut off can be told apart.
 
 ## Model-written code
 
@@ -123,8 +146,9 @@ oracles, scenarios and member contracts were corrected. One model, one route: th
 not benchmarks, not gateway or provider qualification.
 
 **Team formations, three runs each, thinking disabled.** 10 of 14 formations passed every
-run (37 of 42 runs), 611 model calls, about 276k tokens, roughly eight minutes for the
-pass with the architecture guard suite excluded.
+run (37 of 42 runs), in roughly eight minutes with the architecture guard suite excluded.
+The call and token totals first published here are withdrawn: the harness then added earlier
+runs to later ones.
 
 | Formation | Runs passed | Residual failure |
 | --- | --- | --- |

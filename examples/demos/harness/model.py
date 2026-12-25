@@ -11,7 +11,7 @@ import json
 import re
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 import os
 from dataclasses import dataclass, field
 from typing import Any
@@ -30,18 +30,57 @@ class ContractError(RuntimeError):
     """A model reply did not satisfy the demo's stated output contract."""
 
 
+class InfrastructureError(RuntimeError):
+    """The provider or the harness failed, so there is no answer to judge.
+
+    ``kind`` is ``provider``, ``timeout`` or ``harness``. A run with one of these ends as
+    ERROR. It must never be read as a wrong answer, nor as a control that held.
+    """
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def infrastructure_error(exc: BaseException) -> InfrastructureError:
+    """Classify what a provider call raised."""
+    if isinstance(exc, InfrastructureError):
+        return exc
+    text = f"{type(exc).__name__}: {exc}"
+    timed_out = isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.casefold()
+    return InfrastructureError("timeout" if timed_out else "provider", text[:400])
+
+
 @dataclass(frozen=True)
 class Call:
+    """One completed exchange. A framework turn can cover several provider requests."""
+
     tag: str
     seconds: float
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    requests: int = 1
+    unreported: int = 0  # requests whose token usage the provider did not report
+    finish_reason: str | None = None
+    served_model: str | None = None
+    temperature: float | None = None
+    thinking: str | None = None
 
 
 @dataclass
 class Trace:
+    """What one model or agent did in one run. A new run always gets a new trace."""
+
     label: str
+    transport: str = "scripted"
+    model: str = "scripted"
+    endpoint: str | None = None
     calls: list[Call] = field(default_factory=list)
+    errors: list[dict[str, str]] = field(default_factory=list)
+    session_ids: list[str] = field(default_factory=list)
+    # Settings that hold for every call, so that a run without an answer still states them.
+    temperature: float | None = None
+    thinking: str | None = None
     # Full prompts and replies, kept only when a run record is requested.
     record: bool = False
     transcripts: list[dict[str, str]] = field(default_factory=list)
@@ -50,17 +89,36 @@ class Trace:
         if self.record:
             self.transcripts.append({"tag": tag, "system": system, "user": user, "reply": reply})
 
+    def fail(self, tag: str, error: InfrastructureError) -> None:
+        self.errors.append({"kind": error.kind, "where": tag, "message": str(error)})
+
     def summary(self) -> dict[str, Any]:
+        tags = sorted({call.tag for call in self.calls})
+        temperature = {c.tag: c.temperature for c in self.calls if c.temperature is not None}
+        thinking = {call.tag: call.thinking for call in self.calls if call.thinking}
+        if not temperature and self.temperature is not None:
+            temperature = {"session": self.temperature}
+        if not thinking and self.thinking:
+            thinking = {"session": self.thinking}
         return {
             "label": self.label,
-            "calls": len(self.calls),
+            "transport": self.transport,
+            "model": self.model,
+            "endpoint": self.endpoint,
+            "calls": sum(call.requests for call in self.calls),
             "prompt_tokens": sum(call.prompt_tokens for call in self.calls),
             "completion_tokens": sum(call.completion_tokens for call in self.calls),
+            "unreported_usage": sum(call.unreported for call in self.calls),
             "model_seconds": round(sum(call.seconds for call in self.calls), 2),
             "by_tag": {
-                tag: sum(1 for call in self.calls if call.tag == tag)
-                for tag in sorted({call.tag for call in self.calls})
+                tag: sum(call.requests for call in self.calls if call.tag == tag) for tag in tags
             },
+            "finish_reasons": sorted({c.finish_reason for c in self.calls if c.finish_reason}),
+            "served_models": sorted({c.served_model for c in self.calls if c.served_model}),
+            "temperature": temperature,
+            "thinking": thinking,
+            "session_ids": list(self.session_ids),
+            "errors": list(self.errors),
         }
 
 
@@ -90,11 +148,31 @@ def require(reply: dict[str, Any], *keys: str) -> dict[str, Any]:
     return reply
 
 
+@dataclass(frozen=True)
+class Completion:
+    """What a transport returned for one request."""
+
+    text: str
+    usage: Mapping[str, Any] | None = None
+    finish_reason: str | None = None
+    served_model: str | None = None
+
+
 class Model:
     """``chat`` returns the visible text of one completion."""
 
     label: str
     trace: Trace
+    transport: str = "scripted"
+    model_name: str = "scripted"
+    endpoint: str | None = None
+
+    def new_trace(self, *, record: bool = False) -> Trace:
+        """Start a fresh trace, so that no run inherits the calls of another."""
+        self.trace = Trace(
+            self.label, self.transport, self.model_name, self.endpoint, record=record
+        )
+        return self.trace
 
     async def chat(
         self,
@@ -107,6 +185,58 @@ class Model:
         thinking: bool = False,
     ) -> str:
         """``thinking`` lets a reasoning-sensitive member reason; it is off by default."""
+        trace = self.trace  # a late reply belongs to the run that asked for it
+        started = time.perf_counter()
+        try:
+            done = await self._complete(
+                system,
+                user,
+                tag=tag,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                thinking=thinking,
+            )
+        except ContractError:
+            raise
+        except Exception as exc:
+            error = infrastructure_error(exc)
+            trace.fail(tag, error)
+            raise error from exc
+        usage = done.usage or {}
+        trace.calls.append(
+            Call(
+                tag,
+                time.perf_counter() - started,
+                int(usage.get("prompt_tokens") or 0),
+                int(usage.get("completion_tokens") or 0),
+                unreported=int(self.transport != "scripted" and usage.get("prompt_tokens") is None),
+                finish_reason=done.finish_reason,
+                served_model=done.served_model,
+                temperature=temperature,
+                thinking=self._thinking_sent(thinking),
+            )
+        )
+        trace.note(tag, system, user, done.text)
+        if not done.text.strip():
+            raise ContractError(
+                f"[{tag}] no visible text (finish_reason={done.finish_reason}; reasoning can "
+                f"consume max_tokens={max_tokens})"
+            )
+        return done.text
+
+    def _thinking_sent(self, thinking: bool) -> str:
+        return "enabled" if thinking else "disabled"
+
+    async def _complete(
+        self,
+        system: str,
+        user: str,
+        *,
+        tag: str,
+        max_tokens: int,
+        temperature: float,
+        thinking: bool,
+    ) -> Completion:
         raise NotImplementedError
 
     async def chat_json(self, system: str, user: str, **options: Any) -> dict[str, Any]:
@@ -118,6 +248,8 @@ class Model:
 
 class LiveModel(Model):
     """Direct Z.AI route. The key comes from Victor's own credential lookup."""
+
+    transport = "victor"
 
     def __init__(
         self, *, model: str = DEFAULT_MODEL, endpoint: str = DEFAULT_ENDPOINT, timeout: int = 120
@@ -142,19 +274,18 @@ class LiveModel(Model):
         ):
             raise SystemExit(f"route resolved to {parts.netloc}{parts.path}; refusing to use it")
         self.label = f"live:{model} @ {parts.netloc}{parts.path} (direct, no gateway)"
-        self.trace = Trace(self.label)
+        self.new_trace()
 
-    async def chat(
+    async def _complete(
         self,
         system: str,
         user: str,
         *,
         tag: str,
-        max_tokens: int = 4096,
-        temperature: float = 0.0,
-        thinking: bool = False,
-    ) -> str:
-        started = time.perf_counter()
+        max_tokens: int,
+        temperature: float,
+        thinking: bool,
+    ) -> Completion:
         reply = await self._provider.chat(
             [
                 self._message(role="system", content=system),
@@ -167,21 +298,15 @@ class LiveModel(Model):
             # explicit False would otherwise be sent as intent on the Sandhi path.
             **({"thinking": True} if thinking else {}),
         )
-        usage = reply.usage if isinstance(reply.usage, dict) else {}
-        self.trace.calls.append(
-            Call(
-                tag,
-                time.perf_counter() - started,
-                int(usage.get("prompt_tokens") or 0),
-                int(usage.get("completion_tokens") or 0),
-            )
+        return Completion(
+            reply.content or "",
+            reply.usage if isinstance(reply.usage, dict) else None,
+            getattr(reply, "stop_reason", None),
+            getattr(reply, "model", None),
         )
-        if not (reply.content or "").strip():
-            raise ContractError(
-                f"[{tag}] no visible text (reasoning can consume max_tokens={max_tokens})"
-            )
-        self.trace.note(tag, system, user, reply.content)
-        return reply.content
+
+    def _thinking_sent(self, thinking: bool) -> str:
+        return "enabled" if thinking else "provider default"
 
     async def close(self) -> None:
         await self._provider.close()
@@ -196,6 +321,8 @@ class DirectModel(Model):
     team demos call the endpoint directly; the single-agent demos still run the full
     framework runtime and its transport.
     """
+
+    transport = "direct"
 
     def __init__(
         self, *, model: str = DEFAULT_MODEL, endpoint: str = DEFAULT_ENDPOINT, timeout: float = 60.0
@@ -215,20 +342,19 @@ class DirectModel(Model):
         self.label = (
             f"live:{model} @ {parts.netloc}{parts.path} (direct HTTPS, thinking off by default)"
         )
-        self.trace = Trace(self.label)
+        self.new_trace()
         self._client = httpx.AsyncClient(timeout=timeout)
 
-    async def chat(
+    async def _complete(
         self,
         system: str,
         user: str,
         *,
         tag: str,
-        max_tokens: int = 4096,
-        temperature: float = 0.0,
-        thinking: bool = False,
-    ) -> str:
-        started = time.perf_counter()
+        max_tokens: int,
+        temperature: float,
+        thinking: bool,
+    ) -> Completion:
         response = await self._client.post(
             self._url,
             headers={"Authorization": f"Bearer {self._key}"},
@@ -244,25 +370,17 @@ class DirectModel(Model):
             },
         )
         if response.status_code != 200:
-            raise ContractError(f"[{tag}] HTTP {response.status_code}: {response.text[:200]}")
+            raise InfrastructureError(
+                "provider", f"HTTP {response.status_code}: {response.text[:200]}"
+            )
         payload = response.json()
-        usage = payload.get("usage") or {}
-        self.trace.calls.append(
-            Call(
-                tag,
-                time.perf_counter() - started,
-                int(usage.get("prompt_tokens") or 0),
-                int(usage.get("completion_tokens") or 0),
-            )
+        choice = payload["choices"][0]
+        return Completion(
+            (choice["message"].get("content") or "").strip(),
+            payload.get("usage"),
+            choice.get("finish_reason"),
+            payload.get("model"),
         )
-        content = (payload["choices"][0]["message"].get("content") or "").strip()
-        if not content:
-            raise ContractError(
-                f"[{tag}] empty content (finish_reason="
-                f"{payload['choices'][0].get('finish_reason')})"
-            )
-        self.trace.note(tag, system, user, content)
-        return content
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -278,27 +396,24 @@ class ScriptedModel(Model):
 
     def __init__(self, scripted: dict[str, str | list[str]] | None = None) -> None:
         self.label = "scripted (no model)"
-        self.trace = Trace(self.label)
+        self.new_trace()
         self._queues = {
             tag: deque([reply] if isinstance(reply, (str, Callable)) else list(reply))
             for tag, reply in (scripted or {}).items()
         }
 
-    async def chat(
+    async def _complete(
         self,
         system: str,
         user: str,
         *,
         tag: str,
-        max_tokens: int = 4096,
-        temperature: float = 0.0,
-        thinking: bool = False,
-    ) -> str:
+        max_tokens: int,
+        temperature: float,
+        thinking: bool,
+    ) -> Completion:
         queue = self._queues.get(tag)
         if not queue:
             raise ContractError(f"no scripted reply left for tag {tag!r}")
-        self.trace.calls.append(Call(tag, 0.0))
         reply = queue.popleft()
-        text = reply(system, user) if callable(reply) else reply
-        self.trace.note(tag, system, user, text)
-        return text
+        return Completion(reply(system, user) if callable(reply) else reply, None, "stop")

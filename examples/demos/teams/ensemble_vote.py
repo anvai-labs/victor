@@ -38,6 +38,9 @@ class EnsembleVote(DemoBase):
     )
     shows = ["independent proposals", "equality voting", "ties are reported, not broken"]
 
+    def prompts(self) -> dict[str, str]:
+        return {"extractor": EXTRACT, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(scripted={"extractor_a": json.dumps(RIGHT), "extractor_b": json.dumps(RIGHT)})
 

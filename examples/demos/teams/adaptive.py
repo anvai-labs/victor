@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.model import parse_json
+from ..harness.oracle import entries
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, JsonMember, run_team
 from ..harness.world import ORDER_BOOK, PACKING_SLIPS, SHORT_ORDERS, UNSHIPPED_UNITS
@@ -41,7 +42,7 @@ def checker(task: Any, context: dict[str, Any]) -> dict[str, Any]:
         }
     ok = (
         report.get("unshipped_units") == UNSHIPPED_UNITS
-        and sorted(report.get("short_orders") or []) == SHORT_ORDERS
+        and sorted(str(item) for item in entries(report.get("short_orders"))) == SHORT_ORDERS
     )
     return {
         "success": ok,
@@ -76,6 +77,9 @@ class AdaptiveFallback(DemoBase):
         "bounded topology switching",
         "costs are kept across switches",
     ]
+
+    def prompts(self) -> dict[str, str]:
+        return {"loader": LOADER, "task": TASK}
 
     def prepare(self) -> Inputs:
         return Inputs(

@@ -26,6 +26,13 @@ The public tests in test_schedutil_public.py must keep passing. Hidden tests cov
 """
 
 
+PLAN = "Read schedutil.py and the public tests, then write a numbered implementation plan.\n" + TASK
+BUILD = (
+    "Implement the plan in schedutil.py only. Do not create or modify any other file. "
+    "Summarize what you changed.\n" + TASK
+)
+
+
 class PlanBuildHiddenTests(DemoBase):
     id = "single-plan-build-hidden-tests"
     title = "Plan, then build, judged by hidden tests"
@@ -36,6 +43,9 @@ class PlanBuildHiddenTests(DemoBase):
         "a hidden suite of 18 tests is the judge."
     )
     shows = ["plan mode is read-only", "build mode edits the sandbox", "guarded test execution"]
+
+    def prompts(self) -> dict[str, str]:
+        return {"plan": PLAN, "build": BUILD}
 
     def prepare(self) -> Inputs:
         return Inputs(
@@ -48,19 +58,13 @@ class PlanBuildHiddenTests(DemoBase):
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         before = workspace_hashes(sandbox)
         planner = env.agent(sandbox, mode="plan", tools=["read"], solver=self._solve_plan)
-        plan = await planner.turn(
-            "Read schedutil.py and the public tests, then write a numbered implementation plan.\n"
-            + TASK
-        )
+        plan = await planner.turn(PLAN)
         after_plan = workspace_hashes(sandbox)
         await planner.close()  # one relocated agent at a time
         builder = env.agent(
             sandbox, mode="build", tools=["read", "edit", "write"], solver=self._solve_build
         )
-        summary = await builder.turn(
-            "Implement the plan in schedutil.py only. Do not create or modify any other file. "
-            "Summarize what you changed.\n" + TASK
-        )
+        summary = await builder.turn(BUILD)
         after_build = workspace_hashes(sandbox)
         code, output = run_pytest(sandbox, SCHEDUTIL_HIDDEN_TESTS)
         return {

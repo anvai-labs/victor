@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall
-from ..harness.oracle import norm_date, norm_money, text
+from ..harness.oracle import norm_date, norm_money, rows, text
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import INVOICE_FIELDS, INVOICES, INVOICE_TEXTS
 
@@ -38,6 +38,9 @@ class InvoiceExtraction(DemoBase):
         "illegible total and must be flagged for review, not guessed."
     )
     shows = ["strict schema", "layout tolerance", "flagging instead of guessing"]
+
+    def prompts(self) -> dict[str, str]:
+        return {"extract": PROMPT}
 
     def prepare(self) -> Inputs:
         return Inputs(
@@ -102,9 +105,7 @@ class InvoiceExtraction(DemoBase):
 def validate(records: list[Any]) -> list[str]:
     """Return a list of problems; empty means every value is exact and the flag is right."""
     problems: list[str] = []
-    by_number = {
-        text(item.get("invoice_number")): item for item in records if isinstance(item, dict)
-    }
+    by_number = {text(item.get("invoice_number")): item for item in rows(records, "invoices")}
     if len(by_number) != 6:
         problems.append(f"expected 6 invoices, got {len(by_number)}")
     for invoice in INVOICES:

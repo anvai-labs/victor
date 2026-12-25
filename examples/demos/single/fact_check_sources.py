@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall
-from ..harness.oracle import norm_cell, text
+from ..harness.oracle import norm_cell, rows, text
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import CLAIMS, SOURCES
 
@@ -34,6 +34,11 @@ class FactCheckSources(DemoBase):
 
     _sources = SOURCES
 
+    control_calls_model = True
+
+    def prompts(self) -> dict[str, str]:
+        return {"judge": PROMPT}
+
     def prepare(self) -> Inputs:
         return Inputs(files=self._files(self._sources))
 
@@ -50,7 +55,7 @@ class FactCheckSources(DemoBase):
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
         given_ids = {item["id"] for item in self._sources}
-        verdicts = [item for item in outcome["verdicts"] if isinstance(item, dict)]
+        verdicts = rows(outcome["verdicts"], "verdicts")
         by_claim = {norm_cell(item.get("claim")): item for item in verdicts}
         # Verdicts come back in the order of claims.txt. Judge by position; a model
         # that paraphrases or mis-echoes a claim is still answering the claim at
@@ -84,7 +89,7 @@ class FactCheckSources(DemoBase):
             (sandbox / name).write_text(content, encoding="utf-8")
         agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
         reply, _ = await env.json_turn(agent, PROMPT, fields=("verdicts",))
-        verdicts = [text(item.get("verdict")) for item in reply["verdicts"]]
+        verdicts = [text(item.get("verdict")) for item in rows(reply["verdicts"], "verdicts")]
         return [
             Check(
                 "with no sources nothing is supported or contradicted",

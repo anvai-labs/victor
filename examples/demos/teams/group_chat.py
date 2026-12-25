@@ -37,6 +37,13 @@ CONTRACT = (
 )
 
 
+PROMPTS = {
+    "on_call": ON_CALL + CONTRACT,
+    "database": DATABASE + CONTRACT,
+    "network": NETWORK + CONTRACT,
+}
+
+
 def coordinator_owns_speakers(reply: dict[str, Any]) -> dict[str, Any]:
     """GROUP_CHAT rules: the coordinator names the next speaker and the operator stops the chat."""
     return {**reply, "handoff_to": None, "done": False}
@@ -93,6 +100,9 @@ class GroupChatWarRoom(DemoBase):
     )
     shows = ["shared transcript", "round-robin speakers", "deterministic termination_func"]
 
+    def prompts(self) -> dict[str, str]:
+        return {**PROMPTS, "task": TASK}
+
     def prepare(self) -> Inputs:
         return Inputs(
             scripted={
@@ -122,11 +132,8 @@ class GroupChatWarRoom(DemoBase):
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
         members = [
-            JsonMember("on_call", env.model, ON_CALL + CONTRACT, coerce=coordinator_owns_speakers),
-            JsonMember(
-                "database", env.model, DATABASE + CONTRACT, coerce=coordinator_owns_speakers
-            ),
-            JsonMember("network", env.model, NETWORK + CONTRACT, coerce=coordinator_owns_speakers),
+            JsonMember(name, env.model, system, coerce=coordinator_owns_speakers)
+            for name, system in PROMPTS.items()
         ]
         result = await run_team(
             TeamFormation.GROUP_CHAT,
