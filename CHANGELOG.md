@@ -14,6 +14,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - When an approved run pauses for a second approval, resuming it again checks that the
   sandbox policy is still the one the run started with, as the first resume already did. If
   the policy changed, nothing runs and Victor asks for a new approval.
+- A chat may use more than 100 iterations. `--max-iterations 150` in an interactive chat, and
+  long chats whose limit Victor raises itself for complex tasks, ended with a validation error
+  before the model was called. A run now stops at the limit it was given, also above 500.
 
 ## [0.36.0] - Source candidate, 2026-12-24
 

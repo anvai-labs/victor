@@ -111,6 +111,16 @@ class TestAgenticLoopStateModel:
         with pytest.raises(ValidationError):
             AgenticLoopStateModel(query="Test", max_iterations=-1)
 
+    @pytest.mark.parametrize("limit", [101, 150, 500])
+    def test_max_iterations_has_no_upper_limit(self, limit):
+        """Modes and ``--max-iterations`` may ask for more than 100."""
+        assert AgenticLoopStateModel(query="Test", max_iterations=limit).max_iterations == limit
+
+    @pytest.mark.parametrize("limit", [0, -1, True, False])
+    def test_max_iterations_must_be_a_positive_integer(self, limit):
+        with pytest.raises(ValidationError):
+            AgenticLoopStateModel(query="Test", max_iterations=limit)
+
     def test_model_serialization(self):
         """Test model serialization for checkpointing."""
         state = AgenticLoopStateModel(
