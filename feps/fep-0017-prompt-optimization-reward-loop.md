@@ -29,8 +29,8 @@ into the existing dispatch; (3) **reward** by fixing the `record_outcome`
 chicken-and-egg so a `sample_count=0` candidate can be found by its served hash.
 
 > **Amended 2026-12-25.** Only independently checked results reward a candidate. See
-> [Reward](#reward-record_outcome-resolution); the score-based rule this FEP first
-> shipped is superseded, and with it the claim that ordinary chat turns move a
+> [Reward](#reward-record_outcome-resolution), and only approved ones are served. The
+> score-based rule this FEP first shipped is superseded, and with it the claim that ordinary chat turns move a
 > candidate's posterior.
 
 ## Motivation
@@ -61,16 +61,17 @@ A shared helper (`victor/framework/rl/learners/prompt_optimizer.py`) decides
 whether to serve a recommendation:
 
 ```
-serve = proven OR benchmark_approved OR (exploration_enabled AND rand() < epsilon)
-  proven             = confidence > 0.6 AND NOT is_baseline   (unchanged exploit path)
-  benchmark_approved = rec.metadata["benchmark_passed"]        (unblocks suite-validated)
-  explore            = epsilon-greedy bootstrap of fresh candidates
+serve = rec.metadata["benchmark_passed"]
 ```
 
-`exploration_enabled` (default `True`) and `exploration_epsilon` (default `0.1`)
-live on `PromptOptimizationSettings`. On serve, the injector calls
-`learner.record_served(section, provider, hash)` so the candidate is rewardable
-even before it has samples.
+A candidate reaches an ordinary chat only after a benchmark suite approved it. A
+suite binds an unapproved candidate by its exact hash, which bypasses this gate.
+
+**Superseded (2026-12-25): proven and explored candidates.** The gate also served a
+candidate with `confidence > 0.6`, which it had earned from the agent's own scores,
+and any other in a share of chats (`exploration_enabled`, `exploration_epsilon`).
+Chats no longer reward a candidate, so neither route has evidence behind it. The two
+settings still load and have no effect.
 
 ### Attribution (`PROMPT_CANDIDATE_USED`)
 
@@ -160,9 +161,6 @@ evolve() stores candidate (gen N)
   Per-section/counterfactual attribution is deferred.
 - ~~**Reward cadence vs. noise**~~ — moot since the 2026-12-25 amendment:
   completion scores, per turn or per session, are no longer rewards.
-- **Exploration without evidence** (open since the amendment): exploration still
-  serves an unmeasured candidate in a share of chats when prompt optimization is
-  on, but those chats can no longer teach it anything.
 
 ## Implementation Plan
 
@@ -184,6 +182,8 @@ Single PR (`fix/prompt-reward-loop`):
 7. Tests + this FEP.
 
 ## Migration Path
+
+The defaults below are those of the first version; see the amendment above.
 
 Additive and non-breaking. Defaults (`exploration_enabled=True`,
 `exploration_epsilon=0.1`) opt users into the closed loop immediately; set

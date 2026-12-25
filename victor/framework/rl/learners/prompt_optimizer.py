@@ -42,7 +42,6 @@ import json
 from victor.core.json_utils import json_loads
 from json import JSONDecodeError
 import logging
-import random
 import re
 import time
 from dataclasses import dataclass
@@ -139,60 +138,18 @@ MAX_THROTTLED_TASK_SHARE = 0.25
 MAX_EVAL_ARTIFACTS_SCANNED = 400
 MIN_SAMPLES_FOR_CONFIDENCE = 3
 
-# Confidence floor + non-baseline requirement that historically gated live
-# serving of an evolved candidate. Exposed as a constant so the serve decision
-# and its tests share one source of truth.
-SERVE_CONFIDENCE_FLOOR = 0.6
-# Pending-benchmark candidates explore at a fraction of the normal rate: they
-# must be able to earn evidence, but a candidate no suite has validated should
-# reach live traffic more rarely than one that merely lacks samples.
-PENDING_BENCHMARK_EXPLORATION_FACTOR = 0.5
 
+def should_serve_candidate(rec: Optional["RLRecommendation"]) -> bool:
+    """Decide whether an ordinary chat may use an evolved candidate.
 
-def should_serve_candidate(
-    rec: Optional["RLRecommendation"],
-    *,
-    exploration_enabled: bool,
-    exploration_epsilon: float,
-    rng: Optional[random.Random] = None,
-) -> bool:
-    """Decide whether to serve an evolved recommendation this turn.
-
-    Serve when the candidate is:
-      - **proven** (live confidence above the floor with enough samples), or
-      - **benchmark-approved** (validated by a suite, even at sample_count=0), or
-      - **explored** — with probability ``exploration_epsilon`` when exploration
-        is enabled. A chat does not reward it (FEP-0017): evidence comes from a
-        benchmark.
-
-    The exploration path is bounded upstream by the persist structural gate
-    (growth_exceeded/repeated_trigrams), so explored candidates are never
-    corrupt — at worst mediocre.
+    Only a candidate a benchmark suite approved is served. A posterior is not
+    enough: those stored so far were earned from the agent's own scores. Nor is
+    a candidate tried out on a share of chats, because a chat has no independent
+    check to learn from. A benchmark serves a candidate by binding its exact hash,
+    which does not pass through here.
     """
-    if rec is None:
-        return False
-    metadata = getattr(rec, "metadata", None) or {}
-    approved = bool(metadata.get("benchmark_passed"))
-    pending_benchmark = bool(metadata.get("requires_benchmark")) and not approved
+    return rec is not None and bool((rec.metadata or {}).get("benchmark_passed"))
 
-    if not pending_benchmark:
-        proven = rec.confidence > SERVE_CONFIDENCE_FLOOR and not rec.is_baseline
-        if proven or approved:
-            return True
-
-    # A candidate still awaiting its benchmark is reachable *only* here. It is
-    # never trusted on merit — no proven path, no approved path; see
-    # _pending_benchmark_candidates.
-    epsilon = exploration_epsilon
-    if pending_benchmark:
-        epsilon *= PENDING_BENCHMARK_EXPLORATION_FACTOR
-    if exploration_enabled and epsilon > 0.0:
-        draw = rng if rng is not None else _SERVE_RNG
-        return draw.random() < epsilon
-    return False
-
-
-_SERVE_RNG = random.Random()
 
 #: Checks whose verdict may reward a candidate. None of them asks the agent.
 INDEPENDENT_CHECKS = frozenset({"oracle", "hidden_tests", "benchmark_verifier"})
@@ -686,20 +643,8 @@ class PromptOptimizerLearner(BaseLearner):
     ) -> List[PromptCandidate]:
         """Candidates still awaiting the benchmark that would validate them.
 
-        Excluding these outright made the gate a wall rather than a gate:
-        nothing in the runtime benchmarks a pending candidate — the only exit is
-        an operator running ``victor benchmark --prompt-candidate-hash …`` by
-        hand. A PrefPO candidate was therefore never served, never rewarded and
-        never promoted for the life of the install. On a default config that is
-        three of nine evolvable sections (CONCISE_MODE_GUIDANCE,
-        COMPLETION_GUIDANCE, GROUNDING_RULES) unable to enter the loop at all.
-
-        They are offered only when nothing servable exists, and even then
-        ``should_serve_candidate`` reaches them through the exploration path
-        alone — never proven, never approved. So a validated candidate always
-        wins, an unvalidated one is never trusted on merit, and the dead end
-        becomes a slow path instead. Corruption is still excluded upstream by
-        the persist gate (truncated_tail / redundant_additions / growth).
+        Offered only when nothing else exists, as a text to evolve further.
+        ``should_serve_candidate`` never lets one into a chat.
         """
         return [
             candidate
@@ -843,8 +788,6 @@ class PromptOptimizerLearner(BaseLearner):
                 "section_name": best.section_name,
                 "prompt_section_name": best.section_name,
                 "benchmark_passed": bool(best.benchmark_passed),
-                # Read by should_serve_candidate: a pending candidate is
-                # reachable through exploration only, never on merit.
                 "requires_benchmark": bool(best.requires_benchmark),
             },
         )

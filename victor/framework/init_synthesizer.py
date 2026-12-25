@@ -2150,11 +2150,7 @@ class InitSynthesizer:
                 should_serve_candidate,
             )
 
-            if should_serve_candidate(
-                rec,
-                exploration_enabled=getattr(po, "exploration_enabled", True),
-                exploration_epsilon=getattr(po, "exploration_epsilon", 0.1),
-            ):
+            if should_serve_candidate(rec):
                 logger.info(
                     "Using GEPA-evolved init rules " "(gen=%s, confidence=%.2f, %d chars)",
                     rec.reason,

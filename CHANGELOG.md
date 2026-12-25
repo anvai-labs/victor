@@ -90,6 +90,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Prompt candidates are rewarded only by an independent check (an oracle, hidden tests or a
   benchmark verifier) of a run that was sent their text. The agent's score for its own turn is
   kept as a diagnostic, and ending a chat no longer rewards a candidate (FEP-0017).
+- With prompt optimization on, a chat uses only candidates that a benchmark suite approved.
+  It used to try unmeasured ones in a share of sessions. `exploration_enabled` and
+  `exploration_epsilon` still load and have no effect.
 - A prompt candidate is approved only when it beats the shipped prompt by an exact paired test
   at a one-sided 5% level, shared among the candidates of the suite. The previous rule approved
   more than one useless candidate in ten. A suite without `--include-baseline` approves nothing,

@@ -665,11 +665,7 @@ class OptimizationInjector:
                 should_serve_candidate,
             )
 
-            if should_serve_candidate(
-                rec,
-                exploration_enabled=getattr(po, "exploration_enabled", True),
-                exploration_epsilon=getattr(po, "exploration_epsilon", 0.1),
-            ):
+            if should_serve_candidate(rec):
                 rec_metadata = dict(getattr(rec, "metadata", {}) or {})
                 resolved_provider = str(rec_metadata.get("provider") or provider or "")
                 resolved_section = str(

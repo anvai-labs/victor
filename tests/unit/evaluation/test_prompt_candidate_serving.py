@@ -79,7 +79,7 @@ def set_optimization(monkeypatch, enabled: bool) -> None:
     monkeypatch.setattr(get_settings().prompt_optimization, "enabled", enabled)
 
 
-def store(section: str, *, benchmark_passed: bool = False) -> str:
+def store(section: str, *, benchmark_passed: bool = False, **fields) -> str:
     """Store an invented candidate for a section and return its hash."""
     from victor.framework.rl.coordinator import get_rl_coordinator
     from victor.framework.rl.learners.candidate import PromptCandidate
@@ -96,6 +96,7 @@ def store(section: str, *, benchmark_passed: bool = False) -> str:
         generation=1,
         parent_hash="",
         benchmark_passed=benchmark_passed,
+        **fields,
     )
     CandidateRepository(coordinator.db).save(candidate)
     return candidate.text_hash
@@ -232,14 +233,29 @@ async def test_with_optimization_off_nothing_is_learned_or_served_unasked(reques
     assert get_rl_coordinator().get_learner("prompt_optimizer") is None
 
 
-async def test_an_unmeasured_candidate_never_replaces_the_grounding_rules(requests, monkeypatch):
+@pytest.mark.parametrize("approved", [False, True])
+async def test_a_chat_is_sent_a_candidate_only_after_approval(requests, monkeypatch, approved):
+    """Optimization on, and everything else in the candidate's favour."""
+    from victor.config.settings import get_settings
+
     set_optimization(monkeypatch, True)
-    store("GROUNDING_RULES")
+    monkeypatch.setattr(get_settings().prompt_optimization, "exploration_epsilon", 1.0)
+    for number, section in enumerate(SECTIONS):
+        store(
+            section,
+            benchmark_passed=approved,
+            requires_benchmark=bool(number % 2),
+            alpha=50.0,
+            sample_count=40,
+            is_active=True,
+        )
     adapter = await make_adapter()
 
-    captured = await converse(adapter, requests)
+    captured = json.dumps(await converse(adapter, requests))
 
-    assert candidate_text("GROUNDING_RULES") not in "".join(prompts(captured))
+    named = {i["section_name"] for i in adapter.get_served_prompt_identities()}
+    assert named == (set(SECTIONS) if approved else set())
+    assert ("INVENTED MARKER" in captured) is approved
 
 
 @pytest.mark.parametrize(

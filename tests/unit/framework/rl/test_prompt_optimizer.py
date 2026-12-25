@@ -7,7 +7,6 @@
 
 import hashlib
 import json
-import random
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -1679,42 +1678,31 @@ class TestPromptOptimizerLearner:
 class TestPromptRewardLoop:
     """Closing the prompt-optimization reward loop (FEP-0017)."""
 
-    def test_should_serve_proven_candidate(self):
-        rec = RLRecommendation(
-            value="x", confidence=0.9, reason="r", sample_size=5, is_baseline=False
-        )
-        assert should_serve_candidate(rec, exploration_enabled=True, exploration_epsilon=0.1)
-
-    def test_should_serve_benchmark_approved_even_unproven(self):
-        # sample_count=0 → is_baseline; suite-validated must still be served.
+    @pytest.mark.parametrize(
+        "metadata, served",
+        [
+            ({"benchmark_passed": True}, True),
+            ({"benchmark_passed": True, "requires_benchmark": True}, True),
+            ({"benchmark_passed": False}, False),
+            ({"requires_benchmark": True}, False),
+            ({}, False),
+        ],
+    )
+    @pytest.mark.parametrize("confidence", [0.0, 1.0])
+    def test_only_an_approved_candidate_is_served(self, metadata, served, confidence):
+        """Approval decides, however much or little a posterior claims."""
         rec = RLRecommendation(
             value="x",
-            confidence=0.0,
+            confidence=confidence,
             reason="r",
-            sample_size=0,
-            is_baseline=True,
-            metadata={"benchmark_passed": True},
+            sample_size=40,
+            is_baseline=confidence == 0.0,
+            metadata=metadata,
         )
-        assert should_serve_candidate(rec, exploration_enabled=False, exploration_epsilon=0.0)
+        assert should_serve_candidate(rec) is served
 
-    def test_should_explore_fresh_candidate_when_enabled(self):
-        rec = RLRecommendation(
-            value="x", confidence=0.0, reason="r", sample_size=0, is_baseline=True
-        )
-        rng = random.Random(0)
-        # epsilon=1.0 → always explore
-        assert should_serve_candidate(
-            rec, exploration_enabled=True, exploration_epsilon=1.0, rng=rng
-        )
-
-    def test_should_not_serve_when_explore_off_and_unproven(self):
-        rec = RLRecommendation(
-            value="x", confidence=0.0, reason="r", sample_size=0, is_baseline=True
-        )
-        assert not should_serve_candidate(rec, exploration_enabled=False, exploration_epsilon=0.0)
-
-    def test_should_not_serve_none_rec(self):
-        assert not should_serve_candidate(None, exploration_enabled=True, exploration_epsilon=1.0)
+    def test_no_recommendation_serves_nothing(self):
+        assert should_serve_candidate(None) is False
 
     @staticmethod
     def _candidate_and_outcome(learner, *, success=True, score=0.9, **metadata):

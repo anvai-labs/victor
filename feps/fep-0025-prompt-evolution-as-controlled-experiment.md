@@ -334,7 +334,8 @@ which correctly describes every row that exists today.
 
 No wire-contract change. `prompt_section_texts.py` remains the single source of
 truth for shipped text; this FEP only adds a reviewed path for changing it.
-`exploration_enabled=false` continues to disable live serving entirely.
+An ordinary chat serves only approved candidates (FEP-0017);
+`exploration_enabled` no longer has an effect.
 
 ## References
 
