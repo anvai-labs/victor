@@ -1350,6 +1350,22 @@ class PromptOptimizerLearner(BaseLearner):
                 min_pass_rate,
             )
 
+        # An arm that did not send its own prompt says nothing about that prompt. Its
+        # result is not recorded, and a seed that was not sent is no reference either.
+        from victor.evaluation.prompt_serving import prompt_serving_problem
+
+        def _served(run: Any) -> bool:
+            problem = prompt_serving_problem(getattr(run, "result", None))
+            if problem:
+                logger.warning("Ignoring %s: %s", getattr(run, "label", "an arm"), problem)
+            return problem is None
+
+        if baseline_run is not None and not _served(baseline_run):
+            return PromptCandidateBenchmarkSyncResult()
+        runs = [run for run in runs if _served(run)]
+        if not runs:
+            return PromptCandidateBenchmarkSyncResult()
+
         def _run_sort_key(run: Any) -> tuple[float, int, float]:
             result = getattr(run, "result", None)
             pass_rate = float(getattr(result, "pass_rate", 0.0) or 0.0)
@@ -1878,19 +1894,21 @@ class PromptOptimizerLearner(BaseLearner):
     ) -> List[tuple[str, str, str, str]]:
         """Every complete prompt identity an artifact can be attributed to.
 
-        Prefers the explicit identity (a targeted ``--prompt-candidate-hash``
-        A/B), then falls back to ``observed_prompt_identities`` — what the
-        runtime actually served during the run. The fallback is what makes
-        ordinary benchmark runs usable: before it existed, only hand-run A/Bs
-        carried identity, so nearly every eval artifact on disk was skipped and
-        the Pareto frontier stayed empty despite thousands of scored tasks.
+        A benchmark run is attributed to ``observed_prompt_identities``, what its
+        requests carried. Its configured candidate only says what was meant to be
+        served, so it narrows that list and never replaces it. Entries marked
+        ``explicit_binding`` come from artifacts that recorded the configuration as
+        if it had been observed; they are ignored.
 
         Only fully-identified entries are returned, so callers need no further
         validation.
         """
         candidate_hash, section_name, provider, model = cls._artifact_identity(payload)
-        if candidate_hash and section_name:
+        is_run = isinstance(payload.get("tasks"), list)
+        if candidate_hash and section_name and not is_run:
             return [(candidate_hash, section_name, provider, model)]
+        if payload.get("prompt_serving_problem"):
+            return []
 
         identities: List[tuple[str, str, str, str]] = []
         seen: set = set()
@@ -1904,7 +1922,9 @@ class PromptOptimizerLearner(BaseLearner):
             entry_section = cls._artifact_text_value(
                 entry.get("prompt_section_name") or entry.get("section_name")
             )
-            if not entry_hash or not entry_section:
+            if not entry_hash or not entry_section or entry.get("source") == "explicit_binding":
+                continue
+            if candidate_hash and entry_hash != candidate_hash:
                 continue
             entry_provider = cls._artifact_text_value(entry.get("provider")) or provider
             key = (entry_hash, entry_section, entry_provider)

@@ -34,7 +34,7 @@ from collections import Counter
 from contextlib import aclosing
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Mapping, Optional, TYPE_CHECKING, cast
+from typing import Any, AsyncGenerator, Callable, Dict, List, Mapping, Optional, TYPE_CHECKING, cast
 
 from victor.agent.session_cost_tracker import RequestCost, RequestOutcome
 from victor.providers.base import BaseProvider, CompletionResponse, Message, StreamChunk
@@ -260,6 +260,22 @@ class AgentMetricsService:
         self._successful_task_count = 0
         self._successful_task_token_total = 0
         self._last_tool_strategy_event: Optional[Dict[str, Any]] = None
+        self._request_observers: List[Callable[[List[Message]], None]] = []
+
+    def add_request_observer(self, observer: Callable[[List[Message]], None]) -> None:
+        """Call ``observer`` with the messages of every request, just before it is sent.
+
+        This is the one place every agent request passes, buffered or streamed, so
+        an observer sees what the provider is given rather than what was planned.
+        """
+        self._request_observers.append(observer)
+
+    def _notify_request(self, messages: List[Message]) -> None:
+        for observer in self._request_observers:
+            try:
+                observer(messages)
+            except Exception:
+                logger.warning("A request observer failed; the request is sent", exc_info=True)
 
     async def complete(
         self, provider: BaseProvider, *, messages: List[Message], model: str, **kwargs: Any
@@ -270,6 +286,7 @@ class AgentMetricsService:
         observation = _InvocationObservation()
         outcome: RequestOutcome = "error"
         try:
+            self._notify_request(messages)
             response = await provider.chat(messages=messages, model=model, **kwargs)
             observation.observe(response)
             outcome = "success"
@@ -299,6 +316,7 @@ class AgentMetricsService:
         observation = _InvocationObservation()
         outcome: RequestOutcome = "error"
         try:
+            self._notify_request(messages)
             # BaseProvider.stream implementations are async generators; its public
             # annotation exposes only AsyncIterator for consumer compatibility.
             stream = cast(

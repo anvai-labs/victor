@@ -73,6 +73,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   100, such as `--max-iterations 150` in an interactive chat, now works.
 - Whether an uncertain change of conversation stage may ask the edge model is decided when a
   session starts or is resumed. Changing `use_edge_model` during a session no longer affects it.
+- `victor benchmark run-prompt-suite` compares the prompts it names. A bound candidate is now
+  in every request once and the shipped text of its section is not; before, the shipped text
+  was sent and the result was credited to the candidate. Binding works with prompt
+  optimization off, and starts no learning. Every candidate is checked before the first arm
+  runs, so one that is unknown, or whose section the provider's prompt does not have, costs
+  no tokens.
+- Evaluation artifacts name only the prompt candidates seen in a request. A bound candidate
+  that was not sent is recorded as "bound, not served", the suite verdict is
+  `RED_NOT_SERVED`, and nothing is recorded for the candidate. Older artifacts that name a
+  candidate only because it was configured are no longer counted as evidence.
 
 ## [0.36.0] - Source candidate, 2026-12-24
 

@@ -111,6 +111,7 @@ def compose_turn_prefix_for_call(
         last_failure_category=(injector._last_failure_category if injector else None),
         last_failure_error=(injector._last_failure_error if injector else None),
         task_guidance_text=getattr(orch, "_dynamic_task_guidance", None),
+        system_prompt="\n\n".join(m.content or "" for m in messages if m.role == "system"),
     )
     runtime_context_overrides = getattr(orch, "_runtime_tool_context_overrides", None)
     if isinstance(runtime_context_overrides, dict):

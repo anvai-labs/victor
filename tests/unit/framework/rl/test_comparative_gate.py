@@ -46,6 +46,17 @@ SECTION = "COMPLETION_GUIDANCE"
 PROVIDER = "zai"
 
 
+def served(candidate_hash: str, section: str = SECTION) -> dict:
+    """Task metadata of a request that carried the bound candidate."""
+    return {
+        "prompt_binding": {
+            "status": "served",
+            "prompt_candidate_hash": candidate_hash,
+            "section_name": section,
+        }
+    }
+
+
 def base_config() -> EvaluationConfig:
     return EvaluationConfig(benchmark=BenchmarkType.HUMAN_EVAL, model="glm-5.2", provider=PROVIDER)
 
@@ -70,6 +81,7 @@ def make_arm(candidate_hash: str, outcomes: list[bool]) -> PromptCandidateEvalua
                 TaskResult(
                     task_id=f"task-{i}",
                     status=TaskStatus.PASSED if ok else TaskStatus.FAILED,
+                    metadata=served(candidate_hash),
                 )
                 for i, ok in enumerate(outcomes)
             ],
@@ -163,6 +175,49 @@ class TestTheGateIsComparative:
 
         assert result.decisions[0].paired_contrast.effect == 0
         assert result.decisions[0].passed is False
+
+
+class TestOnlyAServedArmIsEvidence:
+    """An arm is named after a prompt; its requests say whether it ran that prompt."""
+
+    @staticmethod
+    def unserve(arm, status="bound, not served"):
+        for task in arm.result.task_results:
+            task.metadata = {
+                "prompt_binding": {**task.metadata["prompt_binding"], "status": status}
+            }
+        return arm
+
+    def test_a_winner_that_was_not_served_is_neither_recorded_nor_approved(self, learner):
+        baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("PFFFFFFFFF"))
+        better = self.unserve(make_arm("cand-better", outcomes("PPPPPPPPPP")))
+
+        result = learner.sync_evaluation_suite(suite(baseline, better), min_discordant=6)
+
+        assert result.decisions == []
+        assert result.approved_prompt_candidate_hash is None
+        stored = learner.get_candidate(
+            section_name=SECTION, provider=PROVIDER, text_hash="cand-better"
+        )
+        assert stored.benchmark_runs == 0
+
+    def test_a_seed_that_was_not_served_is_no_reference(self, learner):
+        baseline = self.unserve(make_arm(BASELINE_CANDIDATE_HASH, outcomes("PFFFFFFFFF")))
+        better = make_arm("cand-better", outcomes("PPPPPPPPPP"))
+
+        result = learner.sync_evaluation_suite(suite(baseline, better), min_discordant=6)
+
+        assert result.decisions == []
+
+    def test_an_arm_without_a_record_is_not_trusted(self, learner):
+        baseline = make_arm(BASELINE_CANDIDATE_HASH, outcomes("PFFFFFFFFF"))
+        better = make_arm("cand-better", outcomes("PPPPPPPPPP"))
+        for task in better.result.task_results:
+            task.metadata = {}
+
+        result = learner.sync_evaluation_suite(suite(baseline, better), min_discordant=6)
+
+        assert result.decisions == []
 
 
 class TestTheBaselineIsNeverACandidate:
@@ -351,6 +406,7 @@ class TestCrossProviderRecording:
                     TaskResult(
                         task_id=f"task-{i}",
                         status=TaskStatus.PASSED if ok else TaskStatus.FAILED,
+                        metadata=served(candidate_hash),
                     )
                     for i, ok in enumerate(outcomes)
                 ],

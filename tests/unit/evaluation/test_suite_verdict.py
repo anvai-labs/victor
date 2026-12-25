@@ -146,3 +146,14 @@ class TestPrecedenceOrder:
             min_tasks=60,
         )
         assert verdict is SuiteVerdict.RED_CROSS_PROVIDER
+
+
+class TestAnArmThatDidNotServeItsPrompt:
+    def test_it_is_invalid_and_not_a_loss(self):
+        arms = _arms("deepseek", "deepseek")
+        arms[1] = ArmValidity("cand", "deepseek", 60, 0, serving_problem="bound, not served on t1")
+        verdict, reason = classify_suite_verdict(
+            arms, has_baseline=True, best_recorded=True, approved=True, min_tasks=60
+        )
+        assert verdict is SuiteVerdict.RED_NOT_SERVED
+        assert "bound, not served on t1" in reason

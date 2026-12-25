@@ -331,6 +331,7 @@ class OrchestratorFactory(
         )
 
         optimizer = OptimizationInjector()
+        builder.set_optimization_injector(optimizer)
         registry = create_default_registry()
         runtime_intelligence = RuntimeIntelligenceService(
             optimization_injector=optimizer,

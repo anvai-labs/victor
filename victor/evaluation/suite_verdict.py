@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Any, Optional
 
 
 class SuiteVerdict(Enum):
@@ -43,6 +43,7 @@ class SuiteVerdict(Enum):
     RED_THROTTLED = "red_throttled"  # an arm was quota-killed -> re-run with quota
     RED_UNRECORDED = "red_unrecorded"  # winner result not attributable -> infra bug
     RED_CROSS_PROVIDER = "red_cross_provider"  # arms used different providers -> invalid contrast
+    RED_NOT_SERVED = "red_not_served"  # an arm did not send its own prompt -> invalid contrast
     RED_NO_BASELINE = "red_no_baseline"  # no baseline arm -> no contrast possible
 
 
@@ -54,6 +55,7 @@ class ArmValidity:
     provider: str
     total_tasks: int
     throttled_tasks: int
+    serving_problem: Optional[str] = None
 
 
 def classify_suite_verdict(
@@ -84,6 +86,9 @@ def classify_suite_verdict(
                 SuiteVerdict.RED_THROTTLED,
                 f"{arm.label} was rate-limited on {arm.throttled_tasks}/{arm.total_tasks} tasks",
             )
+    for arm in arms:
+        if arm.serving_problem:
+            return SuiteVerdict.RED_NOT_SERVED, f"{arm.label}: {arm.serving_problem}"
     for arm in arms:
         if arm.total_tasks < min_tasks:
             return (
@@ -126,6 +131,7 @@ def verdict_from_sync(
     in :func:`classify_suite_verdict`.
     """
     from victor.evaluation.harness import was_throttled
+    from victor.evaluation.prompt_serving import prompt_serving_problem
 
     runs = list(getattr(suite, "runs", []) or [])
     arms: list[ArmValidity] = []
@@ -145,6 +151,7 @@ def verdict_from_sync(
                 provider=getattr(config, "provider", "") or "",
                 total_tasks=total,
                 throttled_tasks=throttled,
+                serving_problem=prompt_serving_problem(result),
             )
         )
 

@@ -164,6 +164,13 @@ class TestSuiteArtifactsCarryPerTaskOutcomes:
                         TaskResult(
                             task_id=f"t{i}",
                             status=TaskStatus.PASSED if ok else TaskStatus.FAILED,
+                            metadata={
+                                "prompt_binding": {
+                                    "status": "served",
+                                    "prompt_candidate_hash": candidate_hash,
+                                    "section_name": "S",
+                                }
+                            },
                         )
                         for i, ok in enumerate(outcomes)
                     ],
@@ -198,6 +205,15 @@ class TestSuiteArtifactsCarryPerTaskOutcomes:
         from_disk = PairedContrast.from_results(restored.runs[0].result, restored.runs[1].result)
         in_memory = PairedContrast.from_results(baseline.result, candidate.result)
         assert from_disk == in_memory
+        assert in_memory.n_paired == 4
+
+    def test_a_task_without_proof_of_its_prompt_is_not_paired(self):
+        _, baseline, candidate = self._suite()
+        candidate.result.task_results[1].metadata = {}
+
+        contrast = PairedContrast.from_results(baseline.result, candidate.result)
+
+        assert contrast.n_paired == 3
 
     def test_the_writer_is_the_inverse_of_the_reader(self):
         """One mapping, not two: a second copy drifts field by field."""

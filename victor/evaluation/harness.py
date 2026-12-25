@@ -57,6 +57,7 @@ from victor.evaluation.runtime_feedback import (
     build_runtime_evaluation_feedback_payload,
     derive_runtime_evaluation_feedback,
 )
+from victor.evaluation.prompt_serving import prompt_serving_problem, served_bound_prompt
 from victor.evaluation.services import (
     materialize_validated_session_truth_service,
     ValidatedSessionTruthServiceProtocol,
@@ -256,13 +257,20 @@ def _passed_by_task(result: "EvaluationResult") -> dict[str, bool]:
     the same defect as the mutator's invisible 429 — a quota failure wearing the
     costume of a quality signal.
 
+    A task of a bound arm is likewise omitted when its requests did not show the
+    bound prompt, for instance because the agent failed before sending one.
+
     Later results win on duplicate ids: a resumed run appends rather than
     replaces, so the last attempt is the one that counts.
     """
+    config = getattr(result, "config", None)
+    bound = bool(getattr(config, "prompt_candidate_hash", None))
     return {
         task.task_id: task.status == TaskStatus.PASSED
         for task in getattr(result, "task_results", []) or []
-        if getattr(task, "task_id", "") and not was_throttled(task)
+        if getattr(task, "task_id", "")
+        and not was_throttled(task)
+        and (not bound or served_bound_prompt(task, config))
     }
 
 
@@ -274,11 +282,15 @@ class PromptCandidateEvaluationSuiteResult:
     runs: list[PromptCandidateEvaluationRun]
 
     def best_run(self) -> Optional[PromptCandidateEvaluationRun]:
-        """Return the strongest run by pass rate, then task count, then shortest duration."""
-        if not self.runs:
+        """Return the strongest run by pass rate, then task count, then shortest duration.
+
+        A run that did not serve its candidate is not a run of that candidate.
+        """
+        served = [run for run in self.runs if prompt_serving_problem(run.result) is None]
+        if not served:
             return None
         return max(
-            self.runs,
+            served,
             key=lambda run: (
                 run.result.pass_rate,
                 run.result.total_tasks,
@@ -300,6 +312,7 @@ class PromptCandidateEvaluationSuiteResult:
                     "provider": run.config.provider,
                     "prompt_candidate_hash": run.config.prompt_candidate_hash,
                     "section_name": run.config.prompt_section_name,
+                    "serving_problem": prompt_serving_problem(run.result),
                     "metrics": run.result.get_metrics(),
                     # Per-task outcomes, not just the aggregate. A paired
                     # contrast needs to know *which* tasks each arm passed;
@@ -1402,10 +1415,14 @@ class EvaluationHarness:
         saved artifacts, and reported metrics attributable to one exact prompt
         section/candidate pair.
         """
-        runs: list[PromptCandidateEvaluationRun] = []
+        # Every arm is set up first, so one that cannot be fails before any is run.
+        arms = []
         for spec in candidate_specs:
             config = bind_prompt_candidate_evaluation_config(base_config, spec)
-            callback = agent_callback_factory(spec, config)
+            arms.append((spec, config, agent_callback_factory(spec, config)))
+
+        runs: list[PromptCandidateEvaluationRun] = []
+        for spec, config, callback in arms:
             result = await self.run_evaluation(
                 config=config,
                 agent_callback=callback,
@@ -1638,6 +1655,9 @@ class EvaluationHarness:
         prompt_identities = payload.get("prompt_identities")
         if prompt_identities:
             task_result.metadata["prompt_identities"] = list(prompt_identities)
+        prompt_binding = payload.get("prompt_binding")
+        if prompt_binding:
+            task_result.metadata["prompt_binding"] = dict(prompt_binding)
 
         topology_events = payload.get("topology_events")
         if topology_events:
@@ -1954,6 +1974,7 @@ class EvaluationHarness:
         data = {
             "config": result.config.to_artifact_config(),
             "observed_prompt_identities": _collect_observed_prompt_identities(result),
+            "prompt_serving_problem": prompt_serving_problem(result),
             "summary": summary,
             "runtime_evaluation_feedback": runtime_feedback_payload,
             "experiment_memory": experiment_memory.to_dict(),

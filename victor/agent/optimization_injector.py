@@ -166,6 +166,9 @@ class OptimizationInjector:
         self._few_shot_cache: Dict[Tuple[str, str, str, str], Optional[str]] = {}
         self._few_shot_payload_cache: Dict[Tuple[str, str, str, str], Optional[Dict[str, Any]]] = {}
         self._bound_candidates: Dict[str, Dict[str, Any]] = {}
+        # Every candidate this session resolved, by (section, hash). Outlives the caches:
+        # a prompt built before they were cleared still carries what it was given.
+        self._resolved: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self._last_failure_category: Optional[str] = None
         self._last_failure_error: Optional[str] = None
 
@@ -259,6 +262,7 @@ class OptimizationInjector:
         if not normalized_hash:
             raise ValueError("prompt_candidate_hash is required for prompt candidate binding")
 
+        previous = self._bound_candidates.get(normalized_section)
         self._bound_candidates[normalized_section] = {
             "prompt_candidate_hash": normalized_hash,
             "provider": normalized_provider,
@@ -266,7 +270,65 @@ class OptimizationInjector:
         }
         self.clear_session_cache()
         if strict and normalized_provider:
-            self._resolve_bound_candidate_payload(normalized_section, normalized_provider)
+            try:
+                self._resolve_bound_candidate_payload(normalized_section, normalized_provider)
+            except Exception:
+                # A binding that names no text must not stay behind.
+                if previous is None:
+                    del self._bound_candidates[normalized_section]
+                else:
+                    self._bound_candidates[normalized_section] = previous
+                raise
+
+    def has_prompt_bindings(self) -> bool:
+        """Whether an exact candidate is bound. Every other section is then the shipped text."""
+        return bool(self._bound_candidates)
+
+    def get_bound_payload(self, section_name: str) -> Optional[Dict[str, Any]]:
+        """Return the payload bound for one section, or None when nothing is bound for it."""
+        payload = self._resolve_bound_candidate_payload(section_name, "")
+        return dict(payload) if payload else None
+
+    def resolved_candidates(self) -> List[Dict[str, Any]]:
+        """List every candidate this session has resolved, in the order it was first resolved.
+
+        A candidate here was chosen for a prompt; whether it reached the model is
+        for the caller to check against the request.
+        """
+        return [dict(payload) for payload in self._resolved.values()]
+
+    def _remember(self, payload: Optional[Dict[str, Any]]) -> None:
+        """Add a resolved candidate to the session's list."""
+        if payload and payload.get("text") and payload.get("prompt_candidate_hash"):
+            key = (str(payload.get("section_name")), str(payload["prompt_candidate_hash"]))
+            self._resolved.setdefault(key, dict(payload))
+
+    def candidates_in(self, prompt: str) -> List[Dict[str, Any]]:
+        """List the resolved candidates whose text appears in ``prompt``."""
+        return [p for p in self.resolved_candidates() if str(p["text"]).strip() in prompt]
+
+    def system_prompt_has_section(self, payload: Dict[str, Any], system_prompt: str) -> bool:
+        """Whether ``system_prompt`` already carries the section of a turn-prefix payload.
+
+        A section belongs in one place, so the turn prefix leaves out what this
+        reports. The one repetition kept is the shipped tool guidance: with
+        nothing evolved or bound it has always been in both places, and the
+        shipped prompt is not this method's to change.
+
+        Args:
+            payload: The section the turn prefix is about to add
+            system_prompt: The system prompt of the same request
+
+        Returns:
+            True when adding the payload would place its section a second time
+        """
+        section = payload.get("section_name")
+        if any(c.get("section_name") == section for c in self.candidates_in(system_prompt)):
+            return True
+        if not payload.get("prompt_candidate_hash"):
+            return False
+        shipped = (self._section_seed_text(str(section or "")) or "").strip()
+        return bool(shipped) and shipped in system_prompt
 
     def get_evolved_section_payloads(
         self,
@@ -356,6 +418,7 @@ class OptimizationInjector:
 
         payload = self._sample_evolved_payload(normalized_section, provider, model, task_type)
         self._section_payload_cache[cache_key] = payload
+        self._remember(payload)
         return dict(payload) if payload else None
 
     def get_evolved_sections(
@@ -406,9 +469,10 @@ class OptimizationInjector:
             cached_payload = self._few_shot_payload_cache[cache_key]
             return dict(cached_payload) if cached_payload else None
 
-        if "FEW_SHOT_EXAMPLES" in self._bound_candidates:
+        if self._bound_candidates:
             payload = self._sample_evolved_payload("FEW_SHOT_EXAMPLES", provider, model, task_type)
             self._few_shot_payload_cache[cache_key] = payload
+            self._remember(payload)
             self._few_shot_cache[cache_key] = (
                 str(payload.get("text")).strip() if payload and payload.get("text") else None
             )
@@ -453,6 +517,7 @@ class OptimizationInjector:
 
         payload = self._sample_evolved_payload("FEW_SHOT_EXAMPLES", provider, model, task_type)
         self._few_shot_payload_cache[cache_key] = payload
+        self._remember(payload)
         self._few_shot_cache[cache_key] = (
             str(payload.get("text")).strip() if payload and payload.get("text") else None
         )
@@ -556,6 +621,9 @@ class OptimizationInjector:
         bound_payload = self._resolve_bound_candidate_payload(section_name, provider or "")
         if bound_payload is not None:
             return bound_payload
+        if self._bound_candidates:
+            # A bound run measures one section, so every other one is the shipped text.
+            return None
 
         try:
             from victor.config.settings import get_settings
@@ -618,6 +686,7 @@ class OptimizationInjector:
                     "prompt_section_name": resolved_section,
                     "strategy_name": rec_metadata.get("strategy_name"),
                     "strategy_chain": rec_metadata.get("strategy_chain"),
+                    "benchmark_passed": bool(rec_metadata.get("benchmark_passed")),
                     "source": "candidate",
                 }
         except Exception:
@@ -634,6 +703,9 @@ class OptimizationInjector:
         binding = self._bound_candidates.get(section_name)
         if not binding:
             return None
+        if binding.get("payload"):
+            # Read once: a store that changes mid-run must not change the bound text.
+            return dict(binding["payload"])
 
         resolved_provider = str(binding.get("provider") or provider or "").strip()
         prompt_candidate_hash = str(binding.get("prompt_candidate_hash") or "").strip()
@@ -651,7 +723,7 @@ class OptimizationInjector:
                 "[OptimizationInjector] Using bound BASELINE (seed) for %s",
                 section_name,
             )
-            return {
+            binding["payload"] = {
                 "text": seed,
                 "provider": resolved_provider,
                 "prompt_candidate_hash": BASELINE_CANDIDATE_HASH,
@@ -661,22 +733,27 @@ class OptimizationInjector:
                 "strategy_chain": "baseline",
                 "source": "baseline",
             }
+            return dict(binding["payload"])
 
         try:
             from victor.agent.services.rl_runtime import get_rl_coordinator
 
             coordinator = get_rl_coordinator()
             learner = coordinator.get_learner("prompt_optimizer")
-            if learner is None or not hasattr(learner, "get_candidate"):
-                raise RuntimeError(
-                    "prompt optimizer learner does not support exact candidate lookup"
+            if learner is None:
+                # Prompt optimization is off. Naming one exact candidate is an explicit
+                # request, so read it from the store; no learner is started for it.
+                candidate = coordinator.find_stored_prompt_candidate(
+                    section_name=section_name,
+                    provider=resolved_provider,
+                    text_hash=prompt_candidate_hash,
                 )
-
-            candidate = learner.get_candidate(
-                section_name=section_name,
-                provider=resolved_provider,
-                text_hash=prompt_candidate_hash,
-            )
+            else:
+                candidate = learner.get_candidate(
+                    section_name=section_name,
+                    provider=resolved_provider,
+                    text_hash=prompt_candidate_hash,
+                )
             # Provider fallback: a default-profile run (e.g. ollama) may bind a
             # candidate stored under a different provider (e.g. zai). Search all
             # providers for the section+hash before giving up.
@@ -697,7 +774,7 @@ class OptimizationInjector:
                 prompt_candidate_hash,
                 candidate.provider or resolved_provider or "default",
             )
-            return {
+            binding["payload"] = {
                 "text": candidate.text,
                 "provider": candidate.provider or resolved_provider,
                 "prompt_candidate_hash": candidate.text_hash,
@@ -707,6 +784,7 @@ class OptimizationInjector:
                 "strategy_chain": candidate.strategy_chain,
                 "source": "bound_candidate",
             }
+            return dict(binding["payload"])
         except Exception:
             if strict:
                 raise

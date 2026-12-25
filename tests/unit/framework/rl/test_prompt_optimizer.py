@@ -1287,6 +1287,13 @@ class TestPromptOptimizerLearner:
                 "section_name": "TEST",
                 "provider": "ollama",
             },
+            "observed_prompt_identities": [
+                {
+                    "prompt_candidate_hash": "hasha",
+                    "section_name": "TEST",
+                    "provider": "ollama",
+                }
+            ],
             "tasks": [
                 {"task_id": "task-1", "status": "passed"},
                 {"task_id": "task-2", "status": "failed"},
@@ -1326,6 +1333,13 @@ class TestPromptOptimizerLearner:
                 "section_name": "GROUNDING_RULES",
                 "provider": "anthropic",
             },
+            "observed_prompt_identities": [
+                {
+                    "prompt_candidate_hash": "cand-123",
+                    "section_name": "GROUNDING_RULES",
+                    "provider": "anthropic",
+                }
+            ],
             "tasks": [
                 {"task_id": "dr3-1", "status": "passed"},
                 {"task_id": "dr3-2", "status": "failed"},

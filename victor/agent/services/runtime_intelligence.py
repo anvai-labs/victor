@@ -2721,6 +2721,14 @@ class RuntimeIntelligenceService:
         identities: List[PromptOptimizationIdentity] = []
         few_shots = None
         failure_hint = None
+        system_prompt = getattr(turn_context, "system_prompt", "") or ""
+        injector = self._optimization_injector
+        bound = isinstance(injector, OptimizationInjector) and injector.has_prompt_bindings()
+        if isinstance(injector, OptimizationInjector):
+            for payload in injector.candidates_in(system_prompt):
+                identity = self._build_prompt_identity(payload)
+                if identity is not None:
+                    identities.append(identity)
         if self._optimization_injector is not None:
             payloads: Optional[Any] = None
             if hasattr(self._optimization_injector, "get_evolved_section_payloads"):
@@ -2735,6 +2743,10 @@ class RuntimeIntelligenceService:
                     if not isinstance(payload, dict):
                         continue
                     used_payload_sections = True
+                    if isinstance(injector, OptimizationInjector) and (
+                        injector.system_prompt_has_section(payload, system_prompt)
+                    ):
+                        continue
                     text = str(payload.get("text", "")).strip()
                     if text:
                         evolved_sections.append(text)
@@ -2778,7 +2790,8 @@ class RuntimeIntelligenceService:
                 )
 
         experiment_memory_hints: Dict[str, Any] = {}
-        if not frozen_prompts_enabled():
+        # Hints from earlier results would tell a bound run about the arm before it.
+        if not frozen_prompts_enabled() and not bound:
             experiment_memory_hints = self.get_experiment_routing_context(
                 query=user_message,
                 scope_context={

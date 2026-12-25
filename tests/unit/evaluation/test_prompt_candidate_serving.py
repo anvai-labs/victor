@@ -1,0 +1,287 @@
+# Copyright 2026 Vijaykumar Singh <vijay@anvaiops.com>
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""A bound prompt candidate is what the model is sent, and all that differs.
+
+These tests build real agents on a provider that records its requests, so they
+check the bytes a model would get and not what some component meant to send.
+"""
+
+import json
+import re
+from hashlib import md5
+from types import SimpleNamespace
+
+import pytest
+
+from victor.agent.optimization_injector import BASELINE_CANDIDATE_HASH
+from victor.agent.prompt_candidate_binding import shipped_section_text
+from victor.core.provider_messages import CompletionResponse, StreamChunk
+from victor.evaluation.agent_adapter import (
+    AdapterConfig,
+    PromptOptimizationBinding,
+    VictorAgentAdapter,
+)
+from victor.framework.session_config import SessionConfig
+from victor.providers.registry import ProviderRegistry
+from victor.providers.zai_provider import ZAIProvider
+
+SECTIONS = ("ASI_TOOL_EFFECTIVENESS_GUIDANCE", "GROUNDING_RULES", "COMPLETION_GUIDANCE")
+USAGE = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+
+
+@pytest.fixture
+def requests(monkeypatch):
+    """Every request made through the provider, as lists of (role, text)."""
+    seen = []
+
+    class RecordingProvider(ZAIProvider):
+        async def chat(self, messages, **kwargs):
+            seen.append([(m.role, m.content or "") for m in messages])
+            return CompletionResponse(
+                content="Done.", stop_reason="stop", usage=USAGE, model=kwargs.get("model")
+            )
+
+        async def stream(self, messages, **kwargs):
+            seen.append([(m.role, m.content or "") for m in messages])
+            yield StreamChunk(content="Done.")
+            yield StreamChunk(content="", stop_reason="stop", is_final=True, usage=USAGE)
+
+    monkeypatch.setenv("ZAI_API_KEY", "test-key")
+    original = ProviderRegistry.get("zai")
+    ProviderRegistry.register("zai", RecordingProvider)
+    yield seen
+    ProviderRegistry.register("zai", original)
+
+
+@pytest.fixture(params=[False, True], ids=["optimization-off", "optimization-on"])
+def optimization(request, monkeypatch):
+    """Run with prompt optimization off and on."""
+    set_optimization(monkeypatch, request.param)
+    return request.param
+
+
+def set_optimization(monkeypatch, enabled: bool) -> None:
+    from victor.config.settings import get_settings
+
+    monkeypatch.setattr(get_settings().prompt_optimization, "enabled", enabled)
+
+
+def store(section: str, *, benchmark_passed: bool = False) -> str:
+    """Store an invented candidate for a section and return its hash."""
+    from victor.framework.rl.coordinator import get_rl_coordinator
+    from victor.framework.rl.learners.candidate import PromptCandidate
+    from victor.framework.rl.learners.candidate_repository import CandidateRepository
+
+    coordinator = get_rl_coordinator()
+    coordinator.get_learner("prompt_optimizer", on_demand=True)
+    text = candidate_text(section)
+    candidate = PromptCandidate(
+        section_name=section,
+        provider="zai",
+        text=text,
+        text_hash=md5(text.encode(), usedforsecurity=False).hexdigest()[:12],
+        generation=1,
+        parent_hash="",
+        benchmark_passed=benchmark_passed,
+    )
+    CandidateRepository(coordinator.db).save(candidate)
+    return candidate.text_hash
+
+
+def candidate_text(section: str) -> str:
+    """A candidate that extends the shipped text, as evolved ones usually do."""
+    return f"INVENTED MARKER for {section}.\n{shipped_section_text(section)}"
+
+
+def binding(section: str, candidate_hash: str) -> PromptOptimizationBinding:
+    return PromptOptimizationBinding(section_name=section, prompt_candidate_hash=candidate_hash)
+
+
+async def make_adapter(bound=None) -> VictorAgentAdapter:
+    return await VictorAgentAdapter.create_from_session_config(
+        SessionConfig.from_cli_flags(provider="zai", model="glm-5.3-flash", provider_timeout=60),
+        vertical="coding",
+        config=AdapterConfig(prompt_binding=bound),
+        enable_observability=False,
+    )
+
+
+async def converse(adapter, requests) -> list:
+    """One buffered and one streamed turn; returns the requests they made."""
+    requests.clear()
+    await adapter.orchestrator.chat("Say hi.")
+    buffered = len(requests)
+    async for _ in adapter.orchestrator.stream_chat("Say hi again."):
+        pass
+    assert buffered and len(requests) > buffered, "both paths must send a request"
+    return list(requests)
+
+
+def prompts(captured) -> list[str]:
+    return ["\n".join(text for role, text in r if role in ("system", "user")) for r in captured]
+
+
+def normalised(captured) -> str:
+    """The requests without the random key each session declares."""
+    return re.sub(r"[0-9a-f]{16}", "KEY", json.dumps(captured))
+
+
+@pytest.mark.parametrize("section", SECTIONS)
+async def test_the_candidate_is_sent_once_and_the_shipped_text_not_at_all(
+    requests, optimization, section
+):
+    candidate_hash = store(section)
+    adapter = await make_adapter(binding(section, candidate_hash))
+
+    for prompt in prompts(await converse(adapter, requests)):
+        assert prompt.count(candidate_text(section)) == 1
+        assert shipped_section_text(section) not in prompt.replace(candidate_text(section), "")
+
+    assert adapter.get_prompt_binding_report()["status"] == "served"
+    assert [i["prompt_candidate_hash"] for i in adapter.get_served_prompt_identities()] == [
+        candidate_hash
+    ]
+
+
+@pytest.mark.parametrize(
+    "section, enabled, candidate_first",
+    [
+        ("ASI_TOOL_EFFECTIVENESS_GUIDANCE", False, True),
+        ("ASI_TOOL_EFFECTIVENESS_GUIDANCE", True, False),
+        ("GROUNDING_RULES", False, False),
+        ("COMPLETION_GUIDANCE", True, True),
+    ],
+)
+async def test_the_arms_differ_only_in_the_section(
+    requests, monkeypatch, section, enabled, candidate_first
+):
+    set_optimization(monkeypatch, enabled)
+    arms = [store(section), BASELINE_CANDIDATE_HASH]
+    captured = {}
+    for candidate_hash in arms if candidate_first else reversed(arms):
+        adapter = await make_adapter(binding(section, candidate_hash))
+        requests.clear()
+        await adapter.orchestrator.chat("Say hi.")
+        captured[candidate_hash] = normalised(list(requests))
+
+    candidate, baseline = (captured[arm] for arm in arms)
+    assert candidate != baseline
+    marker = json.dumps(f"INVENTED MARKER for {section}.\n")[1:-1]
+    assert candidate.replace(marker, "") == baseline
+    assert "expert software development assistant" in baseline, "the vertical's prompt is missing"
+
+
+async def test_a_frozen_run_serves_no_candidate_and_refuses_a_binding(requests, monkeypatch):
+    """``VICTOR_FROZEN_PROMPTS`` is the switch for shipped prompts only, bound or not."""
+    monkeypatch.setenv("VICTOR_FROZEN_PROMPTS", "true")
+    set_optimization(monkeypatch, True)
+    hashes = {section: store(section, benchmark_passed=True) for section in SECTIONS}
+
+    captured = await converse(await make_adapter(), requests)
+    assert "INVENTED MARKER" not in json.dumps(captured)
+
+    requests.clear()
+    with pytest.raises(ValueError, match="frozen"):
+        await make_adapter(binding("GROUNDING_RULES", hashes["GROUNDING_RULES"]))
+    assert requests == []
+
+
+async def test_with_optimization_off_nothing_is_learned_or_served_unasked(requests, monkeypatch):
+    from victor.framework.rl.coordinator import get_rl_coordinator
+
+    set_optimization(monkeypatch, False)
+    for section in SECTIONS:
+        store(section, benchmark_passed=True)
+    adapter = await make_adapter()
+
+    captured = await converse(adapter, requests)
+
+    assert "INVENTED MARKER" not in json.dumps(captured)
+    assert adapter.get_served_prompt_identities() == []
+    assert adapter.get_prompt_binding_report() is None
+    guidance = shipped_section_text(SECTIONS[0])
+    streamed = captured[-1]
+    assert sum(text.count(guidance) for _, text in streamed) == 2, "the shipped prompt changed"
+
+    await make_adapter(binding(SECTIONS[1], store(SECTIONS[1])))
+    assert get_rl_coordinator().get_learner("prompt_optimizer") is None
+
+
+async def test_an_unmeasured_candidate_never_replaces_the_grounding_rules(requests, monkeypatch):
+    set_optimization(monkeypatch, True)
+    store("GROUNDING_RULES")
+    adapter = await make_adapter()
+
+    captured = await converse(adapter, requests)
+
+    assert candidate_text("GROUNDING_RULES") not in "".join(prompts(captured))
+
+
+@pytest.mark.parametrize(
+    "section, candidate_hash, message",
+    [
+        ("GROUNDING_RULES_EXTENDED", None, "not in the system prompt sent to zai"),
+        ("GROUNDING_RULES", "0123456789ab", "0123456789ab"),
+        ("NO_SUCH_SECTION", "0123456789ab", "Unknown prompt section"),
+    ],
+)
+async def test_a_binding_that_cannot_be_served_fails_before_a_request(
+    requests, optimization, section, candidate_hash, message
+):
+    bound = binding(section, candidate_hash or store(section))
+    with pytest.raises(ValueError, match=message):
+        await make_adapter(bound)
+    assert requests == []
+
+
+async def test_every_arm_is_checked_and_every_problem_named(requests, monkeypatch):
+    set_optimization(monkeypatch, False)
+    section = "GROUNDING_RULES"
+    good = store(section)
+    config = SessionConfig.from_cli_flags(provider="zai", model="glm-5.3-flash")
+    arms = [binding(section, h) for h in (BASELINE_CANDIDATE_HASH, good, "bad000000001")]
+
+    with pytest.raises(ValueError) as caught:
+        await VictorAgentAdapter.verify_prompt_bindings(
+            config, [*arms, binding(section, "bad000000002")], vertical="coding"
+        )
+    assert "bad000000001" in str(caught.value) and "bad000000002" in str(caught.value)
+    assert good not in str(caught.value)
+
+    await VictorAgentAdapter.verify_prompt_bindings(config, arms[:2], vertical="coding")
+    assert requests == []
+
+
+async def test_a_suite_with_a_bad_arm_stops_before_the_baseline(requests, monkeypatch):
+    """The command checks all arms first, so a typo does not cost a baseline run."""
+    from victor.evaluation.harness import PromptCandidateEvaluationSpec
+    from victor.evaluation.protocol import BenchmarkType, EvaluationConfig
+    from victor.ui.commands import benchmark
+
+    async def run_arm(**kwargs):
+        raise AssertionError("an arm was run")
+
+    set_optimization(monkeypatch, False)
+    monkeypatch.setattr(benchmark, "_run_benchmark_async", run_arm)
+
+    with pytest.raises(ValueError, match="bad000000001"):
+        await benchmark._run_prompt_candidate_suite_async(
+            runner=SimpleNamespace(),
+            base_config=EvaluationConfig(
+                benchmark=BenchmarkType.HUMAN_EVAL, model="glm-5.3-flash", provider="zai"
+            ),
+            candidate_specs=[
+                PromptCandidateEvaluationSpec("GROUNDING_RULES", h)
+                for h in (BASELINE_CANDIDATE_HASH, "bad000000001")
+            ],
+            profile="default",
+            model="glm-5.3-flash",
+            timeout=60,
+            max_turns=1,
+            resume=False,
+            provider_override="zai",
+        )
+    assert requests == []

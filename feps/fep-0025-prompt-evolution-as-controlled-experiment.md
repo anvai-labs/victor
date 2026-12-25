@@ -54,7 +54,7 @@ FEP restructures it around the experiment, not the candidate:
 - **promotion into `prompt_section_texts.py`** becomes a reviewed, gated step,
   so improvements reach other installs instead of dying in one laptop's SQLite.
 
-## Implementation status (updated 2026-08-01)
+## Implementation status (updated 2026-12-25)
 
 This section tracks what has landed against the gaps below; the analysis in the
 rest of the FEP is preserved as the historical record and is **partly stale** —
@@ -66,14 +66,18 @@ read it with this addendum.
   mutator via `format_failing_exemplars` and the ASI trace formatter
   (`gepa_strategy_adapter.py`). The "reflection is a histogram" framing no
   longer describes the GEPA v2 path.
-- **G1/G2 (no control arm; non-comparative reward) — closed on the benchmark
-  path.** The suite path carries a baseline arm, paired contrast
-  (`_paired_contrast`), a beat-noise floor, and throttle-aware evidence; the
-  harness verdict wins over the `completion_score` proxy where a graded session
-  exists. Not yet unified with the interactive epsilon-serve path — that
-  remains Phase 3.
+- **G1/G2 (no control arm; non-comparative reward) — reopened (2026-12-25);
+  serving fixed, no result yet.** The arms and the paired contrast existed, but a
+  bound candidate did not reach the provider request: the model was sent the
+  shipped text, and the artifact named the candidate anyway. Results saved before
+  this fix are not evidence and are no longer read as such. A bound candidate is
+  now in every request once and the shipped text of its section is not, in both
+  arms' requests nothing else differs, and an artifact names only what a request
+  carried (`tests/unit/evaluation/test_prompt_candidate_serving.py` checks this on
+  captured requests). No candidate has been measured since. Not yet unified with
+  the interactive epsilon-serve path — that remains Phase 3.
 - **G5 (circular seeding) — narrowed** via per-task `observed_prompt_identities`
-  (all real evals now feed selection). The pre-execution assignment of Phase 3
+  (every eval whose requests showed the candidate feeds selection). The pre-execution assignment of Phase 3
   is still the clean fix.
 - **G4 (keying is decoration) — open.** Still `(section, provider)`;
   `task_type` still defaults for most traces. Phase 4 remains.
@@ -87,7 +91,7 @@ read it with this addendum.
   the output-style section" defect from the 2026-07-27 checkpoint). See
   `docs/architecture/adr/027-prompt-optimization-strategy-fidelity.md`.
 
-Net: Phases 1–2 are substantially realized on the benchmark path; the remaining
+Net: Phases 1–2 are built on the benchmark path but have produced no valid result yet; the remaining
 work is Phase 3 (unify interactive + experimental evidence), Phase 4
 (population keying + `task_classification`), and Phase 5 (promotion to source).
 

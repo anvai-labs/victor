@@ -42,23 +42,48 @@ def _artifact(**overrides):
 
 
 class TestArtifactIdentities:
-    def test_explicit_binding_wins(self):
+    BOUND = {
+        "prompt_candidate_hash": "abc123",
+        "section_name": "ASI_TOOL_EFFECTIVENESS_GUIDANCE",
+        "provider": "zai",
+        "model": "glm-5.2",
+    }
+
+    @staticmethod
+    def _seen(candidate_hash, source="bound_candidate"):
+        return {
+            "prompt_candidate_hash": candidate_hash,
+            "section_name": "ASI_TOOL_EFFECTIVENESS_GUIDANCE",
+            "provider": "zai",
+            "source": source,
+        }
+
+    def test_a_bound_run_is_credited_to_the_candidate_its_requests_carried(self):
         payload = _artifact(
-            prompt_candidate_hash="abc123",
-            section_name="ASI_TOOL_EFFECTIVENESS_GUIDANCE",
-            provider="zai",
-            model="glm-5.2",
-            observed_prompt_identities=[
-                {
-                    "prompt_candidate_hash": "ignored",
-                    "section_name": "COMPLETION_GUIDANCE",
-                    "provider": "zai",
-                }
-            ],
+            **self.BOUND,
+            observed_prompt_identities=[self._seen("another"), self._seen("abc123")],
         )
         assert PromptOptimizerLearner._artifact_identities(payload) == [
             ("abc123", "ASI_TOOL_EFFECTIVENESS_GUIDANCE", "zai", "glm-5.2")
         ]
+
+    def test_the_configured_candidate_alone_is_not_evidence(self):
+        assert PromptOptimizerLearner._artifact_identities(_artifact(**self.BOUND)) == []
+
+    def test_an_old_artifact_that_recorded_the_configuration_is_ignored(self):
+        payload = _artifact(
+            **self.BOUND,
+            observed_prompt_identities=[self._seen("abc123", source="explicit_binding")],
+        )
+        assert PromptOptimizerLearner._artifact_identities(payload) == []
+
+    def test_a_run_that_did_not_serve_its_candidate_throughout_is_ignored(self):
+        payload = _artifact(
+            **self.BOUND,
+            observed_prompt_identities=[self._seen("abc123")],
+            prompt_serving_problem="bound, not served on t1: the shipped text is still there",
+        )
+        assert PromptOptimizerLearner._artifact_identities(payload) == []
 
     def test_observed_identities_are_used_when_unbound(self):
         payload = _artifact(

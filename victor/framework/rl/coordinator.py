@@ -38,6 +38,7 @@ from victor.framework.rl.base import BaseLearner, RLOutcome, RLRecommendation
 from victor.framework.rl.experiment_coordinator import get_experiment_coordinator
 
 if TYPE_CHECKING:
+    from victor.framework.rl.learners.candidate import PromptCandidate
     from victor.framework.rl.option_framework import OptionRegistry
 from victor.core.database import get_database
 from victor.core.schema import Tables, Schema
@@ -961,6 +962,35 @@ class RLCoordinator:
 
         return learner
 
+    def find_stored_prompt_candidate(
+        self, *, section_name: str, provider: str, text_hash: str
+    ) -> Optional["PromptCandidate"]:
+        """Read one exact prompt candidate from the store, without creating a learner.
+
+        For an explicit request while prompt optimization is off: nothing is
+        written, scored or evolved, and automated hooks still find no learner.
+
+        Args:
+            section_name: Canonical prompt section name
+            provider: Provider the candidate is wanted for; its own row is preferred
+            text_hash: Exact candidate hash
+
+        Returns:
+            The candidate, one stored for another provider if that is the only
+            match, or None
+        """
+        from victor.framework.rl.learners.candidate_repository import CandidateRepository
+
+        self._ensure_db_connection()
+        matches = [
+            candidate
+            for group in CandidateRepository(self.db).load_all().values()
+            for candidate in group
+            if candidate.section_name == section_name and candidate.text_hash == text_hash
+        ]
+        own = [candidate for candidate in matches if candidate.provider == provider]
+        return next(iter(own or matches), None)
+
     def _create_learner(self, name: str, *, on_demand: bool = False) -> Optional[BaseLearner]:
         """Create a learner instance on demand.
 
@@ -1621,7 +1651,8 @@ class RLCoordinator:
         if create_rollout and rollout_min_samples_per_variant <= 0:
             raise ValueError("rollout_min_samples_per_variant must be greater than 0")
 
-        learner = self.get_learner("prompt_optimizer")
+        # Recording a suite is an explicit request, so it works with automation off.
+        learner = self.get_learner("prompt_optimizer", on_demand=True)
         if learner is None or not hasattr(learner, "sync_evaluation_suite"):
             raise ValueError("prompt optimizer not available")
 

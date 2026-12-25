@@ -5,6 +5,8 @@
 
 """Tests for registry-backed validated session-truth emitters."""
 
+import pytest
+
 from victor.evaluation.baseline_validator import (
     BaselineStatus,
     BaselineValidationResult,
@@ -51,6 +53,37 @@ def test_registry_returns_none_for_unsupported_benchmark():
     assert registry.resolve(BenchmarkType.HUMAN_EVAL) is None
 
 
+@pytest.mark.parametrize("status", [None, "bound, not served", "no request"])
+def test_a_configured_candidate_that_was_not_served_is_not_named(tmp_path, status):
+    emitter = create_default_validated_session_truth_emitter_registry().resolve(BenchmarkType.GUIDE)
+    config = EvaluationConfig(
+        benchmark=BenchmarkType.GUIDE,
+        model="test",
+        provider="openai",
+        prompt_candidate_hash="cand-123",
+        prompt_section_name="GROUNDING_RULES",
+    )
+    binding = {"prompt_candidate_hash": "cand-123", "section_name": "GROUNDING_RULES"}
+    task_result = TaskResult(
+        task_id="guide-1",
+        status=TaskStatus.PASSED,
+        metadata={"prompt_binding": {**binding, "status": status}} if status else {},
+    )
+    artifact = emitter.build_artifact(
+        ValidatedSessionTruthEmissionContext(
+            benchmark=BenchmarkType.GUIDE,
+            results_dir=tmp_path,
+            task_id="guide-1",
+            source_result_path=tmp_path / "eval_guide.json",
+            task_result=task_result,
+            config=config,
+            evaluation_result=EvaluationResult(config=config, task_results=[task_result]),
+            summary={"total_tasks": 1},
+        )
+    )
+    assert "cand-123" not in str(artifact.record)
+
+
 def test_browser_emitter_builds_artifact_with_canonical_payload(tmp_path):
     registry = create_default_validated_session_truth_emitter_registry()
     emitter = registry.resolve(BenchmarkType.GUIDE)
@@ -79,6 +112,11 @@ def test_browser_emitter_builds_artifact_with_canonical_payload(tmp_path):
             "forbidden_action_hits": [],
         },
         metadata={
+            "prompt_binding": {
+                "status": "served",
+                "prompt_candidate_hash": "cand-123",
+                "section_name": "GROUNDING_RULES",
+            },
             "topology_events": [
                 {
                     "action": "team_plan",
@@ -88,7 +126,7 @@ def test_browser_emitter_builds_artifact_with_canonical_payload(tmp_path):
                     "provider": "openai",
                     "confidence": 0.84,
                 }
-            ]
+            ],
         },
     )
     evaluation_result = EvaluationResult(config=config, task_results=[task_result])
