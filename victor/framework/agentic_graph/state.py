@@ -132,7 +132,7 @@ class AgenticLoopStateModel(BaseModel):
     # Core loop state
     query: str
     iteration: int = Field(default=0, ge=0)
-    max_iterations: int = Field(default=50, ge=1, le=100)  # 5x'd 2026-10-31
+    max_iterations: int = Field(default=50, ge=1)  # 5x'd 2026-10-31
 
     # Stage tracking
     stage: Optional[str] = Field(default=None)
@@ -174,14 +174,15 @@ class AgenticLoopStateModel(BaseModel):
     # outside this model rather than hidden in mutable fields.
     model_config = {"arbitrary_types_allowed": True, "frozen": True}
 
-    @field_validator("max_iterations")
+    @field_validator("max_iterations", mode="before")
     @classmethod
-    def validate_max_iterations(cls, v: int) -> int:
-        """Validate max_iterations is positive."""
-        if v < 1:
-            raise ValueError("max_iterations must be at least 1")
-        if v > 100:
-            raise ValueError("max_iterations cannot exceed 100")
+    def validate_max_iterations(cls, v: Any) -> Any:
+        """Refuse a bool, which pydantic would read as 0 or 1.
+
+        There is no upper limit: the caller chose the number, and modes use up to 500.
+        """
+        if isinstance(v, bool):
+            raise ValueError("max_iterations must be an integer, not a bool")
         return v
 
     @field_validator("progress_scores")

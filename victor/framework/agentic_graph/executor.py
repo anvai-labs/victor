@@ -292,10 +292,11 @@ class AgenticLoopGraphExecutor:
         # consumer of state_history, which is opt-in elsewhere (item 11).
         self.compiled: CompiledGraph = self.graph.compile(
             # Every turn, a retry included, visits all nodes. The loop's own
-            # iteration cap must end the run, not the graph's visit limit.
+            # iteration cap must end the run, not the graph's visit limits.
             max_iterations=max(
                 ExecutionConfig().max_iterations, (max_iterations + 1) * _NODES_PER_TURN
             ),
+            recursion_limit=max(ExecutionConfig().recursion_limit, max_iterations + 1),
             record_state_history=True,
             checkpointer=_resolve_default_checkpointer(),
             checkpoint_after_nodes={"act"},

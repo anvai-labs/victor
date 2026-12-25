@@ -150,7 +150,7 @@ def _turn():
     return TurnResult(response=CompletionResponse(content="abc", role="assistant"))
 
 
-def _loop(executor, decisions, port=None):
+def _loop(executor, decisions, port=None, max_iterations=60):
     """Build a loop whose evaluation returns ``decisions`` in order."""
     orch = build_streaming_orchestrator(ScriptedProvider([TurnScript(content="x")]))
     loop = AgenticLoop(
@@ -158,7 +158,7 @@ def _loop(executor, decisions, port=None):
         execution_context=resolve_execution_context(orch),
         turn_executor=orch.turn_executor,
         runtime_intelligence=orch._runtime_intelligence,
-        max_iterations=60,
+        max_iterations=max_iterations,
         streaming_act_port=port,
         config={"executor": executor},
         enable_fulfillment_check=False,
@@ -192,6 +192,39 @@ async def test_a_long_run_ends_by_its_own_limit(decision, executor):
     loop, orch = _loop(executor, decisions)
     with patch.object(orch.turn_executor, "execute_turn", AsyncMock(return_value=_turn())):
         assert (await loop.run("q")).success is True
+
+
+async def test_the_graph_runs_past_100_turns_and_stops_at_its_limit():
+    """A limit above 100 used to fail validation before the first model call."""
+    decisions = [EvaluationDecision.CONTINUE] * 200
+
+    port = _Port()
+    loop, _ = _loop("stategraph", decisions, port, max_iterations=150)
+    async for _chunk in loop.run_streaming("q"):
+        pass
+    assert port.turns == 150
+
+    loop, orch = _loop("stategraph", decisions, max_iterations=150)
+    with patch.object(orch.turn_executor, "execute_turn", AsyncMock(return_value=_turn())) as turn:
+        result = await loop.run("q")
+    assert turn.await_count == 150
+    assert result.metadata["termination_reason"] == "max_iterations"
+
+
+async def test_a_chat_with_a_limit_above_100_answers():
+    """``--max-iterations 150`` ended in a validation error instead of an answer."""
+    provider = ScriptedProvider([TurnScript(content="They fit together well.")])
+
+    transcript = await _run(
+        True,
+        "streamed",
+        provider,
+        "Explain how every module in this project fits together.",
+        max_iterations=150,
+    )
+
+    assert transcript.error is None
+    assert "fit together" in transcript.content
 
 
 @pytest.mark.parametrize("executor", ["standard", "stategraph"])

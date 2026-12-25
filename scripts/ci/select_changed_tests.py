@@ -1037,6 +1037,10 @@ RELATED_TESTS = {
         "tests/unit/agent/runtime/test_component_assembler.py",
         "tests/unit/agent/test_response_completer.py",
     ),
+    "victor/agent/conversation/state_machine.py": (
+        "tests/unit/agent/test_conversation_state.py",
+        "tests/unit/agent/test_conversation_state_history.py",
+    ),
     "victor/agent/conversation/controller.py": (
         "tests/unit/agent/test_conversation_controller.py",
         "tests/unit/agent/services/test_context_lifecycle_service.py",

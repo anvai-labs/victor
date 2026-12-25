@@ -11,6 +11,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   warning several times on every turn. It no longer promises to load them later, and the
   internal messages about a missing fulfillment strategy and about short replies moved to
   the debug log.
+- When an approved run pauses for a second approval, resuming it again checks that the
+  sandbox policy is still the one the run started with, as the first resume already did. If
+  the policy changed, nothing runs and Victor asks for a new approval.
+- A chat no longer fails from its third complex request on. Victor raised its own turn limit by
+  half for each such request (50, 75, 112, …), and a limit above 100 ended the run with a
+  validation error before the model was called. The raise no longer adds up, and a limit above
+  100, such as `--max-iterations 150` in an interactive chat, now works.
+- Whether an uncertain change of conversation stage may ask the edge model is decided when a
+  session starts or is resumed. Changing `use_edge_model` during a session no longer affects it.
 
 ## [0.36.0] - Source candidate, 2026-12-24
 

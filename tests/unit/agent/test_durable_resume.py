@@ -293,6 +293,77 @@ async def test_legacy_pause_without_snapshot_keeps_current_policy_path(store):
     assert state.effects == ["original"]
 
 
+async def chained_runtime(store, *, admitted_policy):
+    """Approve ``call_1``; the model then proposes ``call_2``, which pauses again."""
+    from victor.config.sandbox_settings import SandboxSettings
+    from victor.runtime.policy_snapshot import RunPolicySnapshot
+
+    state = await paused_runtime(store)
+    state.orch.settings = SimpleNamespace(sandbox=SandboxSettings(sandbox_policy="required"))
+    if admitted_policy:
+        state.paused.metadata["run_policy"] = RunPolicySnapshot.from_settings(
+            state.orch.settings
+        ).to_metadata()
+    done = state.orch.turn_executor.execute_turn.return_value
+    call = {"id": "call_2", "name": "submit_record", "arguments": {"payload": "second"}}
+
+    async def pause_again(_message):
+        state.controller.messages.append(SimpleNamespace(role="assistant", tool_calls=[call]))
+        await state.pipeline.execute_tool_calls([deepcopy(call)], {})
+
+    state.orch.turn_executor.execute_turn = AsyncMock(side_effect=pause_again)
+    out = await resume_paused_run(state.orch, state.paused, ApprovalDecision(True))
+    assert out.awaiting_run_id and state.effects == ["original"]
+
+    state.chained = store.get(out.awaiting_run_id)
+    state.runtime.execute_tool_calls.reset_mock()
+    state.orch.turn_executor.execute_turn = AsyncMock(return_value=done)
+    return state
+
+
+@pytest.mark.parametrize("reloaded_policy", ["disabled", "preferred"])
+async def test_changed_run_policy_blocks_a_chained_approval(store, reloaded_policy):
+    """The second pause of a run is held to the policy the run was admitted with."""
+    from victor.config.sandbox_settings import SandboxSettings
+
+    state = await chained_runtime(store, admitted_policy=True)
+    state.orch.settings = SimpleNamespace(sandbox=SandboxSettings(sandbox_policy=reloaded_policy))
+
+    with pytest.raises(ResumeError, match="(?i)run policy changed"):
+        await resume_paused_run(state.orch, state.chained, ApprovalDecision(True))
+
+    assert state.effects == ["original"]
+    state.runtime.execute_tool_calls.assert_not_awaited()
+    state.orch.turn_executor.execute_turn.assert_not_awaited()
+
+
+async def test_chained_approval_resumes_under_an_unchanged_policy(store):
+    state = await chained_runtime(store, admitted_policy=True)
+
+    assert state.chained.metadata == {
+        "chained_from": state.paused.run_id,
+        "run_policy": state.paused.metadata["run_policy"],
+    }
+    out = await resume_paused_run(state.orch, state.chained, ApprovalDecision(True))
+
+    assert out.approved and out.final_content == "all done"
+    assert state.effects == ["original", "second"]
+
+
+async def test_chained_approval_of_a_legacy_pause_stays_without_a_policy(store):
+    """A run admitted before snapshots existed must not gain one halfway."""
+    from victor.config.sandbox_settings import SandboxSettings
+
+    state = await chained_runtime(store, admitted_policy=False)
+    assert state.chained.metadata == {"chained_from": state.paused.run_id}
+    state.orch.settings = SimpleNamespace(sandbox=SandboxSettings(sandbox_policy="disabled"))
+
+    out = await resume_paused_run(state.orch, state.chained, ApprovalDecision(True))
+
+    assert out.approved
+    assert state.effects == ["original", "second"]
+
+
 @pytest.mark.parametrize(
     "change",
     [

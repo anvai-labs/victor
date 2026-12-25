@@ -327,31 +327,13 @@ class TaskCoordinator:
             TaskComplexity.COMPLEX,
         ):
             # Action/complex tasks (edit, refactor, multi-step) need extra iterations
-            # for read-modify-test cycles. Bump iteration cap by 1.5x without
+            # for read-modify-test cycles. Raise the iteration limit without
             # touching tool_budget (user-set budgets remain sticky).
-            try:
-                current_max = int(self.unified_tracker.config.get("max_total_iterations", 50) or 50)
-            except (TypeError, ValueError):
-                current_max = 50
-            bumped_max = int(current_max * 1.5)
-            set_max = getattr(self.unified_tracker, "set_max_iterations", None)
-            if bumped_max > current_max and callable(set_max):
-                try:
-                    set_max(bumped_max, user_override=False)
-                    logger.info(
-                        f"Action/complex task: raised max_iterations from {current_max} "
-                        f"to {bumped_max} for read-modify-test cycles"
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        f"Failed to raise max_iterations ({type(exc).__name__}: {exc}); "
-                        f"continuing with current_max={current_max}"
-                    )
-            else:
-                logger.info(
-                    f"Task complexity: {task_classification.complexity.value}, "
-                    f"max_iterations unchanged ({current_max})"
-                )
+            new_max = self.unified_tracker.raise_max_iterations(1.5)
+            logger.info(
+                f"Task complexity: {task_classification.complexity.value}, "
+                f"max_iterations is {new_max}"
+            )
         else:
             logger.info(
                 f"Task complexity: {task_classification.complexity.value}, "

@@ -14,6 +14,8 @@
 
 """Tests for conversation_state module."""
 
+import pytest
+
 from victor.agent.conversation.state_machine import (
     ConversationStage,
     ConversationState,
@@ -552,9 +554,9 @@ class TestEdgeModelStageTransitionFallback:
         result.source = source
         return result
 
-    def _make_sm_at_execution(self):
+    def _make_sm_at_execution(self, edge_model_enabled=True):
         """Create a state machine at EXECUTION stage with recent read tools."""
-        sm = ConversationStateMachine()
+        sm = ConversationStateMachine(edge_model_enabled=edge_model_enabled)
         sm.state.stage = ConversationStage.EXECUTION
         sm.state.last_tools = ["read", "code_search", "read", "read", "code_search"]
         sm._edge_stage_cache.clear()  # Ensure no cached decisions
@@ -679,16 +681,14 @@ class TestEdgeModelStageTransitionFallback:
         """When USE_EDGE_MODEL is disabled, edge model is never called."""
         from unittest.mock import patch, MagicMock
 
-        sm = self._make_sm_at_execution()
+        sm = self._make_sm_at_execution(edge_model_enabled=False)
 
         mock_service = MagicMock()
 
         with (
             patch.object(sm, "_get_tools_for_stage", side_effect=self._stage_tools_side_effect),
             patch("victor.core.service_resolution.get_container") as mock_container,
-            patch("victor.core.feature_flags.get_feature_flag_manager") as mock_ffm,
         ):
-            mock_ffm.return_value.is_enabled.return_value = False
             mock_container.return_value.get.side_effect = lambda key: (
                 mock_service if key == "llm_decision_service" else None
             )
@@ -825,6 +825,48 @@ class TestEdgeModelStageTransitionFallback:
             mock_service.decide_sync.assert_not_called()
             # Should have transitioned directly based on heuristic
             assert sm.state.stage == ConversationStage.EXECUTION
+
+    def _edge_calls(self, sm):
+        """Count the edge model calls one uncertain transition makes."""
+        from unittest.mock import MagicMock, patch
+
+        sm.state.stage = ConversationStage.EXECUTION
+        sm.state.last_tools = ["read", "code_search", "read", "read", "code_search"]
+        service = MagicMock()
+        service.decide_sync.return_value = self._make_decision_result("analysis", 0.90)
+        sm._llm_decision_service = service
+        with (
+            patch.object(sm, "_detect_stage_from_tools", return_value=ConversationStage.READING),
+            patch.object(sm, "_get_tools_for_stage", side_effect=self._stage_tools_side_effect),
+        ):
+            sm._maybe_transition()
+        return service.decide_sync.call_count
+
+    @pytest.mark.parametrize("at_start", [True, False])
+    def test_flag_is_fixed_when_the_machine_is_built(self, monkeypatch, at_start):
+        """FEP-0052: no flag is read during a run; a new machine sees the new value."""
+        monkeypatch.setenv("VICTOR_USE_EDGE_MODEL", str(at_start).lower())
+        sm = ConversationStateMachine()
+        monkeypatch.setenv("VICTOR_USE_EDGE_MODEL", str(not at_start).lower())
+
+        assert self._edge_calls(sm) == int(at_start)
+        assert self._edge_calls(ConversationStateMachine()) == int(not at_start)
+
+    @pytest.mark.parametrize("given", [True, False])
+    def test_an_explicit_value_wins_over_the_flag(self, monkeypatch, given):
+        monkeypatch.setenv("VICTOR_USE_EDGE_MODEL", str(not given).lower())
+
+        assert self._edge_calls(ConversationStateMachine(edge_model_enabled=given)) == int(given)
+
+    def test_an_unreadable_flag_means_no_edge_model(self):
+        from unittest.mock import patch
+
+        with patch(
+            "victor.core.feature_flags.get_feature_flag_manager", side_effect=RuntimeError("bad")
+        ):
+            sm = ConversationStateMachine()
+
+        assert self._edge_calls(sm) == 0
 
 
 class TestPhase2ContextAwareCalibration:

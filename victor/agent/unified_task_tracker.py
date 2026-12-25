@@ -631,6 +631,8 @@ class UnifiedTaskTracker(ModeAwareMixin):
         self._allow_budget_override: bool = False
         self._sticky_user_iterations: bool = False
         self._allow_iteration_override: bool = False
+        # The limit before an automatic raise; None while the limit is as it was set.
+        self._iterations_before_raise: Optional[int] = None
 
         # Optional BudgetManager integration (parallel operation)
         self._budget_manager = budget_manager
@@ -784,8 +786,29 @@ class UnifiedTaskTracker(ModeAwareMixin):
             self._sticky_user_iterations = True
 
         self._max_total_iterations = iterations
+        self._iterations_before_raise = None
         logger.debug(f"UnifiedTaskTracker: max_total_iterations set to {iterations}")
         self._allow_iteration_override = False
+
+    def raise_max_iterations(self, factor: float) -> int:
+        """Raise the limit to ``factor`` times the value it was set to.
+
+        Every complex message asks for this, so it must not build on an earlier raise.
+
+        Args:
+            factor: How many times the limit that was set
+
+        Returns:
+            The limit in effect; unchanged when the user chose it
+        """
+        if self._sticky_user_iterations:
+            return self._max_total_iterations
+        base = self._iterations_before_raise
+        if base is None:
+            base = self._max_total_iterations
+        self.set_max_iterations(max(base, int(base * factor)))
+        self._iterations_before_raise = base
+        return self._max_total_iterations
 
     def set_target_entities(self, entities: Set[str]) -> None:
         """Set target entities (functions, classes) for the task."""
@@ -1900,6 +1923,7 @@ class CompatConfig:
             )
             return
         self._tracker._max_total_iterations = value
+        self._tracker._iterations_before_raise = None
 
     @property
     def tool_budget(self) -> int:
