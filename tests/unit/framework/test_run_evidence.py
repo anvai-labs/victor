@@ -277,7 +277,18 @@ def test_an_entry_that_may_be_a_credential_or_cannot_be_stored_is_withheld(entry
 
 @pytest.mark.parametrize(
     "entry",
-    ["src/auth.py:12 no check", COMMIT, {"usage": {"total_tokens": 5}}, 3, 0.5, None, ["a", 1]],
+    [
+        "src/auth.py:12 no check",
+        "missing check when token == None",
+        "Token::new is unused",
+        "http://localhost:8080?mail=a@b.c",
+        COMMIT,
+        {"usage": {"total_tokens": 5}},
+        3,
+        0.5,
+        None,
+        ["a", 1],
+    ],
     ids=repr,
 )
 def test_an_ordinary_entry_is_saved(entry):
@@ -352,6 +363,35 @@ async def test_a_withheld_entry_the_caller_supplies_is_not_missing(seed):
 
     assert (await run.turn(_found(bugs=found)))[0] == "COMPLETE"
     assert (await run.turn())[0] == "COMPLETE"
+
+
+async def test_a_value_a_tool_changed_is_not_replaced_by_the_callers():
+    """The caller's old value could make an unfinished run look finished."""
+
+    def healthy(loop, state):
+        checks = state.get("health_checks") or {}
+        return _done(loop, state) if checks and all(checks.values()) else _going(loop, state)
+
+    context = {"criteria": {"health_checks": 1}, "health_checks": {"api": True}}
+    run = _Run(context, core=healthy)
+
+    assert (await run.turn(_found(health_checks={"api": False})))[0] == "CONTINUE"
+    assert (await run.turn())[0] == "CONTINUE"
+
+
+async def test_every_criterion_gets_back_what_the_caller_supplies():
+    secret = [{"password": "hunter2"}]
+    context = {"criteria": {"bugs": 2, "leaks": 2}, "bugs": secret, "leaks": secret}
+    run = _Run(context, core=_done)
+
+    assert (await run.turn(_found(bugs=["a"], leaks=["b"])))[0] == "COMPLETE"
+    assert (await run.turn())[0] == "COMPLETE"
+
+
+async def test_a_retry_count_below_zero_does_not_stop_a_save():
+    run = _Run({"low_confidence_retries": -3}, core=_unsure)
+
+    assert [(await run.turn())[0] for _ in range(2)] == ["RETRY", "RETRY"]
 
 
 async def test_saving_twice_without_a_turn_between_loses_nothing():

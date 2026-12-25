@@ -59,12 +59,13 @@ _FINGERPRINT_DOMAIN = b"victor.run.entry.v1\n"
 
 # Short values too: those are the ones a fingerprint gives away.
 _CREDENTIAL_TEXT = re.compile(
-    r"(?:passw(?:or)?d|pwd|passphrase|secret|token|api[_-]?key)[\"']?\s*[=:]\s*\S"
-    r"|://[^\s/@]*:[^\s/@]+@",
+    r"(?:passw(?:or)?d|pwd|passphrase|secret|token|api[_-]?key)[\"']?\s*(?:=(?![=>])|:(?!:))\s*\S"
+    r"|://[^\s/@?]*:[^\s/@?]+@",
     re.IGNORECASE,
 )
 # Some patterns take quadratic time on a long word, so long text is searched in pieces that
-# overlap by more than the length of any key.
+# overlap. A key longer than the overlap can be missed at a cut; one that long cannot be
+# guessed from a fingerprint.
 _PIECE, _OVERLAP = 4096, 512
 
 Fingerprint = Annotated[str, Field(pattern=r"\A[0-9a-f]{64}\z")]
@@ -150,7 +151,13 @@ def add_context(held: Any, given: Any) -> Any:
     if isinstance(held, list) and isinstance(given, list):
         return add_entries(held, given)
     if isinstance(held, dict) and isinstance(given, dict):
-        return add_fields(held, {key: value for key, value in given.items() if key not in held})
+        # A field with a saved place stays empty: a tool may have changed the caller's value.
+        lacking = {
+            key: value
+            for key, value in given.items()
+            if key not in held and fingerprint(key) not in held
+        }
+        return {**held, **lacking}
     return held
 
 
@@ -257,7 +264,8 @@ class RunEvidence(BaseModel):
         retries = state.get(RETRIES_KEY)
         return cls(
             # A criterion may have the same name, and then the value is its entries.
-            low_confidence_retries=retries if type(retries) is int else None,
+            # A caller's context can start it below zero.
+            low_confidence_retries=max(retries, 0) if type(retries) is int else None,
             tool_evidence=state.get(TOOL_EVIDENCE_KEY) is True,
             completion_marker=marker if marker and state.get(marker) is True else None,
             collected=[
