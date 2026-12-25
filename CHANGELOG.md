@@ -17,6 +17,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A chat may use more than 100 iterations. `--max-iterations 150` in an interactive chat, and
   long chats whose limit Victor raises itself for complex tasks, ended with a validation error
   before the model was called. A run now stops at the limit it was given, also above 500.
+- Whether an uncertain change of conversation stage may ask the edge model is decided once,
+  when the session starts. Changing `use_edge_model` during a session applies to the next one.
 
 ## [0.36.0] - Source candidate, 2026-12-24
 

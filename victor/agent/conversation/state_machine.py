@@ -319,6 +319,7 @@ class ConversationStateMachine:
         action_intent: Optional[Any] = None,
         transition_coordinator: Optional[Any] = None,
         llm_decision_service: Optional[Any] = None,
+        edge_model_enabled: Optional[bool] = None,
     ) -> None:
         """Initialize the state machine.
 
@@ -335,6 +336,8 @@ class ConversationStateMachine:
             transition_coordinator: Optional StageTransitionCoordinator for batching
                 tool executions and applying Phase 1 optimizations consistently.
             llm_decision_service: Optional LLM decision service for stage decisions.
+            edge_model_enabled: Whether an uncertain transition may ask the edge model.
+                ``None`` reads the ``USE_EDGE_MODEL`` flag now, once.
         """
         self.state = ConversationState()
         self._last_transition_time: float = 0.0
@@ -351,6 +354,10 @@ class ConversationStateMachine:
         self._llm_decision_service = llm_decision_service or self._resolve_llm_decision_service()
         self._action_intent = action_intent  # PHASE 2: For context-aware calibration
         self._transition_coordinator = transition_coordinator  # PHASE 16: For batching
+        # Fixed for the session: no flag is read during a run (FEP-0052).
+        self._edge_model_enabled = (
+            self._read_edge_model_flag() if edge_model_enabled is None else edge_model_enabled
+        )
 
         # Edge model decision cache — avoid repeated calls with same input
         # Key: stage_value:message_prefix → (result_stage, confidence, timestamp)
@@ -359,6 +366,16 @@ class ConversationStateMachine:
         # Sync initial state to manager if provided
         if self._state_manager:
             self._sync_state_to_manager()
+
+    @staticmethod
+    def _read_edge_model_flag() -> bool:
+        """Read USE_EDGE_MODEL; an unreadable flag counts as off."""
+        try:
+            from victor.core.feature_flags import get_feature_flag_manager, FeatureFlag
+
+            return get_feature_flag_manager().is_enabled(FeatureFlag.USE_EDGE_MODEL)
+        except Exception:
+            return False
 
     @staticmethod
     def _resolve_llm_decision_service() -> Optional[Any]:
@@ -979,15 +996,10 @@ class ConversationStateMachine:
     ) -> Tuple[Optional[ConversationStage], float]:
         """Try edge model as fallback when heuristic confidence is low.
 
-        Only called when USE_EDGE_MODEL feature flag is enabled.
-        Returns (None, 0.0) if edge model is unavailable or disabled.
+        Returns (None, 0.0) if the edge model is unavailable, or was disabled
+        when this machine was built.
         """
-        try:
-            from victor.core.feature_flags import get_feature_flag_manager, FeatureFlag
-
-            if not get_feature_flag_manager().is_enabled(FeatureFlag.USE_EDGE_MODEL):
-                return None, 0.0
-        except Exception:
+        if not self._edge_model_enabled:
             return None, 0.0
 
         return self._detect_stage_with_edge_model(
