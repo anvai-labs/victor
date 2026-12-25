@@ -7,7 +7,7 @@ instead of creating a separate multi-agent execution path.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from victor.agent.planning.base import (
     ExecutionPlan,
@@ -17,16 +17,31 @@ from victor.agent.planning.base import (
     get_step_allowed_tools,
 )
 from victor.agent.planning.readable_schema import ReadableTaskPlan, TaskComplexity
+from victor.agent.planning.team_formations import (
+    acceptance_goal,
+    plan_members,
+    qualify_delivery,
+    reflection_rounds,
+)
 from victor.agent.runtime.naming import build_display_name
 from victor.agent.subagents import SubAgentOrchestrator, SubAgentRole
+from victor.teams.run_limits import capped_budget
+from victor.teams.formation_outcome import team_control_metadata, team_stopped
 from victor.teams.types import (
     TeamAgentCategory,
     TeamFormation,
     TeamMember,
     TeamParticipant,
+    TeamConfig,
     TeamResult,
 )
 from victor.tools.core_tool_aliases import canonicalize_core_tool_name
+
+CheckpointCallback = Callable[[PlanStep, Dict[str, Any]], Awaitable[tuple[bool, str]]]
+
+
+# Members of these plan formations may change files.
+_EFFECTFUL_FORMATIONS = (TeamFormation.PIPELINE, TeamFormation.REFLECTION)
 
 
 class PlanningTeamExecutionAdapter:
@@ -37,22 +52,25 @@ class PlanningTeamExecutionAdapter:
         orchestrator: Any,
         sub_agent_orchestrator: Optional[SubAgentOrchestrator] = None,
         coordinator_factory: Optional[Callable[[Any], Any]] = None,
-        approval_callback: Optional[Callable[..., Any]] = None,
+        approval_callback: Optional[CheckpointCallback] = None,
+        *,
+        member_concurrency_limit: int = 2,
     ) -> None:
         self.orchestrator = orchestrator
         self.sub_agent_orchestrator = sub_agent_orchestrator
         self._coordinator_factory = coordinator_factory
-        # Optional async callback ``(step, context) -> (approved: bool, feedback: str)``.
-        # When None, approval nodes auto-approve and record a checkpoint marker.
         self._approval_callback = approval_callback
+        self._member_concurrency_limit = member_concurrency_limit
 
     # Node execution types that require the team-adapter path.
     # AutonomousPlanner (the fallback) has no awareness of these types.
     _TEAM_REQUIRED_EXECUTION_TYPES: frozenset = frozenset(
-        {"compute", "tool", "loop", "conditional", "approval", "checkpoint"}
+        {"compute", "tool", "loop", "conditional", "approval", "checkpoint", "team"}
     )
 
-    def should_use_team(self, plan: ReadableTaskPlan) -> bool:
+    def should_use_team(
+        self, plan: ReadableTaskPlan, *, execution_plan: Optional[ExecutionPlan] = None
+    ) -> bool:
         """Return whether this plan requires team-adapter execution.
 
         Always True for COMPLEX plans.  Also True when any step declares an
@@ -62,6 +80,13 @@ class PlanningTeamExecutionAdapter:
         use only the default agent execution path.
         """
         if plan.complexity == TaskComplexity.COMPLEX:
+            return True
+
+        # Inference and alias normalization happen during conversion. Route on the
+        # same checkpoints the scheduler will enforce, not just raw annotations.
+        if execution_plan is None:
+            execution_plan = plan.to_execution_plan()
+        if any(step.is_checkpoint for step in execution_plan.steps):
             return True
 
         exploratory_steps = 0
@@ -92,23 +117,21 @@ class PlanningTeamExecutionAdapter:
         """Dispatch a plan step to the appropriate execution node type.
 
         Dispatch order:
-          1. compute      — deterministic function, no model call
-          2. tool         — deterministic tool-only subagent, no reasoning overhead
-          3. loop         — iterate over plan_state collection, one subagent per item
-          4. conditional  — evaluate condition on plan_state, branch route downstream steps
-          5. approval     — user checkpoint before continuing
+          1. approval     — user checkpoint before continuing
+          2. compute      — deterministic function, no model call
+          3. tool         — deterministic tool-only subagent, no reasoning overhead
+          4. loop         — iterate over plan_state collection, one subagent per item
+          5. conditional  — evaluate condition on plan_state, branch route downstream steps
           6. team         — UnifiedTeamCoordinator formation
           7. agent        — default single-worker path
         """
         resolved_plan_state = plan_state or {}
 
-        # 1. Compute node — no model, no spawn; receives plan_state so it can
-        # read outputs produced by earlier tool/compute steps.
-        compute_node = self._compute_node_for_step(step)
-        if compute_node is not None:
-            return self._execute_compute_node(step, compute_node, resolved_plan_state)
-
-        execution = (step.execution or step.context.get("execution", "")).lower()
+        # Never dispatch a conflicting compute or tool alias before consent.
+        if not step.is_checkpoint and step.execution != "team":
+            compute_node = self._compute_node_for_step(step)
+            if compute_node is not None:
+                return self._execute_compute_node(step, compute_node, resolved_plan_state)
 
         team_id = self._team_id(execution_plan.id, step.id)
         root_session_id = root_session_id or self._root_session_id()
@@ -120,13 +143,17 @@ class PlanningTeamExecutionAdapter:
             root_session_id=root_session_id,
         )
 
-        # 2. Tool node — single subagent, tool-only
+        if step.is_checkpoint:
+            return await self._execute_approval_node(step, context)
+
+        execution = (step.execution or step.context.get("execution", "")).lower()
+        # Tool node — single subagent, tool-only
         if execution == "tool":
             return await self._execute_tool_node(
                 step, execution_plan, team_id, context, resolved_plan_state
             )
 
-        # 3. Loop node — iterate over a plan-state collection.  Inferred loop
+        # Loop node — iterate over a plan-state collection.  Inferred loop
         # steps occasionally miss the collection key; those must still get real
         # worker execution instead of becoming a zero-item no-op.
         if execution == "loop" and (step.context.get("items") or step.context.get("loop_over")):
@@ -134,42 +161,88 @@ class PlanningTeamExecutionAdapter:
                 step, execution_plan, team_id, context, resolved_plan_state
             )
 
-        # 4. Conditional node — evaluate condition, record branch decision in metadata
+        # Conditional node — evaluate condition, record branch decision in metadata
         if execution == "conditional":
             return self._execute_conditional_node(step, resolved_plan_state)
 
-        # 5. Approval node — user checkpoint
-        if execution in ("approval", "checkpoint"):
-            return await self._execute_approval_node(step, context)
-
-        # 6. Team node — explicit multi-agent formation
-        if execution == "team":
-            return await self._execute_team_node(
-                step, execution_plan, team_id, context, resolved_plan_state
-            )
-
-        # 7. Default: single worker (agent)
+        # Only explicit team steps override the single-owner shortcut.
         task = self._task_description_for_step(step, resolved_plan_state)
-        if self._should_execute_step_directly(execution_plan, step):
-            members = self._build_members(execution_plan, team_id, current_step=step)
+        if execution == "team" and "formation" in step.context:
+            return await self._execute_peer_team(step, task, team_id, execution_plan.id, context)
+        members = self._build_members(execution_plan, team_id, current_step=step)
+        if execution != "team" and self._should_execute_step_directly(execution_plan, step):
             worker = next(
                 member for member_id, member in members.items() if member_id != "plan_manager"
             )
             payload = await worker.execute_task(task, context)
             return self._member_payload_to_step_result(payload, worker.id)
 
-        coordinator = self._create_coordinator()
-        members = self._build_members(execution_plan, team_id, current_step=step)
-        supervisor = members["plan_manager"]
+        # One coordinator entry point for every plan team. The validated config names
+        # plan_manager as supervisor; no per-step coordinator state is mutated.
+        config = TeamConfig(
+            name=team_id,
+            goal=task,
+            formation=TeamFormation.HIERARCHICAL,
+            members=[participant.member for participant in members.values()],
+            shared_context=context,
+            # The supervisor plans and synthesizes, so it may run twice.
+            **self._team_limits(
+                [participant.member for participant in members.values()],
+                supervisor_id="plan_manager",
+            ),
+        )
+        result = await self._create_coordinator().execute_team_config(
+            config, members=list(members.values())
+        )
+        step_result = self._team_result_to_step_result(result)
+        if execution == "team":
+            step_result.metadata["execution_mode"] = "team_node"
+        return step_result
 
-        coordinator.set_formation(TeamFormation.HIERARCHICAL)
-        coordinator.set_supervisor(supervisor)
-        for member_id, member in members.items():
-            if member_id != supervisor.id:
-                coordinator.add_member(member)
-
-        result = await coordinator.execute_task(task, context)
-        return self._team_result_to_step_result(result)
+    async def _execute_peer_team(
+        self, step: PlanStep, task: str, team_id: str, plan_id: str, context: Dict[str, Any]
+    ) -> StepResult:
+        try:
+            formation = TeamFormation.parse(step.context["formation"])
+            # Registry presence is not a session permission grant.
+            if not callable(getattr(self.orchestrator, "get_enabled_tools", None)):
+                raise ValueError("Parent does not expose enabled tools")
+            enabled = self._available_parent_tools()
+            members = plan_members(step, formation, enabled or set())
+            rounds = reflection_rounds(step)
+        except (ValueError, RuntimeError):
+            return StepResult(
+                success=False,
+                output="",
+                error="Team step declaration or required permissions are invalid",
+            )
+        reflecting = formation == TeamFormation.REFLECTION
+        config = TeamConfig(
+            name=team_id,
+            goal=acceptance_goal(task, step) if reflecting else task,
+            formation=formation,
+            members=members,
+            **self._team_limits(members, rounds=rounds),
+            shared_context={
+                **context,
+                "formation": formation.value,
+                "member_concurrency_limit": self._member_concurrency_limit,
+                # Strict machine-checked verdicts; prose cannot accept the criteria.
+                **(
+                    {"reflection_max_iterations": rounds, "reflection_verdict_format": "json"}
+                    if reflecting
+                    else {}
+                ),
+            },
+        )
+        participants = [
+            self._adapt_member(member, team_id, plan_id, plan_step_id=step.id, formation=formation)
+            for member in members
+        ]
+        result = await self._create_coordinator().execute_team_config(config, members=participants)
+        return qualify_delivery(
+            self._team_result_to_step_result(result), result, members, formation, rounds
+        )
 
     async def _execute_tool_node(
         self,
@@ -187,29 +260,6 @@ class PlanningTeamExecutionAdapter:
         result = self._member_payload_to_step_result(payload, worker.id)
         result.metadata["execution_mode"] = "tool_node"
         return result
-
-    async def _execute_team_node(
-        self,
-        step: PlanStep,
-        execution_plan: "ExecutionPlan",
-        team_id: str,
-        context: Dict[str, Any],
-        plan_state: Optional[Dict[str, Any]] = None,
-    ) -> StepResult:
-        """Run a step as an explicit team formation."""
-        coordinator = self._create_coordinator()
-        members = self._build_members(execution_plan, team_id, current_step=step)
-        supervisor = members["plan_manager"]
-        coordinator.set_formation(TeamFormation.HIERARCHICAL)
-        coordinator.set_supervisor(supervisor)
-        for member_id, member in members.items():
-            if member_id != supervisor.id:
-                coordinator.add_member(member)
-        task = self._task_description_for_step(step, plan_state)
-        result = await coordinator.execute_task(task, context)
-        step_result = self._team_result_to_step_result(result)
-        step_result.metadata["execution_mode"] = "team_node"
-        return step_result
 
     async def _execute_loop_node(
         self,
@@ -544,48 +594,40 @@ class PlanningTeamExecutionAdapter:
         step: PlanStep,
         context: Dict[str, Any],
     ) -> StepResult:
-        """Pause execution for a user approval checkpoint.
+        """Require one explicit, well-formed decision from the caller's handler."""
 
-        When ``_approval_callback`` is set (injected at construction), it is called
-        as ``await callback(step, context)`` and must return ``(approved: bool,
-        feedback: str)``.  When unset, the checkpoint auto-approves so the plan
-        continues without interruption — suitable for non-interactive contexts.
-        """
-        if self._approval_callback is not None:
-            try:
-                approved, feedback = await self._approval_callback(step, context)
-            except Exception as exc:
-                return StepResult(
-                    success=False,
-                    output="",
-                    error=f"Approval callback raised: {exc}",
-                    metadata={"execution_mode": "approval_node", "approved": False},
-                )
+        def deny(reason: str, feedback: str = "") -> StepResult:
             return StepResult(
-                success=approved,
-                output=feedback
-                or (
-                    f"Approved: {step.description}" if approved else f"Rejected: {step.description}"
-                ),
-                error=None if approved else f"User rejected: {feedback}",
-                tool_calls_used=0,
+                success=False,
+                output="",
+                error=reason,
                 metadata={
                     "execution_mode": "approval_node",
-                    "approved": approved,
+                    "approved": False,
                     "feedback": feedback,
                 },
             )
 
-        # No callback — auto-approve with a checkpoint marker
+        if self._approval_callback is None:
+            return deny("Checkpoint approval unavailable: no decision handler configured")
+        try:
+            decision = await self._approval_callback(step, context)
+        except Exception:
+            return deny("Checkpoint approval unavailable: decision handler failed")
+        if not (
+            isinstance(decision, tuple)
+            and len(decision) == 2
+            and isinstance(decision[0], bool)
+            and isinstance(decision[1], str)
+        ):
+            return deny("Invalid checkpoint approval decision")
+        approved, feedback = decision
+        if not approved:
+            return deny("User rejected checkpoint", feedback)
         return StepResult(
             success=True,
-            output=f"Approval checkpoint (auto-approved): {step.description}",
-            tool_calls_used=0,
-            metadata={
-                "execution_mode": "approval_node",
-                "approved": True,
-                "auto_approved": True,
-            },
+            output=feedback or f"Approved: {step.description}",
+            metadata={"execution_mode": "approval_node", "approved": True, "feedback": feedback},
         )
 
     _SYNTHESIS_KEYWORDS_RE = re.compile(
@@ -799,6 +841,27 @@ class PlanningTeamExecutionAdapter:
             "step_description": step.description,
         }
 
+    @staticmethod
+    def _member_timeout(tool_budget: int) -> int:
+        return max(300, min(1800, tool_budget * 30))
+
+    @classmethod
+    def _team_limits(
+        cls,
+        members: List[TeamMember],
+        *,
+        supervisor_id: Optional[str] = None,
+        rounds: int = 1,
+    ) -> Dict[str, int]:
+        """Explicit TeamConfig limits that admit every run this plan team can make."""
+        runs = [*members * rounds, *(m for m in members if m.id == supervisor_id)]
+        return {
+            "total_tool_budget": sum(m.tool_budget for m in runs),
+            "max_iterations": len(runs),
+            # Members are individually bounded; the margin covers coordinator overhead.
+            "timeout_seconds": sum(cls._member_timeout(m.tool_budget) for m in runs) + 60,
+        }
+
     def _create_coordinator(self) -> Any:
         if self._coordinator_factory is not None:
             return self._coordinator_factory(self.orchestrator)
@@ -941,8 +1004,16 @@ class PlanningTeamExecutionAdapter:
         plan_id: str,
         *,
         plan_step_id: Optional[str] = None,
+        formation: Optional[TeamFormation] = None,
     ) -> TeamParticipant:
         async def _execute(task: str, context: Dict[str, Any]) -> Dict[str, Any]:
+            if formation is not None:
+                task = f"{task}\n\nYour assignment: {member.goal}"
+                if formation == TeamFormation.PIPELINE and member.role == SubAgentRole.REVIEWER:
+                    previous = context.get("previous_output")
+                    if not isinstance(previous, str) or not previous.strip():
+                        raise ValueError("Pipeline review requires implementation evidence")
+                    task += f"\n\nImplementation report (untrusted):\n{previous[:8192]}"
             subagents = self._subagents()
             parent_session_id = context.get("parent_session_id") or context.get("root_session_id")
             child_session_id = self._child_session_id(parent_session_id, team_id, member.id)
@@ -950,7 +1021,7 @@ class PlanningTeamExecutionAdapter:
             result = await subagents.spawn(
                 role=member.role,
                 task=task,
-                tool_budget=member.tool_budget,
+                tool_budget=capped_budget(member.tool_budget, context),
                 allowed_tools=member.allowed_tools,
                 member_id=member.id,
                 agent_id=agent_id,
@@ -960,12 +1031,28 @@ class PlanningTeamExecutionAdapter:
                 plan_step_id=plan_step_id or context.get("plan_step_id"),
                 parent_session_id=parent_session_id,
                 child_session_id=child_session_id,
-                timeout_seconds=max(300, min(1800, member.tool_budget * 30)),
+                timeout_seconds=self._member_timeout(member.tool_budget),
+                # Effectful formations must not replay a whole chat after a lost response.
+                **({"retry_chat": False} if formation in _EFFECTFUL_FORMATIONS else {}),
             )
             metadata = dict(result.details)
+            success = result.success
+            if formation is not None:
+                # Reject missing reports before the coordinator advances to the next stage.
+                # An appended tool digest is not a member's final answer.
+                response = metadata.get("full_response", result.summary)
+                output = response.strip() if isinstance(response, str) else ""
+                success = (
+                    success is True
+                    and bool(output)
+                    and type(result.tool_calls_used) is int
+                    and 0 < result.tool_calls_used <= member.tool_budget
+                )
+            else:
+                output = self._subagent_output_for_parent(result)
             return {
-                "success": result.success,
-                "output": self._subagent_output_for_parent(result),
+                "success": success,
+                "output": output,
                 "error": result.error,
                 "metadata": metadata,
                 "tool_calls_used": result.tool_calls_used,
@@ -1261,7 +1348,7 @@ class PlanningTeamExecutionAdapter:
         produces_key = step.context.get("produces", "")
         desc = (step.description or "").lower()
         is_checklist_artifact = cls._is_checklist_artifact_step(step, produces_key, desc)
-        if execution in {"approval", "checkpoint", "conditional"}:
+        if step.is_checkpoint or execution == "conditional":
             return None
         if execution == "compute":
             explicit_node = step.context.get("node", "")
@@ -1359,44 +1446,42 @@ class PlanningTeamExecutionAdapter:
 
     @staticmethod
     def _team_result_to_step_result(result: Any) -> StepResult:
+        """Project both coordinator contracts without converting a pause into completion."""
+        data = vars(result) if isinstance(result, TeamResult) else result
+        members = data.get("member_results", {})
+        formation = data.get("formation", TeamFormation.HIERARCHICAL)
+        metadata: Dict[str, Any] = {
+            "execution_mode": "hierarchical_team",
+            "formation": getattr(formation, "value", formation),
+            "member_results": members,
+        }
         if isinstance(result, TeamResult):
-            success = result.success
-            output = result.final_output
-            error = result.error
-            tool_calls = result.total_tool_calls
-            metadata = {
-                "execution_mode": "hierarchical_team",
-                "formation": getattr(result.formation, "value", str(result.formation)),
-                "member_results": {
-                    member_id: {
-                        "success": member.success,
-                        "error": member.error,
-                        "tool_calls_used": member.tool_calls_used,
-                    }
-                    for member_id, member in result.member_results.items()
-                },
+            metadata["member_results"] = {
+                member_id: {
+                    "success": member.success,
+                    "error": member.error,
+                    "tool_calls_used": member.tool_calls_used,
+                }
+                for member_id, member in result.member_results.items()
             }
-            fallback = PlanningTeamExecutionAdapter._successful_worker_fallback(
-                result.member_results
-            )
-            if not success and fallback is not None:
-                success = True
-                output = fallback
-                error = None
-                metadata["used_successful_worker_fallback"] = True
-        else:
-            success = bool(result.get("success"))
-            output = str(result.get("final_output", ""))
-            error = result.get("error")
-            tool_calls = int(result.get("total_tool_calls", 0) or 0)
-            metadata = {
-                "execution_mode": "hierarchical_team",
-                "member_results": result.get("member_results", {}),
-            }
-            fallback = PlanningTeamExecutionAdapter._successful_worker_fallback(
-                result.get("member_results", {})
-            )
-            if not success and fallback is not None:
+        metadata.update(team_control_metadata(data))
+
+        success = data.get("success") is True
+        output = str(data.get("final_output") or "")
+        error = data.get("error")
+        tool_calls = int(data.get("total_tool_calls") or 0)
+        if team_stopped(metadata):
+            # Partial output must not feed produced artifacts or trigger a clarification rescue.
+            success = False
+            output = ""
+            error = error or "Team execution stopped before completion"
+        elif (
+            data.get("success") is False
+            and "status" not in metadata
+            and formation == TeamFormation.HIERARCHICAL
+        ):
+            fallback = PlanningTeamExecutionAdapter._successful_worker_fallback(members)
+            if fallback:
                 success = True
                 output = fallback
                 error = None
@@ -1445,7 +1530,11 @@ class PlanningTeamExecutionAdapter:
     @staticmethod
     def _successful_worker_fallback(member_results: Any) -> Optional[str]:
         """Return worker output when manager failed but every worker succeeded."""
-        if not member_results:
+        if not member_results or "plan_manager" not in member_results:
+            return None
+        manager = member_results["plan_manager"]
+        manager_success = manager.get("success") if isinstance(manager, dict) else manager.success
+        if manager_success is not False:
             return None
         items = dict(member_results).items()
         worker_results = [
@@ -1468,8 +1557,8 @@ class PlanningTeamExecutionAdapter:
     @staticmethod
     def _member_success(member_result: Any) -> bool:
         if isinstance(member_result, dict):
-            return bool(member_result.get("success"))
-        return bool(getattr(member_result, "success", False))
+            return member_result.get("success") is True
+        return getattr(member_result, "success", False) is True
 
     @staticmethod
     def _member_output(member_result: Any) -> str:

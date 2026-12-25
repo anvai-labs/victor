@@ -30,16 +30,36 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+    TypeVar,
+)
 
-from victor.agent.action_authorizer import ActionIntent
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_serializer
+
+from victor.agent.search_novelty import (
+    Count,
+    NoveltyConfig,
+    NoveltyHistory,
+    SearchNoveltyTracker,
+    synthesize_nudge_message,
+)
 from victor.core.loop_thresholds import DEFAULT_BLOCKED_CONSECUTIVE_THRESHOLD
 from victor.tools.tool_names import get_canonical_name
 
 if TYPE_CHECKING:
-    from victor.agent.search_novelty import SearchNoveltyTracker
+    from victor.agent.action_authorizer import ActionIntent
 
 logger = logging.getLogger(__name__)
 
@@ -104,13 +124,63 @@ class SpinState(Enum):
     TERMINATED = "terminated"  # Limit exceeded
 
 
-@dataclass
-class SpinDetector:
+class _History(BaseModel):
+    """Base of the plain data a detector remembers between turns."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+_H = TypeVar("_H", bound=_History)
+
+
+def _remembered(detector: BaseModel, history: type[_H]) -> _H:
+    """Copy what ``detector`` remembers into plain data."""
+    return history(**{name: getattr(detector, name) for name in history.model_fields})
+
+
+def _is_write(intent: Any) -> bool:
+    """Whether ``intent`` allows edits.
+
+    ``intent`` is the runtime's ``ActionIntent``, compared by its value so that this module
+    does not import the runtime: a saved observation carries the value alone.
+    """
+    return getattr(intent, "value", intent) == "write_allowed"
+
+
+def _remind(detector: BaseModel, history: type[BaseModel], remembered: BaseModel) -> None:
+    """Make ``detector`` remember exactly ``remembered``. Its thresholds are left alone.
+
+    ``history`` names the fields to copy. ``remembered`` may itself be a detector, whose
+    thresholds must not come along.
+    """
+    copy = remembered.model_copy(deep=True)
+    for name in history.model_fields:
+        setattr(detector, name, getattr(copy, name))
+
+
+class SpinHistory(_History):
+    """What :class:`SpinDetector` remembers between turns."""
+
+    consecutive_no_tool_turns: Count = 0
+    consecutive_all_blocked: Count = 0
+    consecutive_read_only_turns: Count = 0
+    total_tool_calls: Count = 0
+    has_used_code_search: StrictBool = False
+    turn_signatures: List[Set[str]] = Field(default_factory=list)
+    repetition_count: Count = 0
+
+    @field_serializer("turn_signatures", when_used="json")
+    def _in_a_fixed_order(self, turns: List[Set[str]]) -> List[List[str]]:
+        return [sorted(signatures) for signatures in turns]
+
+
+class SpinDetector(SpinHistory):
     """Detects stuck/blocked agent loops.
 
     Tracks consecutive turns without tool calls and consecutive turns
     where all tool calls are blocked by dedup. Also tracks repetitive
-    tool calls across turns to break loops.
+    tool calls across turns to break loops. What it remembers is the
+    :class:`SpinHistory` it is built on; the other two fields are thresholds.
 
     Example:
         detector = SpinDetector()
@@ -122,19 +192,10 @@ class SpinDetector:
                 break
     """
 
-    consecutive_no_tool_turns: int = 0
-    consecutive_all_blocked: int = 0
-    consecutive_read_only_turns: int = 0
-    total_tool_calls: int = 0
-    has_used_code_search: bool = False
-
-    # Repetition tracking
-    _turn_signatures: List[Set[str]] = field(default_factory=list)
-    _repetition_count: int = 0
     REPETITION_THRESHOLD: int = 3  # kept for backward compat; config takes precedence
 
     # Configurable thresholds (defaults reproduce legacy behavior)
-    config: SpinDetectorConfig = field(default_factory=SpinDetectorConfig)
+    config: SpinDetectorConfig = Field(default_factory=SpinDetectorConfig)
 
     @property
     def state(self) -> SpinState:
@@ -143,7 +204,7 @@ class SpinDetector:
             return SpinState.TERMINATED
         if self.consecutive_no_tool_turns >= self.config.max_no_tool_turns:
             return SpinState.TERMINATED
-        if self._repetition_count >= self.config.repetition_threshold - 1:
+        if self.repetition_count >= self.config.repetition_threshold - 1:
             return SpinState.TERMINATED
         if self.consecutive_all_blocked >= 2:
             return SpinState.BLOCKED
@@ -192,21 +253,23 @@ class SpinDetector:
 
             # Check for repetition across turns
             if tool_signatures:
+                # A set of our own: callers may pass any container and keep using it.
+                signatures = set(tool_signatures)
                 # Compare with previous turns
                 is_repetitive = False
-                for prev_signatures in self._turn_signatures[-2:]:  # Check last 2 turns
-                    if tool_signatures == prev_signatures:
+                for prev_signatures in self.turn_signatures[-2:]:  # Check last 2 turns
+                    if signatures == prev_signatures:
                         is_repetitive = True
                         break
 
                 if is_repetitive:
-                    self._repetition_count += 1
+                    self.repetition_count += 1
                 else:
-                    self._repetition_count = 0
+                    self.repetition_count = 0
 
-                self._turn_signatures.append(tool_signatures)
-                if len(self._turn_signatures) > 10:
-                    self._turn_signatures.pop(0)
+                self.turn_signatures.append(signatures)
+                if len(self.turn_signatures) > 10:
+                    self.turn_signatures.pop(0)
         else:
             self.consecutive_no_tool_turns += 1
 
@@ -219,8 +282,8 @@ class SpinDetector:
         self.consecutive_read_only_turns = 0
         self.total_tool_calls = 0
         self.has_used_code_search = False
-        self._turn_signatures.clear()
-        self._repetition_count = 0
+        self.turn_signatures.clear()
+        self.repetition_count = 0
 
 
 # ============================================================================
@@ -275,6 +338,11 @@ class NudgePolicy:
     def __init__(self, config: Optional[SpinDetectorConfig] = None) -> None:
         self._config = config or SpinDetectorConfig()
 
+    @property
+    def config(self) -> SpinDetectorConfig:
+        """The thresholds this policy reads."""
+        return self._config
+
     def evaluate(
         self,
         detector: SpinDetector,
@@ -294,7 +362,7 @@ class NudgePolicy:
             NudgeDecision with nudge type and message
         """
         state = detector.state
-        write_task = intent is ActionIntent.WRITE_ALLOWED
+        write_task = _is_write(intent)
         tool_examples = (
             "read, edit, write, shell, code_search" if write_task else "read, code_search"
         )
@@ -391,7 +459,7 @@ class NudgePolicy:
             remaining = max_iterations - iteration
             guidance = (
                 "Make your edits NOW."
-                if intent is ActionIntent.WRITE_ALLOWED
+                if _is_write(intent)
                 else "Conclude from available evidence within the original request."
             )
             return NudgeDecision(
@@ -521,6 +589,38 @@ class FulfillmentCriteriaBuilder:
         self._doc_files.clear()
         self._errors.clear()
 
+    def snapshot(self) -> CriteriaBuilderHistory:
+        """Copy what the builder has collected, as plain data."""
+        return CriteriaBuilderHistory(
+            written_files=list(self._written_files),
+            edited_files=list(self._edited_files),
+            test_files=list(self._test_files),
+            doc_files=list(self._doc_files),
+            errors=list(self._errors),
+        )
+
+    def restore(self, history: CriteriaBuilderHistory) -> None:
+        """Forget what was collected and hold ``history`` instead."""
+        remembered = CriteriaBuilderHistory.model_validate(history)
+        self._written_files[:] = remembered.written_files
+        self._edited_files[:] = remembered.edited_files
+        self._test_files[:] = remembered.test_files
+        self._doc_files[:] = remembered.doc_files
+        self._errors[:] = remembered.errors
+
+
+class CriteriaBuilderHistory(_History):
+    """What :class:`FulfillmentCriteriaBuilder` remembers between turns.
+
+    File names and tool errors are kept word for word, so they may include secrets.
+    """
+
+    written_files: List[str] = Field(default_factory=list)
+    edited_files: List[str] = Field(default_factory=list)
+    test_files: List[str] = Field(default_factory=list)
+    doc_files: List[str] = Field(default_factory=list)
+    errors: List[str] = Field(default_factory=list)
+
 
 # =============================================================================
 # Shared per-turn evaluation: content-repetition, plateau, and the controller
@@ -555,7 +655,15 @@ def evaluate_overlap_repetition(overlap: float, repetition_count: int) -> Tuple[
 _TERMINAL_REPETITION_ACTIONS = frozenset({"exact_repeat", "near_duplicate", "high_overlap"})
 
 
-class ContentRepetitionDetector:
+class RepetitionHistory(_History):
+    """What :class:`ContentRepetitionDetector` remembers between turns."""
+
+    content_hashes: List[str] = Field(default_factory=list)
+    repetition_count: Count = 0
+    previous_content: str = ""
+
+
+class ContentRepetitionDetector(RepetitionHistory):
     """Detect a narration/output spin from consecutive assistant content.
 
     Canonical implementation (previously copy-pasted into both loops, with the headless
@@ -566,12 +674,8 @@ class ContentRepetitionDetector:
     repetition stop to failure; a repeated answer is not proof of completion.
     """
 
-    def __init__(self, min_content_len: int = 20, history: int = 5) -> None:
-        self._min_content_len = min_content_len
-        self._history = history
-        self._content_hashes: List[str] = []
-        self._repetition_count = 0
-        self._prev_full_content = ""
+    min_content_len: int = 20
+    history: int = 5
 
     def record(self, content: Optional[str]) -> str:
         """Record one turn's content; return a repetition action.
@@ -580,43 +684,39 @@ class ContentRepetitionDetector:
         (see :data:`_TERMINAL_REPETITION_ACTIONS`); ``"accumulating"`` / ``"hold"`` /
         ``"reset"`` / ``"none"`` are non-terminal.
         """
-        if not content or len(content.strip()) <= self._min_content_len:
+        if not content or len(content.strip()) <= self.min_content_len:
             return "none"
 
         normalized = re.sub(r"\s+", " ", content.strip().lower())
         content_hash = hashlib.md5(normalized.encode(), usedforsecurity=False).hexdigest()
-        self._content_hashes.append(content_hash)
-        if len(self._content_hashes) > self._history:
-            self._content_hashes.pop(0)
+        self.content_hashes.append(content_hash)
+        if len(self.content_hashes) > self.history:
+            self.content_hashes.pop(0)
 
         # Exact repeat: the same content three turns running.
-        if len(self._content_hashes) >= 3 and len(set(self._content_hashes[-3:])) == 1:
-            self._repetition_count += 1
+        if len(self.content_hashes) >= 3 and len(set(self.content_hashes[-3:])) == 1:
+            self.repetition_count += 1
             return "exact_repeat"
 
         action = "none"
-        if self._prev_full_content and len(self._prev_full_content) > 50:
-            prev_words = set(re.sub(r"\s+", " ", self._prev_full_content.strip().lower()).split())
+        if self.previous_content and len(self.previous_content) > 50:
+            prev_words = set(re.sub(r"\s+", " ", self.previous_content.strip().lower()).split())
             curr_words = set(normalized.split())
             if prev_words and curr_words:
                 overlap = len(prev_words & curr_words) / len(prev_words | curr_words)
-                self._repetition_count, action = evaluate_overlap_repetition(
-                    overlap, self._repetition_count
+                self.repetition_count, action = evaluate_overlap_repetition(
+                    overlap, self.repetition_count
                 )
         else:
-            self._repetition_count = 0
+            self.repetition_count = 0
 
-        self._prev_full_content = content
+        self.previous_content = content
         return action
 
-    @property
-    def repetition_count(self) -> int:
-        return self._repetition_count
-
     def reset(self) -> None:
-        self._content_hashes.clear()
-        self._repetition_count = 0
-        self._prev_full_content = ""
+        self.content_hashes = []
+        self.repetition_count = 0
+        self.previous_content = ""
 
 
 @dataclass
@@ -629,7 +729,16 @@ class PlateauResult:
     recent_scores: List[float] = field(default_factory=list)
 
 
-class PlateauDetector:
+class PlateauHistory(_History):
+    """What :class:`PlateauDetector` remembers between turns: one score per turn."""
+
+    # A score JSON cannot carry (NaN or infinity) is refused when the state is saved.
+    scores: List[Annotated[float, Field(strict=True, allow_inf_nan=False)]] = Field(
+        default_factory=list
+    )
+
+
+class PlateauDetector(PlateauHistory):
     """Detect a progress plateau from a productivity-weighted score history.
 
     Canonical implementation using the streaming loop's formula (more informative than the
@@ -639,19 +748,17 @@ class PlateauDetector:
     (productive_count == 0) — real work (read → search → edit) flattens the score legitimately.
     """
 
-    def __init__(self, window: int = 3, tolerance: float = 0.05, ceiling: float = 0.8) -> None:
-        self._window = window
-        self._tolerance = tolerance
-        self._ceiling = ceiling
-        self._scores: List[float] = []
+    window: int = 3
+    tolerance: float = 0.05
+    ceiling: float = 0.8
 
     def record(self, productive_count: int, content_len: int) -> PlateauResult:
         score = min(1.0, (productive_count * 0.3 + min(content_len / 2000, 0.7)))
-        self._scores.append(score)
-        if len(self._scores) < self._window:
-            return PlateauResult(score=score, recent_scores=list(self._scores))
-        recent = self._scores[-self._window :]
-        is_plateau = (max(recent) - min(recent) < self._tolerance) and recent[-1] < self._ceiling
+        self.scores.append(score)
+        if len(self.scores) < self.window:
+            return PlateauResult(score=score, recent_scores=list(self.scores))
+        recent = self.scores[-self.window :]
+        is_plateau = (max(recent) - min(recent) < self.tolerance) and recent[-1] < self.ceiling
         # Productive turns flatten the score legitimately — don't nudge those.
         should_nudge = is_plateau and productive_count == 0
         return PlateauResult(
@@ -661,12 +768,44 @@ class PlateauDetector:
             recent_scores=recent,
         )
 
-    @property
-    def scores(self) -> List[float]:
-        return self._scores
-
     def reset(self) -> None:
-        self._scores.clear()
+        self.scores = []
+
+
+TURN_STATE_SCHEMA_VERSION: Literal["victor.turn.state.v1"] = "victor.turn.state.v1"
+
+
+class TurnState(_History):
+    """Everything the per-turn decision remembers about a run, as plain versioned data.
+
+    A decision depends only on this, the turn's observation and the thresholds.
+    :meth:`TurnEvaluationController.snapshot` and :meth:`TurnEvaluationController.restore`
+    move it in and out of a controller, so a run continued later, or in another process,
+    decides the same way. Every part is required: a missing version or section is refused
+    rather than read as an empty memory.
+
+    It holds the previous answer and recent tool arguments word for word, which may include
+    secrets. Filter it before writing it anywhere a turn record would be filtered.
+    """
+
+    schema_version: Literal["victor.turn.state.v1"]
+    spin: SpinHistory
+    content_repetition: RepetitionHistory
+    plateau: PlateauHistory
+    search_novelty: NoveltyHistory
+    best_content_len: Count
+
+    @classmethod
+    def empty(cls) -> TurnState:
+        """The memory of a run that has not started."""
+        return cls(
+            schema_version=TURN_STATE_SCHEMA_VERSION,
+            spin=SpinHistory(),
+            content_repetition=RepetitionHistory(),
+            plateau=PlateauHistory(),
+            search_novelty=NoveltyHistory(),
+            best_content_len=0,
+        )
 
 
 @dataclass(frozen=True)
@@ -707,7 +846,8 @@ class TurnDecision:
     stop_reason: Optional[str] = None
     stop_message: Optional[str] = None
     nudge_message: Optional[str] = None
-    nudge_role: str = "system"
+    # Never "system": some providers let a later system message replace the root prompt.
+    nudge_role: str = "user"
     nudge_kind: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
 
@@ -717,11 +857,50 @@ _REPETITION_STOP_MESSAGE = (
 )
 
 
+@dataclass(frozen=True)
+class TurnNote:
+    """Something a decision noticed that is worth a log line.
+
+    The decision only reports it; the caller decides whether and where to log it, so a
+    decision made by the shared core needs no logger. ``values`` are the numbers and names
+    the message is about.
+    """
+
+    kind: str
+    values: Tuple[Any, ...] = ()
+
+
+# How each kind of note is logged: its level and its message, for the values in order.
+_NOTE_LOGS: Dict[str, Tuple[int, str]] = {
+    "content_repetition_stop": (
+        logging.WARNING,
+        "[content-repetition] action=%s (consecutive=%s, content_len=%s) — stopping.",
+    ),
+    "search_saturated": (
+        logging.INFO,
+        "[search-novelty] %d consecutive low-novelty searches (ratio=%.2f) — "
+        "requesting convergence stop.",
+    ),
+    "fulfilled": (
+        logging.INFO,
+        "[fulfillment] answer produced (%d chars) + %d findings + low-novelty search "
+        "— finalizing.",
+    ),
+}
+
+
+def note_log_line(note: TurnNote) -> Tuple[int, str]:
+    """The level and the message a note is logged with."""
+    level, template = _NOTE_LOGS[note.kind]
+    return level, template % note.values
+
+
 class TurnEvaluationController:
     """One per-turn decision point shared by the headless and streaming loops.
 
     Composes the already-shared guards (:class:`SpinDetector`, :class:`NudgePolicy`) with the
-    :class:`ContentRepetitionDetector`, :class:`PlateauDetector` and search novelty.
+    :class:`ContentRepetitionDetector`, :class:`PlateauDetector` and search novelty. What it
+    remembers is plain data (:class:`TurnState`); see ``snapshot`` and ``restore``.
     Both AgenticLoop modes feed one :class:`TurnObservation` and apply the stop verdict.
     Turn execution stays loop-local; the loop dispatches the selected nudge after its
     terminal gates without re-evaluating this policy.
@@ -733,7 +912,7 @@ class TurnEvaluationController:
         nudge_policy: Optional[NudgePolicy] = None,
         content_repetition: Optional[ContentRepetitionDetector] = None,
         plateau: Optional[PlateauDetector] = None,
-        search_novelty: Optional["SearchNoveltyTracker"] = None,
+        search_novelty: Optional[SearchNoveltyTracker] = None,
         *,
         enable_budget_warning: bool = True,
         enable_plateau_nudge: bool = True,
@@ -744,8 +923,6 @@ class TurnEvaluationController:
         fulfillment_min_findings: int = 3,
         min_iterations_before_fulfillment: int = 4,
     ) -> None:
-        from victor.agent.search_novelty import SearchNoveltyTracker
-
         self.spin_detector = spin_detector or SpinDetector()
         self.nudge_policy = nudge_policy or NudgePolicy()
         self.content_repetition = content_repetition or ContentRepetitionDetector()
@@ -775,6 +952,25 @@ class TurnEvaluationController:
         self.search_novelty.reset()
         self._best_content_len = 0
 
+    def snapshot(self) -> TurnState:
+        """Copy everything this controller remembers, as plain data."""
+        return TurnState(
+            schema_version=TURN_STATE_SCHEMA_VERSION,
+            spin=_remembered(self.spin_detector, SpinHistory),
+            content_repetition=_remembered(self.content_repetition, RepetitionHistory),
+            plateau=_remembered(self.plateau, PlateauHistory),
+            search_novelty=_remembered(self.search_novelty, NoveltyHistory),
+            best_content_len=self._best_content_len,
+        )
+
+    def restore(self, state: TurnState) -> None:
+        """Forget the current run and remember ``state`` instead. Thresholds do not change."""
+        _remind(self.spin_detector, SpinHistory, state.spin)
+        _remind(self.content_repetition, RepetitionHistory, state.content_repetition)
+        _remind(self.plateau, PlateauHistory, state.plateau)
+        _remind(self.search_novelty, NoveltyHistory, state.search_novelty)
+        self._best_content_len = state.best_content_len
+
     @classmethod
     def from_exploration_settings(
         cls,
@@ -793,7 +989,6 @@ class TurnEvaluationController:
         (plateau/budget/novelty) stay caller-controlled; the numeric thresholds and the
         guard on/off switches come from settings.
         """
-        from victor.agent.search_novelty import NoveltyConfig, SearchNoveltyTracker
 
         def _g(name: str, default: Any) -> Any:
             return getattr(exploration, name, default) if exploration is not None else default
@@ -802,7 +997,7 @@ class TurnEvaluationController:
         return cls(
             spin_detector=spin_detector,
             nudge_policy=nudge_policy,
-            search_novelty=SearchNoveltyTracker(novelty_cfg),
+            search_novelty=SearchNoveltyTracker(config=novelty_cfg),
             enable_plateau_nudge=enable_plateau_nudge,
             enable_budget_warning=enable_budget_warning,
             enable_search_novelty=enable_search_novelty
@@ -814,14 +1009,46 @@ class TurnEvaluationController:
             min_iterations_before_fulfillment=_g("min_iterations_before_fulfillment", 4),
         )
 
-    def evaluate(self, observation: TurnObservation, *, record_spin: bool = True) -> TurnDecision:
-        """Run the shared per-turn guards and return a single decision.
+    @classmethod
+    def from_config(cls, config: "TurnConfig") -> "TurnEvaluationController":
+        """A controller that decides with ``config`` and remembers nothing yet."""
+        return cls(
+            spin_detector=SpinDetector(config=SpinDetectorConfig(**config.spin.model_dump())),
+            nudge_policy=NudgePolicy(SpinDetectorConfig(**config.nudge.model_dump())),
+            content_repetition=ContentRepetitionDetector(
+                min_content_len=config.repetition.min_content_len,
+                history=config.repetition.history,
+            ),
+            plateau=PlateauDetector(
+                window=config.plateau.window,
+                tolerance=config.plateau.tolerance,
+                ceiling=config.plateau.ceiling,
+            ),
+            search_novelty=SearchNoveltyTracker(
+                config=NoveltyConfig(**config.novelty.model_dump())
+            ),
+            enable_budget_warning=config.enable_budget_warning,
+            enable_plateau_nudge=config.enable_plateau_nudge,
+            enable_search_novelty=config.enable_search_novelty,
+            min_iterations_before_force_complete=config.min_iterations_before_force_complete,
+            enable_fulfillment_complete=config.enable_fulfillment_complete,
+            fulfillment_summary_min_chars=config.fulfillment_summary_min_chars,
+            fulfillment_min_findings=config.fulfillment_min_findings,
+            min_iterations_before_fulfillment=config.min_iterations_before_fulfillment,
+        )
 
-        ``record_spin`` lets a caller that already feeds its own ``SpinDetector`` (both loops do
-        today) skip the re-recording and have the controller read the current spin state — so
-        wiring the controller in doesn't double-count turns.
+    def _decide(
+        self, observation: TurnObservation, *, record_spin: bool
+    ) -> Tuple[TurnDecision, Tuple[TurnNote, ...]]:
+        """Run the shared per-turn guards on what this controller remembers.
+
+        This one method decides both ways: :meth:`evaluate`, on the detectors a run keeps,
+        and :func:`decide`, on a copy of a saved state. It changes nothing but this
+        controller and logs nothing: what it noticed comes back as notes.
         """
-        # 1. Spin detection (shared component; already fed by both loops today).
+        notes: List[TurnNote] = []
+
+        # 1. Spin detection (shared component; the loop feeds its own unless record_spin).
         if record_spin:
             self.spin_detector.record_turn(
                 has_tool_calls=observation.has_tool_calls,
@@ -834,18 +1061,25 @@ class TurnEvaluationController:
         # 2. Content repetition — a hard stop (degraded) when the agent repeats itself.
         action = self.content_repetition.record(observation.content)
         if action in _TERMINAL_REPETITION_ACTIONS:
-            logger.warning(
-                "[content-repetition] action=%s (consecutive=%s, content_len=%s) — stopping.",
-                action,
-                self.content_repetition.repetition_count,
-                len(observation.content or ""),
+            notes.append(
+                TurnNote(
+                    "content_repetition_stop",
+                    (
+                        action,
+                        self.content_repetition.repetition_count,
+                        len(observation.content or ""),
+                    ),
+                )
             )
-            return TurnDecision(
-                stop=True,
-                terminal_success=False,
-                stop_reason="content_repetition",
-                stop_message=_REPETITION_STOP_MESSAGE,
-                metadata={"repetition_action": action},
+            return (
+                TurnDecision(
+                    stop=True,
+                    terminal_success=False,
+                    stop_reason="content_repetition",
+                    stop_message=_REPETITION_STOP_MESSAGE,
+                    metadata={"repetition_action": action},
+                ),
+                tuple(notes),
             )
 
         # 2.5 Search novelty — stop redundant exploration after persistent saturation.
@@ -861,18 +1095,20 @@ class TurnEvaluationController:
             and not _editing  # never cut short a turn that is actively making edits
             and observation.iteration >= self._min_iterations_before_force_complete
         ):
-            logger.info(
-                "[search-novelty] %d consecutive low-novelty searches (ratio=%.2f) — "
-                "requesting convergence stop.",
-                novelty.consecutive_low_novelty,
-                novelty.novelty_ratio,
+            notes.append(
+                TurnNote(
+                    "search_saturated", (novelty.consecutive_low_novelty, novelty.novelty_ratio)
+                )
             )
-            return TurnDecision(
-                stop=True,
-                terminal_success=True,
-                stop_reason="search_saturated",
-                stop_message="\n\n[Search saturated — stopping further exploration.]",
-                metadata={"novelty_ratio": novelty.novelty_ratio},
+            return (
+                TurnDecision(
+                    stop=True,
+                    terminal_success=True,
+                    stop_reason="search_saturated",
+                    stop_message="\n\n[Search saturated — stopping further exploration.]",
+                    metadata={"novelty_ratio": novelty.novelty_ratio},
+                ),
+                tuple(notes),
             )
 
         # 2.6 Fulfillment-complete — stop redundant turns once a SUBSTANTIAL answer has been
@@ -889,18 +1125,18 @@ class TurnEvaluationController:
             and novelty.consecutive_low_novelty >= 1
             and observation.iteration >= self._min_iterations_before_fulfillment
         ):
-            logger.info(
-                "[fulfillment] answer produced (%d chars) + %d findings + low-novelty search "
-                "— finalizing.",
-                self._best_content_len,
-                novelty.total_distinct_hits,
+            notes.append(
+                TurnNote("fulfilled", (self._best_content_len, novelty.total_distinct_hits))
             )
-            return TurnDecision(
-                stop=True,
-                terminal_success=True,
-                stop_reason="fulfilled",
-                stop_message="\n\n[Sufficient findings and an answer produced — finalizing.]",
-                metadata={"findings": novelty.total_distinct_hits},
+            return (
+                TurnDecision(
+                    stop=True,
+                    terminal_success=True,
+                    stop_reason="fulfilled",
+                    stop_message="\n\n[Sufficient findings and an answer produced — finalizing.]",
+                    metadata={"findings": novelty.total_distinct_hits},
+                ),
+                tuple(notes),
             )
 
         # 3. Plateau (productivity-weighted) — may warrant a nudge (when enabled for this loop).
@@ -909,7 +1145,7 @@ class TurnEvaluationController:
 
         # 4. Nudge selection: spin > synthesize (search saturation) > plateau > budget warning.
         nudge_message: Optional[str] = None
-        nudge_role = "system"
+        nudge_role = "user"
         nudge_kind: Optional[str] = None
 
         spin_nudge = self.nudge_policy.evaluate(
@@ -922,12 +1158,10 @@ class TurnEvaluationController:
             nudge_message, nudge_role = spin_nudge.message, spin_nudge.role
             nudge_kind = spin_nudge.nudge_type.value
         elif self._enable_search_novelty and novelty.should_nudge:
-            from victor.agent.search_novelty import synthesize_nudge_message
-
             nudge_message = synthesize_nudge_message()
             nudge_kind = "synthesize"
         elif plateau_should_nudge:
-            nudge_message = self._plateau_message(observation.intent is ActionIntent.WRITE_ALLOWED)
+            nudge_message = self._plateau_message(_is_write(observation.intent))
             nudge_kind = "plateau"
         elif self._enable_budget_warning:
             budget_nudge = self.nudge_policy.budget_warning(
@@ -937,12 +1171,28 @@ class TurnEvaluationController:
                 nudge_message, nudge_role = budget_nudge.message, budget_nudge.role
                 nudge_kind = budget_nudge.nudge_type.value
 
-        return TurnDecision(
-            nudge_message=nudge_message,
-            nudge_role=nudge_role,
-            nudge_kind=nudge_kind,
-            metadata={"plateau": plateau.is_plateau, "score": plateau.score},
+        return (
+            TurnDecision(
+                nudge_message=nudge_message,
+                nudge_role=nudge_role,
+                nudge_kind=nudge_kind,
+                metadata={"plateau": plateau.is_plateau, "score": plateau.score},
+            ),
+            tuple(notes),
         )
+
+    def evaluate(self, observation: TurnObservation, *, record_spin: bool = True) -> TurnDecision:
+        """Run the shared per-turn guards and return a single decision.
+
+        ``record_spin`` lets a caller that already feeds its own ``SpinDetector`` (the loop
+        does) skip the re-recording and have the controller read the current spin state, so
+        wiring the controller in doesn't double-count turns.
+        """
+        decision, notes = self._decide(observation, record_spin=record_spin)
+        for note in notes:
+            level, message = note_log_line(note)
+            logger.log(level, message)
+        return decision
 
     @staticmethod
     def _plateau_message(intent_is_write: bool) -> str:
@@ -960,3 +1210,241 @@ def plateau_nudge_message(intent_is_write: bool) -> str:
     return (
         "Progress seems stalled. Try a different approach or summarize what you've found " "so far."
     )
+
+
+# =============================================================================
+# The decision as data: what it is given, and how that is written down
+# =============================================================================
+
+
+class _Frozen(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class SpinThresholds(_Frozen):
+    """Thresholds of the spin history, and of the nudge policy that reads it."""
+
+    max_no_tool_turns: int
+    repetition_threshold: int
+    read_only_escalation_threshold: int
+    max_consecutive_all_blocked: int
+
+
+class RepetitionThresholds(_Frozen):
+    min_content_len: int
+    history: int
+
+
+class PlateauThresholds(_Frozen):
+    window: int
+    tolerance: float
+    ceiling: float
+
+
+class NoveltyThresholds(_Frozen):
+    novelty_ratio_threshold: float
+    consecutive_low_novelty_limit: int
+    nudge_after_low_novelty: int
+    min_search_turns: int
+
+
+def _spin_thresholds(config: Any) -> SpinThresholds:
+    return SpinThresholds(**{name: getattr(config, name) for name in SpinThresholds.model_fields})
+
+
+def _default_spin() -> SpinThresholds:
+    return _spin_thresholds(SpinDetectorConfig())
+
+
+def _default_repetition() -> RepetitionThresholds:
+    detector = ContentRepetitionDetector()
+    return RepetitionThresholds(min_content_len=detector.min_content_len, history=detector.history)
+
+
+def _default_plateau() -> PlateauThresholds:
+    detector = PlateauDetector()
+    return PlateauThresholds(
+        window=detector.window, tolerance=detector.tolerance, ceiling=detector.ceiling
+    )
+
+
+def _default_novelty() -> NoveltyThresholds:
+    config = NoveltyConfig()
+    return NoveltyThresholds(
+        **{name: getattr(config, name) for name in NoveltyThresholds.model_fields}
+    )
+
+
+class TurnConfig(_Frozen):
+    """Every threshold and switch the turn decision reads, as plain data.
+
+    The defaults are the defaults of the detectors, so ``TurnConfig()`` decides exactly as a
+    controller built without arguments. Nothing in it is read from settings, the environment
+    or a live object while a decision runs.
+    """
+
+    spin: SpinThresholds = Field(default_factory=_default_spin)
+    nudge: SpinThresholds = Field(default_factory=_default_spin)
+    repetition: RepetitionThresholds = Field(default_factory=_default_repetition)
+    plateau: PlateauThresholds = Field(default_factory=_default_plateau)
+    novelty: NoveltyThresholds = Field(default_factory=_default_novelty)
+    enable_budget_warning: StrictBool = True
+    enable_plateau_nudge: StrictBool = True
+    enable_search_novelty: StrictBool = True
+    min_iterations_before_force_complete: int = 2
+    enable_fulfillment_complete: StrictBool = True
+    fulfillment_summary_min_chars: int = 800
+    fulfillment_min_findings: int = 3
+    min_iterations_before_fulfillment: int = 4
+
+    @classmethod
+    def of(cls, controller: "TurnEvaluationController") -> "TurnConfig":
+        """The thresholds and switches ``controller`` decides with, as it is now."""
+        repetition = controller.content_repetition
+        plateau = controller.plateau
+        novelty = controller.search_novelty.config
+        return cls(
+            spin=_spin_thresholds(controller.spin_detector.config),
+            nudge=_spin_thresholds(controller.nudge_policy.config),
+            repetition=RepetitionThresholds(
+                min_content_len=repetition.min_content_len, history=repetition.history
+            ),
+            plateau=PlateauThresholds(
+                window=plateau.window, tolerance=plateau.tolerance, ceiling=plateau.ceiling
+            ),
+            novelty=NoveltyThresholds(
+                **{name: getattr(novelty, name) for name in NoveltyThresholds.model_fields}
+            ),
+            enable_budget_warning=controller._enable_budget_warning,
+            enable_plateau_nudge=controller._enable_plateau_nudge,
+            enable_search_novelty=controller._enable_search_novelty,
+            min_iterations_before_force_complete=controller._min_iterations_before_force_complete,
+            enable_fulfillment_complete=controller._enable_fulfillment_complete,
+            fulfillment_summary_min_chars=controller._fulfillment_summary_min_chars,
+            fulfillment_min_findings=controller._fulfillment_min_findings,
+            min_iterations_before_fulfillment=controller._min_iterations_before_fulfillment,
+        )
+
+
+def _results_to_json(
+    tool_results: Optional[List[Dict[str, Any]]],
+) -> Optional[List[Dict[str, Any]]]:
+    """Only what the decision reads from ``tool_results``.
+
+    For each call that is a dict: whether it succeeded, its tool name, and the files it
+    returned. A result holds far more (its arguments, output, timing), none of which can
+    change a decision, and some of which differs from one run to the next.
+    """
+    if tool_results is None:
+        return None
+    projected: List[Dict[str, Any]] = []
+    for result in tool_results:
+        if not isinstance(result, dict):
+            continue
+        items = result.get("result_items")
+        paths = [
+            str(item.get("path") or item.get("file_path"))
+            for item in (items if isinstance(items, list) else [])
+            if isinstance(item, dict) and (item.get("path") or item.get("file_path"))
+        ]
+        projected.append(
+            {
+                "tool_name": result.get("tool_name") or result.get("name") or "",
+                "success": result.get("success", True),
+                "result_items": [{"path": path} for path in paths],
+            }
+        )
+    return projected
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    """What one decision answers: the state to remember, the decision and what it noticed."""
+
+    state: TurnState
+    decision: TurnDecision
+    notes: Tuple[TurnNote, ...]
+
+
+def decide(
+    state: TurnState,
+    observation: TurnObservation,
+    config: Optional[TurnConfig] = None,
+    *,
+    spin_recorded: bool = False,
+) -> TurnResult:
+    """Decide one turn from a copy of ``state``.
+
+    Nothing the decision is given changes, and nothing is read or written anywhere else, so
+    the same state, observation and config always give the same answer. A saved state can
+    therefore be replayed, and the decision can be made elsewhere (the shared core,
+    FEP-0052) and checked against this one.
+
+    ``spin_recorded`` says ``state.spin`` already includes this turn, because the caller
+    feeds the spin history itself, as the loop does.
+    """
+    controller = TurnEvaluationController.from_config(config or TurnConfig())
+    controller.restore(state)
+    decision, notes = controller._decide(observation, record_spin=not spin_recorded)
+    return TurnResult(state=controller.snapshot(), decision=decision, notes=notes)
+
+
+def observation_to_json(observation: TurnObservation) -> Dict[str, Any]:
+    """``observation`` as JSON data.
+
+    The intent is written as its value (``"write_allowed"`` or ``null``), so the data needs no
+    runtime type to be read back: :func:`observation_from_json` leaves it a string, and the
+    decision compares intents by value. Tool results are reduced to what the decision
+    reads (:func:`_results_to_json`), which decides the same as the full results.
+    """
+    signatures = observation.tool_signatures
+    intent = observation.intent
+    return {
+        "content": observation.content,
+        "productive_count": observation.productive_count,
+        "has_tool_calls": observation.has_tool_calls,
+        "all_blocked": observation.all_blocked,
+        "tool_names": sorted(observation.tool_names or ()),
+        "tool_count": observation.tool_count,
+        "tool_signatures": sorted(signatures) if signatures is not None else None,
+        "iteration": observation.iteration,
+        "max_iterations": observation.max_iterations,
+        "intent": getattr(intent, "value", intent),
+        "tool_results": _results_to_json(observation.tool_results),
+    }
+
+
+def observation_from_json(data: Mapping[str, Any]) -> TurnObservation:
+    """The observation :func:`observation_to_json` wrote. ``data`` must be complete."""
+    signatures = data["tool_signatures"]
+    return TurnObservation(
+        content=data["content"],
+        productive_count=data["productive_count"],
+        has_tool_calls=data["has_tool_calls"],
+        all_blocked=data["all_blocked"],
+        tool_names=set(data["tool_names"]),
+        tool_count=data["tool_count"],
+        tool_signatures=set(signatures) if signatures is not None else None,
+        iteration=data["iteration"],
+        max_iterations=data["max_iterations"],
+        intent=data["intent"],
+        tool_results=data["tool_results"],
+    )
+
+
+def decision_to_json(decision: TurnDecision) -> Dict[str, Any]:
+    """``decision`` as JSON data."""
+    return asdict(decision)
+
+
+def decision_from_json(data: Mapping[str, Any]) -> TurnDecision:
+    """The decision :func:`decision_to_json` wrote. ``data`` must be complete."""
+    return TurnDecision(**dict(data))
+
+
+def config_to_json(config: TurnConfig) -> Dict[str, Any]:
+    return config.model_dump(mode="json")
+
+
+def config_from_json(data: Mapping[str, Any]) -> TurnConfig:
+    return TurnConfig.model_validate(data)

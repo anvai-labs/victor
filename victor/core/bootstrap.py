@@ -234,6 +234,8 @@ def bootstrap_container(
     settings: Optional[Settings] = None,
     vertical: Optional[str] = None,
     override_services: Optional[Dict[Type, Any]] = None,
+    *,
+    publish_global: bool = True,
 ) -> ServiceContainer:
     """Bootstrap the DI container with default service implementations.
 
@@ -249,6 +251,7 @@ def bootstrap_container(
         vertical: Optional vertical name to activate (e.g., "coding", "research")
                  If None, uses settings.default_vertical or None (base mode)
         override_services: Optional dict of service type -> instance for testing
+        publish_global: Install as the legacy global container. Client-owned runtimes opt out.
 
     Returns:
         Configured ServiceContainer
@@ -266,6 +269,7 @@ def bootstrap_container(
     context: Dict[str, Any] = {
         "active_vertical": active_vertical,
         "override_services": override_services,
+        "publish_global": publish_global,
     }
 
     execute_phases(_BOOTSTRAP_PHASES, container, settings, context)
@@ -406,8 +410,9 @@ def _phase_overrides(container, settings, context):
 
 
 def _phase_finalize(container, settings, context):
-    """Phase: Set global container."""
-    set_container(container)
+    """Phase: Publish only application-owned containers globally."""
+    if context.get("publish_global", True):
+        set_container(container)
 
 
 # -------------------------------------------------------------------------
@@ -838,8 +843,12 @@ def _discover_plugin_capabilities(registry: Any) -> None:
         # Force full registration — capabilities are missing even if
         # the plugin context was set by a previous (now stale) bootstrap.
         plugin_registry.register_all()
-        # Verify registration succeeded (warn once per process — see flag above)
-        if not cap_registry.is_enhanced(CodebaseIndexFactoryProtocol):
+        # Core-only installations intentionally use the stub. Check the registry's
+        # own discovery result, not a second scan of installed packages.
+        if not cap_registry.is_enhanced(CodebaseIndexFactoryProtocol) and (
+            "coding" in plugin_registry.get_vertical_classes()
+            or plugin_registry.get_plugin("coding") is not None
+        ):
             global _codebase_index_unenhanced_warned
             if not _codebase_index_unenhanced_warned:
                 _codebase_index_unenhanced_warned = True

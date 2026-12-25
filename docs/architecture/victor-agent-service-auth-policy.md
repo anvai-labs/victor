@@ -9,9 +9,10 @@ into one principal contract, then apply one resource/action policy before dispat
 
 Hosted browser/IDE users sign in with Kanidm. Automation may use renewable OAuth
 access tokens or explicitly enabled, scoped service API keys. A successful login
-alone grants no run, workspace, approval or administrative access. Embedded/local
-use remains available under an explicit local profile; hosted startup never
-falls back to unauthenticated mode because IdP configuration or discovery fails.
+alone grants no run, workspace, approval or administrative access. Embedded use
+needs no service credentials; an explicitly configured loopback service uses local
+authentication without a hosted IdP. Hosted startup never falls back to either
+profile because IdP configuration or discovery fails.
 The existing legacy key-only server is not silently reconfigured by this proposal.
 
 | Boundary | Authority / invariant |
@@ -29,6 +30,22 @@ credentials/permissions may only narrow the initiating principal's effective
 permissions and the approved definition's bounds. A supervisor does not acquire
 administrator rights by coordinating other members. An agent cannot approve its
 own sensitive action by presenting the run's key.
+
+## Session authority
+
+The [accepted FEP-0039 S1–S4 direction](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#session-decision-record)
+requires hosted sessions to bind to a server-resolved tenant, principal and
+workspace. Authentication gets you to the authorization boundary, not into
+someone else's session. Before attach, reconnect, reset or cancel, check the
+current matching grant and stored scope; a foreign object is concealed like an
+absent one. A reconnect handle is a reference to the live session attachment
+record, never a credential, a grant, a workspace selector, or proof of restart
+continuity. Use the same policy across HTTP, SSE and WS; revalidate authority on
+the bounded lease. Loopback is not browser authority: require trusted Host,
+browser authentication, Origin and CSRF controls, and deny untrusted cross-origin
+reads or attachments. Keep legacy shared-key/keyless routes and authenticated
+loopback mode distinct from hosted fail-closed configuration. See [ADR-034](adr/034-canonical-session-ownership-and-bounded-admission.md)
+for the lifecycle invariants.
 
 ## Kanidm co-design and discovery
 
@@ -85,10 +102,20 @@ immediate group-removal enforcement. Recheck sensitive actions after approval.
 
 ## Credential selection and lifecycle
 
+The [session authentication preview](agent-service-session-auth-preview.md)
+proposes an unmounted native HTTP presentation and exercises raw header selection.
+It does not settle browser credentials, verifier deployment or public approval.
+
 Hosted configuration permits `oidc`, `api_key`, or `oidc_and_api_key`; OIDC is the
-recommended/default hosted profile, with service keys explicitly enabled. Local
-unauthenticated access is a separate loopback-only profile, not a failure path.
-Validate mode and trusted endpoints before accepting requests.
+recommended/default hosted profile, with service keys explicitly enabled. Keyless
+use remains embedded. The proposed canonical local listener is loopback-only,
+explicitly authenticated and not a hosted failure path. Validate mode and trusted
+endpoints before accepting requests. An OIDC-enabled profile that cannot
+initialize required validation fails readiness rather than switching to key-only.
+A key-only profile needs no IdP. In a running key-enabled service, independently
+verified service keys with current grants do not depend on an unrelated OIDC
+outage; a request relying on unavailable identity or membership freshness fails
+closed, without retrying under another credential path.
 
 Use explicit credential namespaces: OAuth access tokens in `Authorization: Bearer`,
 new Victor keys in a distinct scheme/header agreed in VAS-05a. Preserve legacy
@@ -194,8 +221,11 @@ validates UI login, deployment and operations. Tests must include:
   workspace, tenant, definition and action requests deny for both methods.
 - Wrong issuer/audience/algorithm, ID-token substitution, expiry, unknown key,
   malformed group data, replayed login state and credential ambiguity fail closed.
-- Kanidm key rotation, membership removal, revoked service key, IdP outage and
-  policy reload respect documented cache/lease bounds; no alternate-auth fallback.
+- Kanidm key rotation, membership removal, revoked service key and policy reload
+  respect documented cache/lease bounds. Test failed OIDC readiness separately
+  from runtime loss of required freshness, independent key-only operation and
+  the independently authorized key path in a running service. No alternate-auth
+  fallback.
 - Role grants cannot combine across resource dimensions; explicit deny wins;
   policy parser rejects unknown/malformed fields and preserves no permissive default.
 - Resume/reconnect and delayed approval recheck identity, current authority and

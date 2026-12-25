@@ -42,6 +42,13 @@ def create_victor_client(
     return VictorClient(config, container=container)
 
 
+def is_victor_client(candidate: object) -> bool:
+    """Return whether candidate is a framework client rather than an injected adapter."""
+    from victor.framework.client import VictorClient
+
+    return isinstance(candidate, VictorClient)
+
+
 @dataclass(frozen=True)
 class PreparedSessionState:
     """Normalized session state returned to clients before execution."""
@@ -70,6 +77,8 @@ class FrameworkSessionRunner:
         self._settings = copy.deepcopy(settings)
         self._config = config
         self._client_factory = client_factory
+        self._client: Optional[VictorClient] = None
+        self._pending_mode: Optional[str] = None
 
     @property
     def settings(self) -> Any:
@@ -103,7 +112,30 @@ class FrameworkSessionRunner:
         """Validate the resolved default model for the prepared session."""
         from victor.config.settings import validate_default_model
 
-        return validate_default_model(self._settings)
+        override = self._config.provider_override
+        name = self._config.agent_profile
+        profile = self._settings.load_profiles().get(name) if name else None
+        if name and name != "default" and profile is None:
+            raise ValueError("Selected profile not found")
+        # A local binary cannot validate a remote endpoint or an unresolved
+        # provider-only SDK switch. CLI overrides already supply a model.
+        if (
+            override.endpoint
+            or getattr(profile, "gateway", None)
+            or getattr(profile, "base_url", None)
+        ):
+            return True, None
+        if (
+            override.provider
+            and not override.model
+            and override.provider != getattr(profile, "provider", None)
+        ):
+            return True, None
+        return validate_default_model(
+            self._settings,
+            provider=override.provider or getattr(profile, "provider", None),
+            model=override.model or getattr(profile, "model", None),
+        )
 
     def create_client(
         self,
@@ -111,7 +143,12 @@ class FrameworkSessionRunner:
     ) -> "VictorClient":
         """Create a framework client for the prepared session config."""
         factory = self._client_factory or create_victor_client
-        return factory(config or self._config)
+        selected = config or self._config
+        if self._pending_mode:
+            selected = replace(selected, mode=self._pending_mode)
+            self._pending_mode = None
+        self._client = factory(selected)
+        return self._client
 
     async def initialize_client(
         self,
@@ -120,6 +157,10 @@ class FrameworkSessionRunner:
         planning_model: Optional[str] = None,
     ) -> "Agent":
         """Initialize a client and apply agent-level planning overrides."""
+        self._client = client
+        if self._pending_mode:
+            client.switch_mode(self._pending_mode)
+            self._pending_mode = None
         agent = await client.initialize()
         if planning_model:
             agent._planning_model_override = planning_model
@@ -130,14 +171,16 @@ class FrameworkSessionRunner:
         await client.start_embedding_preload()
 
     def apply_agent_mode(self, mode: Optional[str]) -> None:
-        """Switch the global agent mode when explicitly requested."""
+        """Switch this runner's client, or retain the request until admission."""
         if not mode:
             return
+        from victor.core.mode_controller import AgentMode
 
-        from victor.agent.mode_controller import AgentMode, get_mode_controller
-
-        controller = get_mode_controller()
-        controller.switch_mode(AgentMode(mode))
+        selected = AgentMode(mode).value
+        if self._client is None:
+            self._pending_mode = selected
+        else:
+            self._client.switch_mode(selected)
 
     def _normalize_config(self, *, one_shot_mode: bool) -> "SessionConfig":
         if self._config.one_shot_mode is one_shot_mode:

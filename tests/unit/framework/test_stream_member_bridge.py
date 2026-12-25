@@ -8,6 +8,7 @@ and emitting member lifecycle events, which must interleave into the yielded eve
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, List
 
@@ -94,6 +95,43 @@ async def test_member_start_precedes_completed() -> None:
     events = await _collect(_FakeOrchestrator(emit_members=True))
     order = [e.metadata.get("custom_type") for e in events if e.type == EventType.CUSTOM]
     assert order.index("member_start") < order.index("member_completed")
+
+
+async def test_close_after_member_event_waits_for_in_flight_chunk_cleanup():
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    cleaned = asyncio.Event()
+
+    class BlockedRuntime:
+        async def stream_chat(self, prompt):
+            sink = current_member_sink.get()
+            assert sink is not None
+            try:
+                await sink.emit(MemberEvent("member_start", "fixture"))
+                await asyncio.Event().wait()
+                yield _chunk("never reached")
+            finally:
+                cleanup_started.set()
+                await release_cleanup.wait()
+                assert current_member_sink.get() is sink
+                cleaned.set()
+
+    async with (
+        asyncio.timeout(5),
+        aclosing(stream_with_events(BlockedRuntime(), "fixture")) as events,
+    ):
+        assert (await anext(events)).type is EventType.STREAM_START
+        assert (await anext(events)).member_id == "fixture"
+        assert current_member_sink.get() is None
+        closing = asyncio.create_task(events.aclose())
+        try:
+            await cleanup_started.wait()
+            assert not closing.done()
+        finally:
+            release_cleanup.set()
+            await closing
+    assert cleaned.is_set()
+    assert current_member_sink.get() is None
 
 
 async def test_formation_warning_crosses_stream_and_wire_without_changing_lanes():

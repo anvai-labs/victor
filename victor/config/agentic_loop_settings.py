@@ -36,19 +36,48 @@ class AgenticLoopExecutor(str, Enum):
         raise ValueError("Agentic loop executor must be auto, standard or stategraph")
 
 
+class LiveReplies(str, Enum):
+    """When reply text is shown while the model is still writing it.
+
+    There is no "always" value: a reply policy always holds the reply back until it
+    has been checked, whatever this setting says.
+    """
+
+    AUTO = "auto"
+    OFF = "off"
+
+
 class AgenticLoopSettings(BaseModel):
     """AgenticLoop execution configuration.
 
     Attributes:
         executor: ``auto`` (legacy flag), ``standard`` or ``stategraph``.
+        live_replies: ``auto`` shows reply text as it arrives unless a reply policy
+            applies; ``off`` shows each reply once it is complete.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     executor: AgenticLoopExecutor = Field(
         default=AgenticLoopExecutor.AUTO,
-        description="AgenticLoop executor: auto|standard|stategraph",
+        description=(
+            "AgenticLoop executor: auto|standard|stategraph. 'standard' is deprecated and "
+            "will be removed in the next minor release."
+        ),
     )
+
+    live_replies: LiveReplies = Field(
+        default=LiveReplies.AUTO,
+        description="Show replies while they are written: auto|off",
+    )
+
+    @field_validator("live_replies", mode="before")
+    @classmethod
+    def validate_live_replies(cls, value: object) -> object:
+        # YAML 1.1 reads a bare ``off`` as False.
+        if value is False:
+            return LiveReplies.OFF
+        return value.strip().lower() if isinstance(value, str) else value
 
     @field_validator("executor", mode="before")
     @classmethod

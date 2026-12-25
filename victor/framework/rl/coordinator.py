@@ -930,11 +930,16 @@ class RLCoordinator:
         """
         return self._active_learners
 
-    def get_learner(self, name: str) -> Optional[BaseLearner]:
+    def get_learner(self, name: str, *, on_demand: bool = False) -> Optional[BaseLearner]:
         """Get a learner by name, creating it lazily if needed.
 
         Args:
             name: Learner name
+            on_demand: An explicit request rather than an automated hook, meant for the
+                prompt optimizer. Such a learner is created even when settings keep prompt
+                optimization off for automation, and is not registered, so automated hooks
+                still find none. Another name is created unregistered as well, with no
+                gate lifted.
 
         Returns:
             Learner instance or None if unknown or not in active_learners
@@ -950,17 +955,19 @@ class RLCoordinator:
             return None
 
         # Lazy initialization of learners
-        learner = self._create_learner(name)
-        if learner:
+        learner = self._create_learner(name, on_demand=on_demand)
+        if learner and not on_demand:
             self.register_learner(name, learner)
 
         return learner
 
-    def _create_learner(self, name: str) -> Optional[BaseLearner]:
+    def _create_learner(self, name: str, *, on_demand: bool = False) -> Optional[BaseLearner]:
         """Create a learner instance on demand.
 
         Args:
             name: Learner name
+            on_demand: Create for an explicit request rather than automation, which
+                lifts the settings gate that keeps prompt optimization off
 
         Returns:
             Learner instance or None if unknown
@@ -1057,15 +1064,21 @@ class RLCoordinator:
 
                 return ContextPruningLearner(name=name, db_connection=self.db, learning_rate=0.15)
             elif name == "prompt_optimizer":
-                # Check settings: skip when prompt optimization is off
+                # Check settings: skip when prompt optimization is off. The switch
+                # gates automation only; /prompt-optimize is the on-demand trigger.
                 try:
                     from victor.config.settings import get_settings
 
                     settings = get_settings()
                     po_cfg = getattr(settings, "prompt_optimization", None)
                     if po_cfg is not None and not po_cfg.enabled:
-                        logger.debug("Prompt optimization disabled — skipping prompt_optimizer")
-                        return None
+                        if not on_demand:
+                            logger.debug("Prompt optimization disabled — skipping prompt_optimizer")
+                            return None
+                        logger.info(
+                            "Prompt optimization is off for automation; "
+                            "creating prompt_optimizer for an on-demand request"
+                        )
                 except Exception:
                     pass  # Settings unavailable — allow creation
 
@@ -1208,6 +1221,7 @@ class RLCoordinator:
                     strategy=strategy,
                     use_pareto=use_pareto,
                     max_prompt_chars=max_prompt_chars,
+                    on_demand=on_demand,
                 )
             elif name == "user_feedback":
                 from victor.framework.rl.learners.user_feedback import (

@@ -5,7 +5,7 @@ byte-identical copies in the sqlite and duckdb stores; the duckdb frontier
 path had NO behavioral test anywhere (optional dep, registry tests are
 signature-only). This pins both delegates through each store's public
 `get_neighbors`, including the metadata-decoder seam (stdlib json for
-sqlite, orjson for duckdb) and the edge-type filter.
+sqlite, Victor's strict decoder for duckdb) and the edge-type filter.
 """
 
 from __future__ import annotations

@@ -515,6 +515,10 @@ class BaseToolCallingAdapter(ABC):
     uses the unified interface.
     """
 
+    # Whether this adapter looks for tool calls inside the answer text. An adapter that
+    # does not lets the answer be delivered exactly as the model wrote it.
+    searches_text: bool = True
+
     def __init__(self, model: str = "", config: Optional[Dict[str, Any]] = None):
         """Initialize adapter.
 

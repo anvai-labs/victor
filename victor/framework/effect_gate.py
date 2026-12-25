@@ -51,6 +51,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
+from pydantic import BaseModel, ConfigDict, Field
+
+from victor.agent.search_novelty import Count
 from victor.framework.evaluation_nodes import EvaluationDecision, EvaluationResult
 from victor.tools.base import AccessMode
 from victor.tools.effective_access import resolve_effective_access
@@ -63,7 +66,10 @@ __all__ = [
     "resolve_effect_gate_enabled",
     "EffectEvidence",
     "EffectLedger",
+    "EffectLedgerHistory",
+    "EffectRecord",
     "EffectGate",
+    "EffectGateHistory",
     "EffectGateConfig",
     "GroundedClaimChecker",
     "classify_tool_result",
@@ -249,6 +255,66 @@ class EffectLedger:
         self._attempted_tool_calls = 0
         self._successful_tool_calls = 0
 
+    def snapshot(self) -> EffectLedgerHistory:
+        """Copy what the ledger holds, as plain data that outlives it."""
+        return EffectLedgerHistory(
+            evidence=[
+                EffectRecord(
+                    effect_class=item.effect_class,
+                    tool_name=item.tool_name,
+                    artifact=item.artifact,
+                    turn_index=item.turn_index,
+                )
+                for item in self._evidence
+            ],
+            attempted_tool_calls=self._attempted_tool_calls,
+            successful_tool_calls=self._successful_tool_calls,
+        )
+
+    def restore(self, history: EffectLedgerHistory) -> None:
+        """Forget what the ledger holds and hold ``history`` instead."""
+        remembered = EffectLedgerHistory.model_validate(history)
+        # In place, like reset(): the ledger keeps the list it was given.
+        self._evidence[:] = [
+            EffectEvidence(
+                EffectClass(item.effect_class), item.tool_name, item.artifact, item.turn_index
+            )
+            for item in remembered.evidence
+        ]
+        self._attempted_tool_calls = remembered.attempted_tool_calls
+        self._successful_tool_calls = remembered.successful_tool_calls
+
+
+class _Remembered(BaseModel):
+    """Plain data the effect gate remembers between turns; saved and restored as a whole."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class EffectRecord(_Remembered):
+    """One piece of effect evidence, as plain data."""
+
+    effect_class: EffectClass
+    tool_name: str
+    artifact: Optional[str] = None
+    turn_index: Count = 0
+
+
+class EffectLedgerHistory(_Remembered):
+    """What :class:`EffectLedger` remembers between turns."""
+
+    evidence: List[EffectRecord] = Field(default_factory=list)
+    attempted_tool_calls: Count = 0
+    successful_tool_calls: Count = 0
+
+
+class EffectGateHistory(_Remembered):
+    """What :class:`EffectGate` remembers between turns."""
+
+    ledger: EffectLedgerHistory
+    downgrades: Count = 0
+    turn_index: Count = 0
+
 
 # File-reference tokens: path-ish strings with an extension (src/foo.py, ./a/b.md, Makefile-style
 # names are out of scope for v1). Used by the lenient grounded-claim check.
@@ -335,6 +401,27 @@ class EffectGate:
         self.ledger.reset()
         self._downgrades = 0
         self._turn_index = 0
+
+    def snapshot(self) -> EffectGateHistory:
+        """Copy what the gate remembers, as plain data."""
+        return EffectGateHistory(
+            ledger=self.ledger.snapshot(),
+            downgrades=self._downgrades,
+            turn_index=self._turn_index,
+        )
+
+    def restore(self, history: EffectGateHistory) -> None:
+        """Forget the current run and remember ``history`` instead.
+
+        Like :meth:`reset`, this does nothing while the gate is disabled: a disabled gate
+        records nothing, so it has no memory to replace.
+        """
+        if not self.enabled:
+            return
+        remembered = EffectGateHistory.model_validate(history)
+        self.ledger.restore(remembered.ledger)
+        self._downgrades = remembered.downgrades
+        self._turn_index = remembered.turn_index
 
     async def apply(
         self,

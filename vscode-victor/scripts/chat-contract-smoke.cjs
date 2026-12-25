@@ -19,6 +19,19 @@ async function main() {
         process.stdout.write(JSON.stringify({ outcome: response.status }));
         return;
     }
+    if (scenario === 'cancelled') {
+        const controller = new AbortController();
+        const chunks = [];
+        const events = [];
+        await assert.rejects(client.streamChat([{ role: 'user', content: 'cancel this turn' }], c => {
+            chunks.push(c);
+            controller.abort();
+        }, undefined, event => events.push(event.type), controller.signal), { name: 'AbortError' });
+        assert.deepEqual(chunks, ['echo:cancel this turn']);
+        assert.ok(!events.some(event => event === 'done' || event === 'stream_end'));
+        process.stdout.write(JSON.stringify({ outcome: 'cancelled' }));
+        return;
+    }
     if (scenario === 'truncated') {
         const chunks = [];
         await assert.rejects(client.streamChat([{ role: 'user', content: 'partial' }],

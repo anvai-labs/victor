@@ -14,11 +14,17 @@ continues to own the actual orchestration work.
 
 from __future__ import annotations
 
+from contextlib import aclosing, contextmanager
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Dict, Mapping, Optional
 
+from victor.core.async_utils import aclosing_if_supported, scoped_async_iterator
 from victor.core.errors import CancellationError
-from victor.framework._internal import _supports_keyword_argument, format_context_message
+from victor.framework._internal import (
+    _planning_kwargs,
+    _supports_keyword_argument,
+    format_context_message,
+)
 from victor.framework.task import DirectResponseOutputState, TaskResult
 from victor.providers.base import CompletionResponse
 from victor.runtime.chat_runtime import resolve_chat_runtime as _resolve_chat_runtime
@@ -349,13 +355,14 @@ async def _invoke_chat(
     *,
     stream: bool = False,
     forward_stream_option: bool = False,
+    use_planning: Optional[bool] = None,
     runtime_context_overrides: Optional[Mapping[str, Any]] = None,
     run_context: Optional[Mapping[str, Any]] = None,
     caller_run_context: Optional[Any] = None,
 ) -> Any:
     """Invoke the runtime chat entrypoint with compatibility-aware kwargs."""
     chat_callable = runtime.chat
-    kwargs = {}
+    kwargs = _planning_kwargs(chat_callable, use_planning)
 
     # Consolidation PR 4: forward the structured CallerRunContext object to
     # runtimes that accept it; legacy runtimes drop it silently. The legacy
@@ -390,6 +397,7 @@ async def execute_message(
     context: Optional[Mapping[str, Any]] = None,
     stream: bool = False,
     forward_stream_option: bool = False,
+    use_planning: Optional[bool] = None,
     runtime_context_overrides: Optional[Mapping[str, Any]] = None,
     caller_run_context: Optional[Any] = None,
 ) -> TaskResult:
@@ -420,6 +428,7 @@ async def execute_message(
                     prepared.runtime_message,
                     stream=stream,
                     forward_stream_option=forward_stream_option,
+                    use_planning=use_planning,
                     runtime_context_overrides=runtime_context_overrides,
                     run_context=context,
                     caller_run_context=caller_run_context,
@@ -515,8 +524,10 @@ async def stream_message_events(
     execution_context: Any = None,
     user_message: str,
     context: Optional[Mapping[str, Any]] = None,
+    use_planning: Optional[bool] = None,
     runtime_context_overrides: Optional[Mapping[str, Any]] = None,
     caller_run_context: Optional[Any] = None,
+    live_replies: bool = False,
 ) -> AsyncIterator[Any]:
     """Yield framework stream events for a single message turn.
 
@@ -543,25 +554,35 @@ async def stream_message_events(
         return
     chat_runtime = _resolve_chat_runtime(orchestrator, admitted_context)
 
-    _durable = _durable_pause_enabled(orchestrator)
-    _token = current_durable_pause_enabled.set(True) if _durable else None
+    durable = _durable_pause_enabled(orchestrator)
+
+    @contextmanager
+    def turn_scope():
+        token = current_durable_pause_enabled.set(True) if durable else None
+        try:
+            with run_policy_context(run_policy):
+                yield
+        finally:
+            if token is not None:
+                current_durable_pause_enabled.reset(token)
+
+    source = stream_with_events(
+        chat_runtime,
+        prepared.runtime_message,
+        response_prompt=prepared.response_message,
+        use_planning=use_planning,
+        runtime_context_overrides=runtime_context_overrides,
+        run_context=context,
+        caller_run_context=caller_run_context,
+        live_replies=live_replies,
+    )
     try:
-        with run_policy_context(run_policy):
-            async for event in stream_with_events(
-                chat_runtime,
-                prepared.runtime_message,
-                response_prompt=prepared.response_message,
-                runtime_context_overrides=runtime_context_overrides,
-                run_context=context,
-                caller_run_context=caller_run_context,
-            ):
+        async with aclosing(scoped_async_iterator(source, turn_scope)) as events:
+            async for event in events:
                 yield event
     except ApprovalPause as pause:
         result = await _build_awaiting_task_result(orchestrator, pause, run_policy)
         yield awaiting_approval_event(result.run_id, result.approval_request)
-    finally:
-        if _token is not None:
-            current_durable_pause_enabled.reset(_token)
 
 
 async def iter_runtime_stream_events(
@@ -581,29 +602,29 @@ async def iter_runtime_stream_events(
     from victor.framework._internal import stream_with_events
 
     if hasattr(runtime, "stream_chat"):
-        async for event in stream_with_events(
+        source = stream_with_events(
             runtime,
             message,
             response_prompt=message,
             runtime_context_overrides=runtime_context_overrides,
             run_context=run_context,
             caller_run_context=caller_run_context,
+        )
+    else:
+        stream_callable = runtime.stream
+        forward: Dict[str, Any] = {}
+        if runtime_context_overrides and _supports_keyword_argument(
+            stream_callable, "runtime_context_overrides"
         ):
+            forward["runtime_context_overrides"] = dict(runtime_context_overrides)
+        if caller_run_context is not None and _supports_keyword_argument(
+            stream_callable, "caller_run_context"
+        ):
+            forward["caller_run_context"] = caller_run_context
+        source = stream_callable(message, **forward)
+    async with aclosing_if_supported(source) as events:
+        async for event in events:
             yield event
-        return
-
-    stream_callable = runtime.stream
-    forward: Dict[str, Any] = {}
-    if runtime_context_overrides and _supports_keyword_argument(
-        stream_callable, "runtime_context_overrides"
-    ):
-        forward["runtime_context_overrides"] = dict(runtime_context_overrides)
-    if caller_run_context is not None and _supports_keyword_argument(
-        stream_callable, "caller_run_context"
-    ):
-        forward["caller_run_context"] = caller_run_context
-    async for event in stream_callable(message, **forward):
-        yield event
 
 
 __all__ = [

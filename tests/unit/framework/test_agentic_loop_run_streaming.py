@@ -28,8 +28,15 @@ import asyncio
 import pytest
 
 from victor.agent.action_authorizer import ActionIntent
-from victor.agent.turn_policy import SpinDetector, TurnDecision, TurnEvaluationController
+from victor.agent.turn_policy import (
+    FulfillmentCriteriaBuilder,
+    SpinDetector,
+    TurnDecision,
+    TurnEvaluationController,
+)
 from victor.framework.agentic_loop import AgenticLoop, AgenticLoopConfig
+from victor.framework.effect_gate import EffectGate
+from victor.framework.per_turn_auditor import PerTurnAuditor
 from victor.framework.evaluation_nodes import EvaluationDecision, EvaluationResult
 from victor.providers.base import StreamChunk
 
@@ -71,11 +78,11 @@ def _loop(port, *, evaluations, turn_executor=None):
     loop.turn_evaluation_controller = TurnEvaluationController(
         spin_detector=loop.spin_detector, enable_plateau_nudge=False, enable_budget_warning=False
     )
-    loop.criteria_builder = SimpleNamespace(
-        reset=lambda: None, record_tool_result=lambda result: None
-    )
-    loop.effect_gate = SimpleNamespace(reset=lambda: None)
-    loop.per_turn_auditor = SimpleNamespace(reset=lambda: None)
+    # The run reset now saves and restores the memory of these three, so they are the real
+    # (disabled) objects; a stand-in with only a reset would not do.
+    loop.criteria_builder = FulfillmentCriteriaBuilder()
+    loop.effect_gate = EffectGate()
+    loop.per_turn_auditor = PerTurnAuditor()
     loop.nudge_policy = SimpleNamespace(
         evaluate=lambda spin: SimpleNamespace(should_inject=False),
         budget_warning=lambda i, m: SimpleNamespace(should_inject=False),
@@ -1327,3 +1334,67 @@ class TestQaShortcutPriorToolsGuard:
         evaluator, _ = self._evaluator_with_spin(0)
         result = evaluator._check_qa_shortcut(self._turn("direct answer"), None)
         assert result is not None
+
+
+async def test_graph_evaluation_keeps_its_counters_between_turns():
+    """The graph's state is a value object, so the retry budget restarted every turn."""
+    from victor.framework.agentic_graph.state import create_initial_state
+
+    loop = AgenticLoop(orchestrator=None, enable_fulfillment_check=False)
+    state = create_initial_state(
+        query="q",
+        context={"runtime_context_overrides": {"tool_budget": 3}},
+    ).model_copy(update={"perception": {"intent": "ambiguous", "confidence": 0.1}})
+    seen = []
+
+    async def evaluate(perception, action_result, live_state, **_kwargs):
+        seen.append(live_state.get("low_confidence_retries", 0))
+        live_state["low_confidence_retries"] = seen[-1] + 1
+        live_state["iteration"] = 99  # owned by the graph, must not leak into later turns
+        return SimpleNamespace(
+            evaluation=EvaluationResult(EvaluationDecision.RETRY, 0.1, "low"),
+            turn_decision=TurnDecision(),
+        )
+
+    loop.evaluate_completed_turn = evaluate
+    for _ in range(3):
+        await loop.evaluate_graph_turn(state.perception, None, state.to_dict())
+
+    assert seen == [0, 1, 2]
+    assert loop._graph_evaluation_state == {"low_confidence_retries": 3}
+
+    loop._reset_run_state()
+    await loop.evaluate_graph_turn(state.perception, None, state.to_dict())
+    assert seen[-1] == 0
+
+
+@pytest.mark.parametrize(
+    "context", [{}, {"max_iterations": 2}, {"iteration": 0}, {"iteration": 9, "max_iterations": 9}]
+)
+async def test_a_message_is_added_only_when_the_graph_runs_another_turn(context):
+    """A caller's context may use the names of the graph's own counters."""
+    from victor.framework.agentic_graph.nodes import decide_edge
+    from victor.framework.agentic_graph.state import create_initial_state
+
+    loop = AgenticLoop(orchestrator=None, enable_fulfillment_check=False)
+    evaluation = EvaluationResult(EvaluationDecision.RETRY, 0.1, "low")
+    seen, added = [], []
+
+    async def evaluate(*_args, iteration, max_iterations, **_kwargs):
+        seen.append((iteration, max_iterations))
+        return SimpleNamespace(evaluation=evaluation, turn_decision=TurnDecision())
+
+    loop.evaluate_completed_turn = evaluate
+    loop._inject_decide_nudges = lambda *_args: added.append(seen[-1][0])
+    state = create_initial_state(query="q", context=context, max_iterations=4)
+    continued = []
+    for turn in range(1, 5):
+        state = state.model_copy(
+            update={"iteration": turn, "perception": {"intent": "ambiguous", "confidence": 0.1}}
+        )
+        await loop.evaluate_graph_turn(state.perception, None, state.to_dict())
+        if decide_edge(state) == "perceive":
+            continued.append(turn)
+
+    assert seen == [(1, 4), (2, 4), (3, 4), (4, 4)]
+    assert added == continued == [1, 2, 3]

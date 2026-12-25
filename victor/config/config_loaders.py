@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import yaml
+from victor.core.yaml_utils import safe_load as yaml_safe_load
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +145,7 @@ def _load_yaml_cached(file_path: Path, cache_key: str) -> Optional[Dict[str, Any
 
     try:
         with open(file_path, "r") as f:
-            data = yaml.safe_load(f)
+            data = yaml_safe_load(f)
 
         _cache_data[cache_key] = data
         _cache_timestamps[cache_key] = now

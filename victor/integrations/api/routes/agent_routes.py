@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Optional
 
 from fastapi import APIRouter, Body, Query, Request
 from fastapi.responses import JSONResponse
+
+from victor.core.mode_controller import AgentMode
 from victor.runtime.chat_runtime import resolve_chat_service, resolve_chat_runtime
 
 if TYPE_CHECKING:
@@ -38,7 +40,7 @@ def create_router(server: "VictorFastAPIServer") -> APIRouter:
     async def start_agent(
         http_request: Request,
         task: str = Body(..., description="Task for the agent to execute"),
-        mode: str = Body("build", description="Agent mode: build, plan, explore"),
+        mode: AgentMode = Body(AgentMode.BUILD, description="Operational permissions for this run"),
         name: Optional[str] = Body(None, description="Display name for the agent"),
     ) -> JSONResponse:
         """Start a new background agent."""
@@ -83,7 +85,7 @@ def create_router(server: "VictorFastAPIServer") -> APIRouter:
 
             agent_id = await manager.start_agent(
                 task=task,
-                mode=mode,
+                mode=mode.value,
                 name=name,
                 owner_client_id=getattr(http_request.state, "client_id", None),
                 run_policy_snapshot=admitted_policy,

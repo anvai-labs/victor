@@ -53,8 +53,8 @@ import functools
 import inspect
 import logging
 import threading
-from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
+from contextlib import AbstractContextManager, asynccontextmanager
+from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -74,11 +74,32 @@ async def aclosing_if_supported(
     try:
         yield iterator
     finally:
-        close = getattr(iterator, "aclose", None)
-        if callable(close):
-            result = close()
-            if inspect.isawaitable(result):
-                await result
+        await _close_async_iterator(iterator)
+
+
+async def _close_async_iterator(iterator: AsyncIterator[Any]) -> None:
+    close = getattr(iterator, "aclose", None)
+    if callable(close):
+        result = close()
+        if inspect.isawaitable(result):
+            await result
+
+
+async def scoped_async_iterator(
+    iterator: AsyncIterator[T], scope: Callable[[], AbstractContextManager[Any]]
+) -> AsyncGenerator[T, None]:
+    """Bind execution during each pull and close, never between yields."""
+    try:
+        while True:
+            with scope():
+                try:
+                    item = await anext(iterator)
+                except StopAsyncIteration:
+                    return
+            yield item
+    finally:
+        with scope():
+            await _close_async_iterator(iterator)
 
 
 def run_sync(coro: Awaitable[T]) -> T:

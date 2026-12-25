@@ -17,6 +17,131 @@ from victor.providers.base import CompletionResponse
 
 
 @pytest.mark.asyncio
+async def test_plan_consent_never_replaces_checkpoint_or_releases_later_work():
+    service = PlanningRuntimeService(SimpleNamespace(active_session_id="root"))
+    plan = _checkpoint_plan()
+    with patch("victor.agent.planning.team_execution.SubAgentOrchestrator") as workers:
+        result = await service._execute_plan(plan, user_approved=True)
+    assert not result.success
+    assert result.step_results["gate"].metadata["approved"] is False
+    assert result.metadata["plan_execution_state"]["blocked_step_ids"] == ["later"]
+    workers.return_value.spawn.assert_not_called()
+
+
+def _checkpoint_plan():
+    return ReadableTaskPlan(
+        name="Check",
+        desc="Review",
+        complexity=TaskComplexity.SIMPLE,
+        steps=[
+            {"id": "gate", "type": "review", "exec": "checkpoint", "desc": "Confirm scope"},
+            {"id": "later", "type": "analyze", "desc": "Inspect file", "tools": ["read"]},
+        ],
+    )
+
+
+@pytest.mark.parametrize("approved", [True, False])
+async def test_checkpoint_is_a_barrier_with_scoped_consent(approved):
+    calls = []
+
+    async def decide(step, context):
+        calls.append((step.id, context["plan_step_id"], context["parent_session_id"]))
+        await asyncio.sleep(0)
+        calls.append("decision")
+        return approved, "reviewed"
+
+    async def spawn(**kwargs):
+        calls.append("work")
+        return SimpleNamespace(
+            success=True,
+            summary="Read src/main.py:12 and src/file.py:15 for tests.",
+            details={},
+            error=None,
+            tool_calls_used=1,
+            duration_seconds=0.1,
+        )
+
+    service = PlanningRuntimeService(
+        SimpleNamespace(active_session_id="root"), checkpoint_callback=decide
+    )
+    with patch("victor.agent.planning.team_execution.SubAgentOrchestrator") as workers:
+        workers.return_value.spawn = spawn
+        result = await service._execute_plan(_checkpoint_plan(), user_approved=True)
+    assert calls == [("gate", "gate", "root"), "decision"] + (["work"] if approved else [])
+    assert result.success is approved
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"id": "gate", "type": "approval", "desc": "Confirm"},
+        {"id": "gate", "type": "review", "exec": "", "execution": "checkpoint", "desc": "Confirm"},
+        ["gate", "checkpoint", "Confirm", ""],
+    ],
+)
+def test_checkpoint_aliases_cannot_become_agent_work(raw):
+    plan = ReadableTaskPlan(
+        name="Check", desc="Review", complexity=TaskComplexity.SIMPLE, steps=[raw]
+    )
+    assert plan.to_execution_plan().steps[0].is_checkpoint
+
+
+def test_branch_selection_cannot_skip_required_consent():
+    plan = _checkpoint_plan().to_execution_plan()
+    PlanningRuntimeService._skip_specific_steps(plan, ["gate"])
+    assert [step.id for step in plan.get_ready_steps()] == ["gate"]
+
+
+async def test_inferred_checkpoint_routes_before_autonomous_execution():
+    plan = ReadableTaskPlan(
+        name="Check",
+        desc="Review",
+        complexity=TaskComplexity.SIMPLE,
+        steps=[{"id": "gate", "type": "review", "desc": "Show findings for user approval"}],
+    )
+    assert plan.to_execution_plan().steps[0].execution == "approval"
+    service = PlanningRuntimeService(SimpleNamespace(active_session_id="root"))
+    with patch(
+        "victor.agent.planning.autonomous.AutonomousPlanner",
+        side_effect=AssertionError("bypassed checkpoint"),
+    ):
+        result = await service._execute_plan(plan, user_approved=True)
+    assert not result.success
+    assert result.step_results["gate"].metadata["approved"] is False
+
+
+async def test_cancelled_plan_waits_for_decision_handler_cleanup():
+    entered, cleaned = asyncio.Event(), asyncio.Event()
+
+    async def decide(step, context):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            cleaned.set()
+
+    service = PlanningRuntimeService(SimpleNamespace(), checkpoint_callback=decide)
+    task = asyncio.create_task(service._execute_plan(_checkpoint_plan()))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cleaned.is_set()
+
+
+async def test_checkpoint_cancellation_propagates_without_dispatch():
+    async def cancelled(step, context):
+        raise asyncio.CancelledError
+
+    service = PlanningRuntimeService(SimpleNamespace(), checkpoint_callback=cancelled)
+    with patch("victor.agent.planning.team_execution.SubAgentOrchestrator") as workers:
+        with pytest.raises(asyncio.CancelledError):
+            await service._execute_plan(_checkpoint_plan())
+    workers.return_value.spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_execute_plan_routes_complex_plan_through_team_adapter():
     orchestrator = SimpleNamespace(active_session_id="session_root")
     service = PlanningRuntimeService(orchestrator)
@@ -768,6 +893,112 @@ async def test_effectful_plan_decision_uses_rejected_approval_state():
     assert decision.proceed is False
     assert decision.user_approved_execution is False
     assert decision.approval_state is ApprovalState.REJECTED
+
+
+@pytest.mark.parametrize("failure", [None, EOFError(), OSError("closed")])
+async def test_required_approval_fails_closed_without_a_decision(failure):
+    service = PlanningRuntimeService(SimpleNamespace(), config=PlanningConfig(auto_approve=False))
+    with (
+        patch("sys.stdin.isatty", return_value=failure is not None),
+        patch("rich.prompt.Confirm.ask", side_effect=failure) as ask,
+    ):
+        assert (
+            await service._request_plan_approval(SimpleNamespace(name="change"), MagicMock())
+            is False
+        )
+        assert ask.call_count == int(failure is not None)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("read src/planning.py", False),
+        ("/planet", False),
+        ("/plan inspect", True),
+        ("show a plan", True),
+    ],
+)
+def test_planning_intent_distinguishes_commands_from_paths(text, expected):
+    from victor.agent.planning.intent import is_explicit_planning_request
+
+    assert is_explicit_planning_request(text) is expected
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_invalid_planning_flags_never_select_a_route(streaming):
+    from victor.agent.planning.intent import should_route_to_planner
+
+    with pytest.raises(TypeError, match="use_planning"):
+        should_route_to_planner("hello", "false", streaming=streaming, available=True)
+
+
+async def test_turn_override_preserves_configured_planning_mode():
+    direct = AsyncMock()
+    service = PlanningRuntimeService(SimpleNamespace(), direct_chat=direct)
+    service.set_planning_mode(PlanningMode.ALWAYS)
+    service._compact_context_if_needed = AsyncMock()
+    service._generate_plan = AsyncMock(side_effect=ValueError("forced"))
+    await service.chat_with_planning("hello", mode=PlanningMode.NEVER)
+    with pytest.raises(ValueError, match="forced"):
+        await service.chat_with_planning("hello")
+    direct.assert_awaited_once_with("hello")
+
+
+async def test_renderer_without_console_uses_same_gate_and_resumes_on_cancel():
+    renderer = MagicMock(console=None)
+    service = PlanningRuntimeService(
+        SimpleNamespace(), config=PlanningConfig(auto_approve=False), renderer=renderer
+    )
+    service._save_plan_to_disk = MagicMock()
+    plan = ReadableTaskPlan(
+        name="Edit",
+        desc="Edit",
+        complexity=TaskComplexity.SIMPLE,
+        steps=[["1", "write", "Edit main.py", "write"]],
+    )
+    service._request_plan_approval = AsyncMock(side_effect=asyncio.CancelledError)
+    with patch("rich.console.Console") as console, pytest.raises(asyncio.CancelledError):
+        await service._show_plan_to_user(plan)
+    renderer.pause.assert_called_once()
+    renderer.resume.assert_called_once()
+    console.assert_called_once_with(stderr=True)
+    service._save_plan_to_disk.assert_called_once_with(plan, console.return_value)
+    service._request_plan_approval.assert_awaited_once_with(plan, console.return_value)
+
+
+async def test_hidden_preview_cannot_bypass_approval():
+    service = PlanningRuntimeService(
+        SimpleNamespace(),
+        config=PlanningConfig(show_plan_before_execution=False, auto_approve=False),
+    )
+    service._compact_context_if_needed = AsyncMock()
+    service._generate_plan = AsyncMock(
+        return_value=ReadableTaskPlan(
+            name="Change",
+            desc="Edit code",
+            complexity=TaskComplexity.SIMPLE,
+            steps=[["1", "write", "Write main.py", "write"]],
+        )
+    )
+    service._save_plan_to_disk = MagicMock()
+    service._generate_plan_rejected_response = AsyncMock(
+        return_value=CompletionResponse(content="Not approved", role="assistant")
+    )
+    service._execute_plan = AsyncMock()
+    with patch("sys.stdin.isatty", return_value=False):
+        response = await service.chat_with_planning("edit", mode=PlanningMode.ALWAYS)
+    assert response.metadata["agentic_loop_success"] is False
+    service._execute_plan.assert_not_awaited()
+
+
+async def test_forced_generation_failure_never_executes_directly():
+    direct = AsyncMock()
+    service = PlanningRuntimeService(SimpleNamespace(), direct_chat=direct)
+    service._compact_context_if_needed = AsyncMock()
+    service._generate_plan = AsyncMock(side_effect=ValueError("invalid plan"))
+    with pytest.raises(ValueError, match="invalid plan"):
+        await service.chat_with_planning("hello", mode=PlanningMode.ALWAYS)
+    direct.assert_not_awaited()
 
 
 @pytest.mark.asyncio

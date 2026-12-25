@@ -31,7 +31,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any, AsyncIterator, Optional
+from contextlib import aclosing
+from typing import Any, AsyncGenerator, AsyncIterator, Optional
 
 import httpx
 
@@ -147,26 +148,48 @@ class RemoteChatClient:
         rows = payload.get("messages") if isinstance(payload, dict) else payload
         return rows if isinstance(rows, list) else []
 
-    async def stream(self, message: str) -> AsyncIterator[dict]:
-        """Stream one turn as v1 wire-event dicts from ``POST /chat/wire-stream``."""
+    async def stream(self, message: str, *, live_replies: bool = False) -> AsyncIterator[dict]:
+        """Stream one turn, never equating transport EOF with a complete turn."""
+        ended = reported_error = False
         try:
             async with self._http.stream(
                 "POST",
                 _WIRE_STREAM_PATH,
-                json={"messages": [{"role": "user", "content": message}]},
+                json={
+                    "messages": [{"role": "user", "content": message}],
+                    # Left out by default: servers ignore or predate the field.
+                    **({"live_replies": True} if live_replies else {}),
+                },
             ) as response:
                 response.raise_for_status()
-                async for wire in _parse_sse(response.aiter_bytes()):
-                    yield wire
+                async with aclosing(_parse_sse(response.aiter_bytes())) as events:
+                    async for wire in events:
+                        if ended:
+                            # Drain the response normally so server-side cleanup
+                            # isn't interrupted by a client-initiated disconnect.
+                            continue
+                        kind = wire.get("event")
+                        ended = kind == "stream_end"
+                        reported_error |= kind == "error"
+                        yield wire
         except httpx.HTTPError as exc:
-            yield {"event": "error", "message": f"remote transport failure: {exc}"}
+            if not ended and not reported_error:
+                yield {"event": "error", "message": f"remote transport failure: {exc}"}
+            else:
+                logger.debug("remote transport failed after reporting an outcome", exc_info=True)
+            return
+        if not ended and not reported_error:
+            yield {
+                "event": "error",
+                "message": "Remote stream ended before an explicit terminator; outcome is unknown",
+            }
 
     async def close(self) -> None:
         await self._http.aclose()
         await asyncio.to_thread(self._sync.close)
 
 
-async def _parse_sse(chunks: AsyncIterator[bytes]) -> AsyncIterator[dict]:
+async def _parse_sse(chunks: AsyncIterator[bytes]) -> AsyncGenerator[dict, None]:
     """Incrementally decode SSE ``data:`` records into JSON dicts.
 
     Tolerates record framing split across chunk boundaries and ignores comment/keepalive

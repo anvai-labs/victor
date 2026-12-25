@@ -6,6 +6,7 @@
 """Tests for prompt candidate hygiene checks."""
 
 from victor.framework.rl.prompt_hygiene import (
+    MAX_GROWTH_CHARS,
     MAX_REPEATED_TRIGRAMS,
     boundary_aware_truncate,
     evaluate_prompt_candidate,
@@ -24,6 +25,14 @@ class TestPromptHygiene:
 
         assert report.accepted is False
         assert "growth_exceeded" in report.violations
+
+    def test_the_default_growth_limit_is_the_shared_constant(self):
+        """GEPA asks for at most MAX_GROWTH_CHARS over a seed; the default keeps exactly that."""
+        seed = "Base prompt."
+        kept = seed + "x" * MAX_GROWTH_CHARS
+
+        assert "growth_exceeded" not in evaluate_prompt_candidate(seed, kept).violations
+        assert "growth_exceeded" in evaluate_prompt_candidate(seed, kept + "x").violations
 
     def test_rejects_repeated_trigrams(self):
         # Three repeats sufficed when the cap was zero, but that cap also

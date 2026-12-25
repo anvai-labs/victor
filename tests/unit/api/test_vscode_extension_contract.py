@@ -22,6 +22,7 @@ The router factories only touch the server at request time, so the full route ta
 built with a mock server (no orchestrator / live server needed).
 """
 
+import asyncio
 import json
 import os
 import re
@@ -142,6 +143,8 @@ def chat_http_server(request, monkeypatch, tmp_path):
     created = []
     faults = []
     stream_tools = []
+    cancelled_turn_cleaned = threading.Event()
+    response_returned = threading.Event()
 
     class FakeClient:
         async def initialize(self):
@@ -157,15 +160,31 @@ def chat_http_server(request, monkeypatch, tmp_path):
                 approval_request={"id": "approval-http", "metadata": {"hash": "abc"}},
             )
 
+        async def _after_chunk(self, message):
+            if message == "cancel this turn":
+                await asyncio.Event().wait()
+
         async def stream_chat(self, message):
             calls.append((message, get_request_correlation_id(), id(self)))
-            yield SimpleNamespace(content=f"echo:{message}", tool_calls=None)
-            if stream_tools:
-                yield SimpleNamespace(content="", tool_calls=list(stream_tools))
+            try:
+                yield SimpleNamespace(content=f"echo:{message}", tool_calls=None)
+                await self._after_chunk(message)
+                if stream_tools:
+                    yield SimpleNamespace(content="", tool_calls=list(stream_tools))
+            finally:
+                if message == "cancel this turn":
+                    await asyncio.sleep(0)
+                    cancelled_turn_cleaned.set()
 
         async def stream(self, message):
             calls.append((message, get_request_correlation_id(), id(self)))
-            yield SimpleNamespace(event_type="content", content=f"echo:{message}")
+            try:
+                yield SimpleNamespace(event_type="content", content=f"echo:{message}")
+                await self._after_chunk(message)
+            finally:
+                if message == "cancel this turn":
+                    await asyncio.sleep(0)
+                    cancelled_turn_cleaned.set()
 
     def create_client(*args):
         client = FakeClient()
@@ -205,7 +224,7 @@ def chat_http_server(request, monkeypatch, tmp_path):
         app = main.app
 
     async def capture(scope, receive, send):
-        if scope["type"] == "http" and scope["path"] == "/chat/stream":
+        if scope["type"] == "http" and scope["path"] in {"/chat/stream", "/chat/wire-stream"}:
             requests.append(scope)
 
             async def fault_injection(message):
@@ -217,7 +236,10 @@ def chat_http_server(request, monkeypatch, tmp_path):
                         message = {**message, "body": b""}
                 await send(message)
 
-            await app(scope, receive, fault_injection)
+            try:
+                await app(scope, receive, fault_injection)
+            finally:
+                response_returned.set()
         else:
             await app(scope, receive, send)
 
@@ -245,6 +267,8 @@ def chat_http_server(request, monkeypatch, tmp_path):
             created=created,
             faults=faults,
             stream_tools=stream_tools,
+            cancelled_turn_cleaned=cancelled_turn_cleaned,
+            response_returned=response_returned,
         )
     finally:
         http_server.should_exit = True
@@ -307,6 +331,25 @@ def test_actual_extension_rejects_lost_terminator_over_http(compiled_client_node
     assert len(server.calls) == 1  # Never replay a POST after an unknown outcome.
 
 
+def test_actual_extension_aborts_chat_over_http_without_replay(
+    compiled_client_node, chat_http_server
+):
+    server = chat_http_server
+    runner = _VICTOR_CLIENT_TS.parents[1] / "scripts" / "chat-contract-smoke.cjs"
+    result = subprocess.run(
+        [compiled_client_node, str(runner), server.url, server.kind, "cancelled"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["outcome"] == "cancelled"
+    assert server.response_returned.wait(5), "the transport did not close the server response"
+    assert server.cancelled_turn_cleaned.is_set(), "the router returned before draining the turn"
+    assert [call[0] for call in server.calls] == ["cancel this turn"]
+    assert len(server.requests) == 1
+
+
 @pytest.mark.parametrize("chat_http_server", ["core"], indirect=True)
 def test_actual_extension_preserves_paused_chat_over_http(compiled_client_node, chat_http_server):
     server = chat_http_server
@@ -321,6 +364,24 @@ def test_actual_extension_preserves_paused_chat_over_http(compiled_client_node, 
     assert json.loads(result.stdout)["outcome"] == "awaiting_approval"
     assert [call[0] for call in server.calls] == ["pause this turn"]
     assert server.calls[0][1]  # Existing request correlation still crosses the real route.
+
+
+@pytest.mark.parametrize("chat_http_server", ["core"], indirect=True)
+async def test_chainlit_remote_client_reports_missing_wire_terminal_over_http(chat_http_server):
+    from victor.ui.chat_app.remote_client import RemoteChatClient
+
+    server = chat_http_server
+    server.faults.append("drop_terminator")
+    client = RemoteChatClient(server.url, "contract-test-key", timeout=5)
+    try:
+        events = [event async for event in client.stream("fixture draft")]
+    finally:
+        await client.close()
+    assert [event["event"] for event in events] == ["request", "content", "error"]
+    assert events[1]["content"] == "echo:fixture draft"
+    assert "outcome is unknown" in events[-1]["message"]
+    assert [call[0] for call in server.calls] == ["fixture draft"]
+    assert [request["path"] for request in server.requests] == ["/chat/wire-stream"]
 
 
 @pytest.mark.parametrize("chat_http_server", ["core"], indirect=True)

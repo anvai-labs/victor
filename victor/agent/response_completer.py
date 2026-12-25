@@ -37,7 +37,6 @@ from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 from victor.core.errors import ProviderRateLimitError, ProviderPolicyError
 from victor.providers.base import CompletionResponse, BaseProvider, Message
-from victor.agent.services.tool_selection_runtime import TEXT_ONLY_INSTRUCTION
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +53,9 @@ def _instruction_message(prompt: str, tools: Optional[List[Any]]) -> Message:
     """
     if not tools:
         return Message(role="system", content=prompt)
+    # The services package imports this module while it initializes.
+    from victor.agent.services.tool_selection_runtime import TEXT_ONLY_INSTRUCTION
+
     return Message(role="user", content=f"{prompt} {TEXT_ONLY_INSTRUCTION}".strip())
 
 

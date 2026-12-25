@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "victor-coding"
-version = "0.16.0"
+version = "0.16.1"
 description = "Coding vertical for Victor AI - Software development, debugging, and code generation"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -34,14 +34,14 @@ classifiers = [
     "Topic :: Software Development",
 ]
 dependencies = [
-    "victor-contracts[yaml]>=0.11.0,<1.0",  # Definition-layer contract for external verticals
+    "victor-contracts[yaml]>=0.17.0,<1.0",  # Definition-layer contract for external verticals
     "victor-codegraph[treesitter]>=0.1.0",  # Shared code->CPG chunker (ADR-014); [treesitter] supplies the grammars the delegation parses JS/Go/TS/Rust with
     "defusedxml>=0.7,<1.0",  # XXE-hardened XML parsing for coverage reports
 ]
 
 [project.optional-dependencies]
 runtime = [
-    "victor-ai>=0.7.6,<1.0",  # Runtime support - optional, contract-first architecture
+    "victor-ai>=0.32.0,<1.0",  # Runtime support - optional, contract-first architecture
 ]
 native = [
     # Compatibility extra. Build the separate distribution from ./native;
@@ -67,7 +67,7 @@ dev = [
     "pytest-cov>=4.1",
     "pytest-xdist>=3.0",
     "pytest-benchmark>=5.3.1",
-    "black==26.10.1",
+    "black==26.12.0",
     "ruff>=0.5",
     "mypy==2.4.1",
 ]
@@ -150,6 +150,10 @@ coding-compaction = "victor_coding.protocols:CodingCompactionProvider"
 # Discovery makes the wheel match the source tree by construction.
 include = ["victor_coding*"]
 exclude = ["tests*", "docs*", "native*"]
+
+[tool.setuptools.package-data]
+"victor_coding" = ["tool_dependencies.yaml"]
+"victor_coding.workflows" = ["*.yaml"]
 
 [tool.black]
 line-length = 100

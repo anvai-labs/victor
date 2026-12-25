@@ -69,7 +69,8 @@ async def test_parallel_pauses_on_multiple_awaiting_members() -> None:
         _FakeMember("a2"),
         _FakeMember("a3", pause=True),
     ]
-    result = await _coordinator(members, cp).execute_task("go", {"thread_id": "t1"})
+    coordinator = _coordinator(members, cp)
+    result = await coordinator.execute_task("go", {"thread_id": "t1"})
 
     # All four ran once (concurrent wave — no early stop); two came back awaiting.
     assert all(m.calls == 1 for m in members)
@@ -80,6 +81,10 @@ async def test_parallel_pauses_on_multiple_awaiting_members() -> None:
     assert set(result["paused_member_ids"]) == {"a1", "a3"}
     approvals = {a["member_id"]: a["approval_request"] for a in result["awaiting_approvals"]}
     assert approvals == {"a1": _approval("a1"), "a3": _approval("a3")}
+    typed = coordinator._dict_result_to_team_result(result, formation=TeamFormation.PARALLEL)
+    snapshot = typed.to_dict()
+    assert snapshot["paused_member_ids"] == result["paused_member_ids"]
+    assert snapshot["awaiting_approvals"] == result["awaiting_approvals"]
     assert result["thread_id"] == "t1"
 
     # Only the completed members are in the results (awaiting ones excluded → they re-run).

@@ -113,6 +113,24 @@ class TestDoctorChecks:
         )
         assert has_checks
 
+    def test_optional_runtime_packages_have_actionable_diagnostics(self):
+        doctor = DoctorChecks()
+        with patch.object(
+            doctor,
+            "check_pip_package",
+            side_effect=lambda name: name not in {"aiosqlite", "sentence-transformers"},
+        ):
+            doctor.check_dependencies()
+        by_name = {check.name: check for check in doctor.checks}
+        for package, capability in [
+            ("aiosqlite", "checkpoints"),
+            ("sentence-transformers", "embeddings"),
+        ]:
+            result = by_name[f"Optional: {package}"]
+            assert result.severity == Severity.INFO
+            assert capability in result.message and package in result.suggestion
+            assert "provider" not in result.suggestion
+
     def test_run_all_checks(self):
         """Running all checks executes all check methods."""
         doctor = DoctorChecks()
@@ -559,6 +577,77 @@ class TestSandboxPostureCheck:
         doctor = self._doctor()
         names = [c.name for c in doctor.run_all_checks()]
         assert "Sandbox Posture" in names
+
+
+class TestTlsPostureCheck:
+    """Connections Victor negotiates itself are post-quantum only when the
+    interpreter's OpenSSL offers a hybrid group (3.5 and newer)."""
+
+    def _doctor(self):
+        from victor.ui.commands.doctor import DoctorChecks as Doctor
+
+        return Doctor()
+
+    def _check(self, monkeypatch, version, info):
+        import ssl
+
+        monkeypatch.setattr(ssl, "OPENSSL_VERSION", version)
+        monkeypatch.setattr(ssl, "OPENSSL_VERSION_INFO", info)
+        doctor = self._doctor()
+        doctor.check_tls_posture()
+        checks = [c for c in doctor.checks if c.name == "TLS Posture"]
+        assert len(checks) == 1
+        return checks[0]
+
+    @pytest.mark.parametrize(
+        "version,info",
+        [
+            ("OpenSSL 3.6.3 9 Jun 2026", (3, 6, 3, 0, 0)),
+            ("OpenSSL 3.5.0 8 Apr 2025", (3, 5, 0, 0, 0)),
+        ],
+    )
+    def test_openssl_35_or_newer_offers_post_quantum(self, monkeypatch, version, info):
+        check = self._check(monkeypatch, version, info)
+        assert check.severity.value == "success"
+        assert "post-quantum" in check.message
+        assert version in check.message
+
+    @pytest.mark.parametrize(
+        "version,info",
+        [
+            # The OpenSSL of Ubuntu 24.04, the base of the release Docker image.
+            ("OpenSSL 3.0.13 30 Jan 2024", (3, 0, 13, 0, 0)),
+            ("OpenSSL 3.4.1 11 Feb 2025", (3, 4, 1, 0, 0)),
+        ],
+    )
+    def test_older_openssl_is_information_and_names_the_floor(self, monkeypatch, version, info):
+        check = self._check(monkeypatch, version, info)
+        # Not a warning: `print_results` calls an install ready only with at most
+        # two warnings, and the library is not something Victor's settings change.
+        assert check.severity.value == "info"
+        assert "classical" in check.message
+        assert "3.5" in check.suggestion
+
+    def test_a_non_openssl_library_is_not_judged_by_openssl_versions(self, monkeypatch):
+        # LibreSSL reports 3.x too; its number says nothing about post-quantum groups.
+        check = self._check(monkeypatch, "LibreSSL 3.9.2", (3, 9, 2, 0, 0))
+        assert check.severity.value == "info"
+        assert "LibreSSL 3.9.2" in check.message
+
+    def test_an_older_library_alone_keeps_an_install_ready(self, monkeypatch, capsys):
+        import ssl
+
+        monkeypatch.setattr(ssl, "OPENSSL_VERSION", "OpenSSL 3.0.13 30 Jan 2024")
+        monkeypatch.setattr(ssl, "OPENSSL_VERSION_INFO", (3, 0, 13, 0, 0))
+        doctor = self._doctor()
+        doctor.check_tls_posture()
+        assert doctor.print_results() == 0
+        assert "ready to use" in capsys.readouterr().out
+
+    def test_included_in_run_all_checks(self):
+        doctor = self._doctor()
+        names = [c.name for c in doctor.run_all_checks()]
+        assert "TLS Posture" in names
 
 
 class TestMcpClientsCheck:

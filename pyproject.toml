@@ -18,7 +18,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "victor-ai"
-version = "0.35.1"
+version = "0.36.0"
 description = "Open-source agentic AI framework with multi-provider support, workflow orchestration, and extensible tool system"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -56,7 +56,6 @@ dependencies = [
     "pydantic-settings>=2.0",
     "python-dotenv>=1.0",
     "typing-extensions>=4.9",  # Shared typing helpers used by runtime and contracts
-    "orjson>=3.9.0",  # Fast JSON serialization (Rust-backed, 5-10x faster than stdlib)
     # Typed provider runtime and wire transport; Sandhi is a core boundary, not an extra.
     # 0.26+ required for OpenaiChatCompletions endpoint_profile (max_completion_tokens dialect)
     "sandhi-gateway>=0.26.0",
@@ -76,6 +75,11 @@ dependencies = [
 
     # Async
     "httpx>=0.27",
+    # anyio 4.2 and 4.3 can leave a task's cancellation counter raised after a
+    # happy-eyeballs connect (the scope's cancel is requested but never delivered).
+    # The team coordinator's "no work after a cancellation request" guard then
+    # refuses the rest of the run. 4.4.0 uncancels in that case.
+    "anyio>=4.4.0",
     "aiofiles>=23.0",
     "aiohttp>=3.14.3",
 
@@ -235,9 +239,9 @@ dev = [
     "pandas>=2.0",  # For data analysis handler tests
 
     # Linting/Formatting
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "mypy==2.4.1",
-    "black==26.10.1",
+    "black==26.12.0",
 
     # Code complexity analysis
     "radon>=6.0",
@@ -307,9 +311,9 @@ ci = [
     "scikit-learn>=1.4",  # FEP-0012 edge-classifier trainer round-trip tests
 
     # Linting/Formatting/Typing
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "mypy==2.4.1",
-    "black==26.10.1",
+    "black==26.12.0",
     "radon>=6.0",
     "types-pyyaml",
     "types-aiofiles",
@@ -581,7 +585,7 @@ apple-silicon = [
 #   pip install victor-ai[native]
 # Build from source: cd rust && maturin develop --release
 native = [
-    "victor-native>=0.35.1",
+    "victor-native>=0.36.0",
 ]
 
 # Extracted vertical packages (optional meta-extras for cross-repo installs)
@@ -783,6 +787,8 @@ victor = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Tests import from examples/. `python -m pytest` adds the root by itself; `pytest` does not.
+pythonpath = ["."]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]

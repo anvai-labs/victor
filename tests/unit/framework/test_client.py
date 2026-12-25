@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from victor.core.container import ServiceContainer
 from victor.framework.agent import Agent
 from victor.framework.agent_components import AgentSession
 from victor.framework.client import VictorClient
@@ -15,7 +17,8 @@ from victor.framework.session_config import SessionConfig
 @pytest.mark.asyncio
 async def test_victor_client_ensure_initialized_uses_provider_defaults() -> None:
     config = SessionConfig.from_cli_flags(tool_budget=4)
-    client = VictorClient(config, container=object())
+    container = ServiceContainer()
+    client = VictorClient(config, container=container)
     settings = SimpleNamespace(
         provider=SimpleNamespace(
             default_provider="ollama",
@@ -36,13 +39,15 @@ async def test_victor_client_ensure_initialized_uses_provider_defaults() -> None
         provider="ollama",
         model="mistral-tools:7b-instruct",
         session_config=config,
+        _container=container,
     )
 
 
 @pytest.mark.asyncio
 async def test_victor_client_does_not_clobber_profile_with_settings_defaults() -> None:
     config = SessionConfig.from_cli_flags(agent_profile="zai-coding")
-    client = VictorClient(config, container=object())
+    container = ServiceContainer()
+    client = VictorClient(config, container=container)
     settings = SimpleNamespace(
         provider=SimpleNamespace(
             default_provider="ollama",
@@ -63,7 +68,103 @@ async def test_victor_client_does_not_clobber_profile_with_settings_defaults() -
         provider=None,
         model=None,
         session_config=config,
+        _container=container,
     )
+
+
+async def test_cold_initialization_is_shared_even_if_the_initiating_waiter_cancels(monkeypatch):
+    client = VictorClient(SessionConfig(), container=ServiceContainer())
+    constructing = asyncio.Event()
+    release = asyncio.Event()
+    agent = SimpleNamespace(close=AsyncMock())
+
+    async def construct(**_):
+        constructing.set()
+        await release.wait()
+        return agent
+
+    create = AsyncMock(side_effect=construct)
+    monkeypatch.setattr(Agent, "create", create)
+    first = asyncio.create_task(client.initialize())
+    survivors = []
+    try:
+        async with asyncio.timeout(5):
+            await constructing.wait()
+            survivors = [asyncio.create_task(client.initialize()) for _ in range(2)]
+            await asyncio.sleep(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            assert not any(task.done() for task in survivors)
+            release.set()
+            assert all(result is agent for result in await asyncio.gather(*survivors))
+            assert await client.initialize() is agent
+        create.assert_awaited_once()
+    finally:
+        release.set()
+        await asyncio.gather(first, *survivors, return_exceptions=True)
+        await client.close()
+    agent.close.assert_awaited_once()
+
+
+async def test_cold_waiters_share_failure_before_a_later_explicit_retry(monkeypatch):
+    client = VictorClient(SessionConfig(), container=ServiceContainer())
+    constructing = asyncio.Event()
+    release = asyncio.Event()
+    agent = SimpleNamespace(close=AsyncMock())
+    failing = True
+
+    async def construct(**_):
+        constructing.set()
+        await release.wait()
+        if failing:
+            raise RuntimeError("fixture startup failure")
+        return agent
+
+    create = AsyncMock(side_effect=construct)
+    monkeypatch.setattr(Agent, "create", create)
+    waiters = [asyncio.create_task(client.initialize()) for _ in range(2)]
+    try:
+        async with asyncio.timeout(5):
+            await constructing.wait()
+            release.set()
+            results = await asyncio.gather(*waiters, return_exceptions=True)
+            assert all(isinstance(result, RuntimeError) for result in results)
+            assert all(str(result) == "fixture startup failure" for result in results)
+            create.assert_awaited_once()
+            assert client._agent is None
+            failing = False
+            assert await client.initialize() is agent
+            assert create.await_count == 2
+    finally:
+        release.set()
+        await asyncio.gather(*waiters, return_exceptions=True)
+        await client.close()
+
+
+async def test_context_setup_failure_closes_unready_agent_without_publishing_it(monkeypatch):
+    client = VictorClient(SessionConfig(), container=ServiceContainer())
+
+    class UnreadyAgent:
+        close = AsyncMock()
+
+        @property
+        def execution_context(self):
+            raise RuntimeError("fixture context failed")
+
+    unready = UnreadyAgent()
+    ready = SimpleNamespace(close=AsyncMock())
+    monkeypatch.setattr(Agent, "create", AsyncMock(side_effect=[unready, ready]))
+    try:
+        with pytest.raises(RuntimeError, match="fixture context failed"):
+            await client.initialize()
+        unready.close.assert_awaited_once()
+        assert client._agent is None
+        assert await client.initialize() is ready
+    finally:
+        await client.close()
+    unready.close.assert_awaited_once()
+    ready.close.assert_awaited_once()
 
 
 def test_session_config_normalizes_provider_override_and_applies_endpoint() -> None:
@@ -115,18 +216,27 @@ def test_session_config_rejects_endpoint_for_cloud_provider() -> None:
         SessionConfig.from_cli_flags(provider="openai", endpoint="https://custom.example")
 
 
+def test_victor_client_rejects_a_container_already_owned_by_another_client() -> None:
+    container = ServiceContainer()
+    first = VictorClient(SessionConfig(), container=container)
+    with pytest.raises(ValueError, match="already owned"):
+        VictorClient(SessionConfig(), container=container)
+    assert first._container is container
+
+
 def test_victor_client_bootstrap_container_uses_bootstrap_factory_result() -> None:
     client = VictorClient(SessionConfig())
     sentinel_container = object()
+    settings = object()
 
     with patch(
         "victor.core.bootstrap.bootstrap_container",
         return_value=sentinel_container,
     ) as bootstrap_container:
-        result = client._bootstrap_container()
+        result = client._bootstrap_container(settings)
 
     assert result is sentinel_container
-    bootstrap_container.assert_called_once_with()
+    bootstrap_container.assert_called_once_with(settings=settings, publish_global=False)
 
 
 @pytest.mark.asyncio

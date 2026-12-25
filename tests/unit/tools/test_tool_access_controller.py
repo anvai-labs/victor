@@ -221,6 +221,48 @@ class TestSafetyLayer:
 # =============================================================================
 
 
+def test_cached_single_and_bulk_access_follow_live_mode_and_back(mock_registry):
+    from victor.core.mode_controller import AgentMode, AgentModeController
+
+    modes = AgentModeController()
+    layer = ModeLayer()
+    layer.set_mode_controller(modes)
+    access = ToolAccessController(registry=mock_registry, layers=[layer])
+    names = {"read", "shell", "bash", "edit", "web_fetch", "git_show", "plan_files"}
+    mock_registry.list_tools.return_value = [MagicMock() for _ in names]
+    for tool, name in zip(mock_registry.list_tools.return_value, names):
+        tool.name = name
+    for mode in AgentMode:
+        modes.switch_mode(mode)
+        expected = {name for name in names if modes.is_tool_allowed(name)}
+        assert access.get_allowed_tools() == expected
+        assert {name for name in names if access.check_access(name).allowed} == expected
+        assert layer.get_mode_info().name == mode.value.upper()
+    modes.previous_mode()
+    assert access.get_allowed_tools() == {name for name in names if modes.is_tool_allowed(name)}
+
+
+def test_explicit_empty_session_does_not_reuse_unrestricted_cache(mock_registry):
+    access = ToolAccessController(registry=mock_registry, layers=[SessionLayer()])
+    context = ToolAccessContext()
+    assert access.check_access("read", context).allowed
+    assert access.get_allowed_tools(context)
+    empty = ToolAccessContext(session_enabled_tools=set())
+    assert not access.check_access("read", empty).allowed
+    assert not access.get_allowed_tools(empty)
+
+
+def test_task_policy_cannot_reenable_mode_denied_edit():
+    from victor.core.mode_controller import AgentMode, AgentModeController
+    from victor.tools.write_path_policy import WritePathPolicy, set_active_write_policy
+
+    layer = ModeLayer()
+    layer.set_mode_controller(AgentModeController(AgentMode.REVIEW))
+    set_active_write_policy(WritePathPolicy.full_access())
+    assert not layer.check("edit", None)[0]
+    assert layer.check("read", None)[0]
+
+
 class TestModeLayer:
     """Tests for ModeLayer."""
 

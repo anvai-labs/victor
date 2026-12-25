@@ -14,9 +14,13 @@
 
 """Tests for agentic loop nodes (perceive, plan, act, evaluate)."""
 
+import contextlib
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
+from victor.core.errors import ProviderConnectionError
+from victor.framework.evaluation_nodes import EvaluationDecision
 from victor.framework.graph import CopyOnWriteState
 from victor.framework.agentic_graph.state import (
     AgenticLoopStateModel,
@@ -330,19 +334,31 @@ class TestActNode:
         # Should have a basic action result
         assert result.action_result is not None
 
-    @pytest.mark.asyncio
-    async def test_act_node_records_degradation_event_on_error(self):
-        """Action failures should be recorded in graph-side degradation metadata."""
-        state = create_initial_state(query="Write code")
+    @pytest.mark.parametrize("error", [RuntimeError("bug"), ProviderConnectionError("dropped")])
+    async def test_act_node_propagates_a_failed_turn(self, error):
+        """A failed turn must not become a result that EVALUATE can repeat."""
         mock_executor = AsyncMock()
         mock_executor._is_question_only = lambda message: False
-        mock_executor.execute_turn = AsyncMock(side_effect=RuntimeError("provider failed"))
+        mock_executor.execute_turn = AsyncMock(side_effect=error)
 
-        result = await act_node(state, turn_executor=mock_executor)
+        with pytest.raises(type(error)) as caught:
+            await act_node(create_initial_state(query="Write code"), turn_executor=mock_executor)
 
-        assert result.action_result["error"] == "provider failed"
-        assert result.degradation_events[-1]["failure_type"] == "ACTION_ERROR"
-        assert result.degradation_events[-1]["source"] == "agentic_graph"
+        assert caught.value is error
+
+    async def test_act_node_flattens_nested_caller_overrides(self):
+        """The turn reads overrides flat; the loop context nests them."""
+        mock_executor = AsyncMock()
+        mock_executor._is_question_only = lambda message: False
+        state = create_initial_state(
+            query="q", context={"runtime_context_overrides": {"tool_budget": 7}}
+        )
+
+        with contextlib.suppress(Exception):  # the mock result is not a TurnResult
+            await act_node(state, turn_executor=mock_executor)
+
+        passed = mock_executor.execute_turn.await_args.kwargs["runtime_context_overrides"]
+        assert passed["tool_budget"] == 7
 
 
 class TestEvaluateNode:
@@ -485,7 +501,7 @@ class TestDecideEdge:
         assert next_node == "__end__"
 
     def test_decide_edge_retry(self):
-        """Test decide edge routes to act for retry."""
+        """A retry goes through PERCEIVE, which counts the iteration."""
         state = create_initial_state(query="Task")
         state = state.model_copy(
             update={
@@ -494,7 +510,14 @@ class TestDecideEdge:
         )
 
         next_node = decide_edge(state)
-        assert next_node == "act"
+        assert next_node == "perceive"
+
+    @pytest.mark.parametrize("decision", ["escalate", EvaluationDecision.ESCALATE])
+    def test_decide_edge_escalate_ends_the_run(self, decision):
+        state = create_initial_state(query="Task").model_copy(
+            update={"evaluation": {"decision": decision}}
+        )
+        assert decide_edge(state) == "__end__"
 
     def test_decide_edge_max_iterations(self):
         """Test decide edge stops at max iterations."""
@@ -676,6 +699,7 @@ class TestNodeIntegration:
             return_value=MagicMock(
                 response="Here's help",
                 tool_results=[],
+                disposition="continue",
             )
         )
         state = await act_node(state, turn_executor=mock_executor)

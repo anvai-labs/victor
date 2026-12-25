@@ -1065,9 +1065,8 @@ def _parse_hitl_node(node_data: Dict[str, Any]) -> WorkflowNode:
     )
 
 
-# Values the team step executor (victor.workflows.executors.team) maps
-# explicitly. Anything else would silently degrade to a default there, so the
-# loader rejects it instead.
+# The declarative subset is intentionally narrower than the runtime enum.
+# Additional strategies need their configuration and bindings validated first.
 TEAM_FORMATIONS: Tuple[str, ...] = (
     "sequential",
     "parallel",
@@ -1107,9 +1106,6 @@ TEAM_MEMBER_KEYS: Tuple[str, ...] = (
     "expertise",
     "personality",
 )
-# Role names the executor maps aliased roles to; used to predict the member id
-# it generates when a member has none.
-_TEAM_ROLE_RUNTIME_VALUE = {"writer": "executor", "analyst": "researcher"}
 
 
 def _team_error(node_id: str, message: str) -> YAMLWorkflowError:
@@ -1188,7 +1184,9 @@ def _parse_team_member(node_id: str, index: int, member: Any) -> Dict[str, Any]:
         _team_check_type(node_id, where, normalized, key, "bool")
     for key in ("allowed_tools", "expertise", "delegation_targets"):
         _team_check_type(node_id, where, normalized, key, "list")
-    normalized.setdefault("id", f"{_TEAM_ROLE_RUNTIME_VALUE.get(role, role)}_{index}")
+        if key != "expertise" and any(not name.strip() for name in normalized.get(key, [])):
+            raise _team_error(node_id, f"{where} {key} contains a blank name")
+    normalized.setdefault("id", f"{TeamStepWorkflow.runtime_role(role)}_{index}")
     return normalized
 
 
@@ -1552,6 +1550,35 @@ def _parse_node(
         raise YAMLWorkflowError(f"Unknown node type: '{node_type_str}'. Valid types: {valid_types}")
 
 
+# Every key read from a workflow's ``execution`` mapping.
+_EXECUTION_KEYS = frozenset(
+    {
+        "all_predecessors",
+        "default_node_timeout",
+        "default_node_timeout_seconds",
+        "max_execution_timeout_seconds",
+        "max_iterations",
+        "max_retries",
+        "timeout",
+    }
+)
+
+
+def _reject_misplaced_order_switch(value: Any, location: str) -> None:
+    """Fail when ``all_predecessors`` is set anywhere it would have no effect."""
+    if isinstance(value, dict):
+        if "all_predecessors" in value:
+            raise YAMLWorkflowError(
+                f"all_predecessors has no effect in {location}. Move it under the "
+                "workflow's execution mapping."
+            )
+        for key, item in value.items():
+            _reject_misplaced_order_switch(item, f"{location}, {key}")
+    elif isinstance(value, list):
+        for item in value:
+            _reject_misplaced_order_switch(item, location)
+
+
 def load_workflow_from_dict(
     data: Dict[str, Any],
     name: str,
@@ -1579,27 +1606,70 @@ def load_workflow_from_dict(
     if config.base_dir:
         node_list = _expand_refs(node_list, config.base_dir)
 
+    execution_settings = data.get("execution") or {}
+    if not isinstance(execution_settings, dict):
+        raise YAMLWorkflowError(f"Workflow '{name}': execution must be a mapping")
+    unknown_settings = sorted(str(key) for key in set(execution_settings) - _EXECUTION_KEYS)
+    if unknown_settings:
+        logger.warning(
+            "Workflow '%s' has unknown execution settings, which are ignored: %s",
+            name,
+            ", ".join(unknown_settings),
+        )
+    # The one valid place is a direct key of this workflow's execution mapping.
+    # Nodes are checked below, after external references are expanded.
+    elsewhere = {key: item for key, item in data.items() if key not in ("execution", "nodes")}
+    _reject_misplaced_order_switch(elsewhere, f"workflow '{name}'")
+    _reject_misplaced_order_switch(
+        {key: item for key, item in execution_settings.items() if key != "all_predecessors"},
+        f"execution of workflow '{name}'",
+    )
+    all_predecessors = execution_settings.get("all_predecessors", False)
+    if not isinstance(all_predecessors, bool):
+        raise YAMLWorkflowError("execution.all_predecessors must be a boolean")
+
     # Parse nodes
     nodes: Dict[str, WorkflowNode] = {}
     for node_data in node_list:
         if "id" not in node_data:
             raise YAMLWorkflowError("Node missing required 'id' field")
 
+        for marker in ("needs", "depends_on"):
+            if marker in node_data:
+                message = (
+                    f"Node {node_data['id']!r} in workflow '{name}' has unsupported field "
+                    f"{marker!r}. Set execution.all_predecessors to true and list this node "
+                    "in each predecessor's next list."
+                )
+                if all_predecessors:
+                    raise YAMLWorkflowError(message)
+                logger.warning(
+                    "%s The field is ignored and will become an error in the next release.",
+                    message,
+                )
+        _reject_misplaced_order_switch(node_data, f"node {node_data['id']!r}")
+        if all_predecessors:
+            node_id = node_data["id"]
+            if not isinstance(node_id, str) or not node_id or node_id in nodes:
+                raise YAMLWorkflowError(f"Invalid or duplicate static node ID {node_id!r}")
+            targets = node_data.get("next", [])
+            if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
+                raise YAMLWorkflowError(f"Static node {node_id!r} requires a list of next IDs")
+            if node_data.get("continue_on_error") is True:
+                raise YAMLWorkflowError(
+                    f"Node {node_id!r} sets continue_on_error, but all_predecessors stops at "
+                    "any failure. Remove continue_on_error or set it to false."
+                )
         node = _parse_node(node_data, config)
         nodes[node.id] = node
 
-    # Auto-chain sequential nodes (like WorkflowBuilder)
-    # Connect nodes that don't have explicit "next" to the following node
-    for i, node_data in enumerate(node_list[:-1]):
-        node_id = node_data["id"]
-        node = nodes[node_id]
-        # Skip condition nodes (they use branches)
-        if isinstance(node, ConditionNode):
-            continue
-        # Auto-chain if no explicit next_nodes
-        if not node.next_nodes:
-            next_node_id = node_list[i + 1]["id"]
-            node.next_nodes.append(next_node_id)
+    # Automatic chaining is a routing convenience. Static dependencies
+    # must be explicit, including when an intermediate node is a leaf.
+    if not all_predecessors:
+        for current, following in zip(node_list, node_list[1:]):
+            node = nodes[current["id"]]
+            if not isinstance(node, ConditionNode) and not node.next_nodes:
+                node.next_nodes.append(following["id"])
 
     # Determine start node
     start_node = data.get("start_node")
@@ -1635,7 +1705,6 @@ def load_workflow_from_dict(
 
     # Parse workflow-level execution settings
     # These can be specified at workflow level or in metadata
-    execution_settings = data.get("execution", {}) or {}
     max_execution_timeout = (
         execution_settings.get("timeout")
         or execution_settings.get("max_execution_timeout_seconds")
@@ -1679,6 +1748,7 @@ def load_workflow_from_dict(
         default_node_timeout_seconds=default_node_timeout,
         max_iterations=max_iterations,
         max_retries=max_retries,
+        all_predecessors=all_predecessors,
     )
 
     # Validate
@@ -1718,6 +1788,15 @@ def load_workflow_from_yaml(
 
     # Check for workflows key
     workflows_data = data.get("workflows", data)
+    for mapping in (data, workflows_data):
+        if isinstance(mapping, dict):
+            # Each workflow checks its own contents when it is loaded.
+            shared = {
+                key: item
+                for key, item in mapping.items()
+                if key != "workflows" and not (isinstance(item, dict) and "nodes" in item)
+            }
+            _reject_misplaced_order_switch(shared, "the file outside a workflow")
 
     if workflow_name:
         if workflow_name not in workflows_data:

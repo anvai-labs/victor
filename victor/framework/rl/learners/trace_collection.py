@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import gzip
 import logging
+from dataclasses import replace
 from json import JSONDecodeError
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -122,6 +123,29 @@ def normalize_provider_label(raw: str) -> str:
     return label.lower()
 
 
+def _positive_int(value: Any) -> int:
+    """``value`` when it is a positive int (``bool`` is not one), else 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def absorb_token_usage(session: Dict[str, Any], event_type: str, data: Any) -> None:
+    """Add a completed stream's token usage to its session.
+
+    ``tokens`` was initialised to zero and never increased, so every trace
+    reported ``tokens_used=0`` and the reflection told the model that the
+    sessions cost nothing. Only ``stream_completed`` carries a count; a stream
+    that failed reports none and adds nothing.
+    """
+    if event_type != "stream_completed" or not isinstance(data, dict):
+        return
+    total = _positive_int(data.get("total_tokens"))
+    if total == 0:
+        total = _positive_int(data.get("prompt_tokens")) + _positive_int(
+            data.get("completion_tokens")
+        )
+    session["tokens"] += total
+
+
 def absorb_run_kind(session: Dict[str, Any], event: Dict[str, Any]) -> None:
     """Record the run kind the emitter stamped on this event.
 
@@ -206,8 +230,11 @@ def scope_traces_to_provider(
 def merge_traces(*trace_lists: List[ExecutionTrace]) -> List[ExecutionTrace]:
     """Merge multiple trace lists, deduplicating by session_id.
 
-    When the same session_id appears in multiple sources, the
-    version with more tool_call_details wins (richer data).
+    When the same session_id appears in multiple sources, the version with
+    more tool_call_details wins (richer data), and it carries the larger
+    token usage: the usage log has the count and the conversation store the
+    detail, so neither source is complete on its own. The inputs are left as
+    they are.
     """
     by_id: Dict[str, ExecutionTrace] = {}
     for traces in trace_lists:
@@ -215,9 +242,12 @@ def merge_traces(*trace_lists: List[ExecutionTrace]) -> List[ExecutionTrace]:
             existing = by_id.get(t.session_id)
             if existing is None:
                 by_id[t.session_id] = t
-            elif len(t.tool_call_details) > len(existing.tool_call_details):
-                # Prefer the richer trace
-                by_id[t.session_id] = t
+                continue
+            tokens = max(existing.tokens_used, t.tokens_used)
+            kept = t if len(t.tool_call_details) > len(existing.tool_call_details) else existing
+            if kept.tokens_used != tokens:
+                kept = replace(kept, tokens_used=tokens)
+            by_id[t.session_id] = kept
     merged = list(by_id.values())
     merged.sort(key=lambda t: -t.completion_score)
     return merged
@@ -350,6 +380,7 @@ class TraceCollector:
                                     sessions[sid]["details"] = []  # v2: per-call details
                             absorb_session_identity(sessions[sid], data)
                             absorb_run_kind(sessions[sid], event)
+                            absorb_token_usage(sessions[sid], event.get("event_type", ""), data)
                             handle_event(sessions[sid], event.get("event_type", ""), data)
                         except (JSONDecodeError, KeyError):
                             continue

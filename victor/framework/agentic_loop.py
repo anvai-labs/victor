@@ -75,12 +75,15 @@ from typing import (
     Literal,
     Optional,
     Protocol,
+    Set,
+    Tuple,
     Union,
     TYPE_CHECKING,
 )
 
 from victor.core.async_utils import aclosing_if_supported
 from victor.agent.action_authorizer import ActionIntent
+from victor.framework.agentic_graph.streaming_act import StreamingActBridge
 from victor.framework.agentic_graph.turn_record import (
     TURN_RECORD_SCHEMA_VERSION,
     TurnRecord,
@@ -199,6 +202,7 @@ if TYPE_CHECKING:
         TurnExecutor,
         TurnResult,
     )
+    from victor.framework.loop_state import LoopState
     from victor.storage.memory.unified import UnifiedMemoryCoordinator
     from victor.framework.verification import VerificationResult
 
@@ -593,6 +597,12 @@ class TurnEvaluationOutcome:
 _UNSET_INTENT: Any = object()
 
 
+def _add_event(state: Dict[str, Any], key: str, event: Dict[str, Any]) -> None:
+    """Record ``event`` in a new list under ``key``. The list ``state`` holds may belong
+    to the caller's run context, or to a graph state, which is a value object."""
+    state[key] = [*(state.get(key) or []), event]
+
+
 @dataclass
 class _GraphEvaluatorAdapter:
     """Adapt the loop's shared evaluation seam to the graph dependency contract."""
@@ -699,6 +709,11 @@ class AgenticLoop(TopologyPlanningMixin):
         self._verifier = verifier
         self._max_verify_retries = max_verify_retries
         self._verify_retries = 0
+        self._graph_evaluation_state: Dict[str, Any] = {}
+        # The caller's keys in it, and which of them still lack what its context gives.
+        self._graph_criteria: Set[str] = set()
+        self._graph_marker: Optional[str] = None
+        self._graph_continued: Set[str] = set()
         # FEP-0019 Phase 3: proactive LSP context injection. The flag is read off
         # the turn_executor (set by Agent.create from SessionConfig.lsp_perception)
         # so neither AgenticLoop construction site needs a new param.
@@ -890,19 +905,80 @@ class AgenticLoop(TopologyPlanningMixin):
         raise RuntimeError("Runtime intelligence did not produce a perception snapshot")
 
     def _reset_run_state(self) -> None:
-        """Reset run-owned evaluation state for buffered and token-streamed execution."""
-        self._progress_scores = []
-        self._score_history = []
-        self._verify_retries = 0  # FEP-0018: reset per run
-        self._last_lsp_signature = None  # FEP-0019 Phase 3: reset per run
-        self.turn_evaluation_controller.reset()  # resets spin_detector + content-repetition + plateau
-        self.criteria_builder.reset()
-        # Both collaborators exist even when disabled; their state belongs to this run.
-        self.effect_gate.reset()
+        """Reset run-owned evaluation state for buffered and token-streamed execution.
+
+        A new run and a run continued from an empty saved state start the same way, so the
+        reset restores ``LoopState.empty()``.
+        """
+        from victor.framework.loop_state import LoopState
+
+        self.restore_loop_state(LoopState.empty())
+
+    def snapshot_loop_state(self) -> LoopState:
+        """Copy what the loop itself remembers about the current run, as plain data.
+
+        That is the turn decision's memory, the three gates, the collected criteria, the
+        loop's own counters and what evaluation added to the graph's state; not the rest of
+        the run's state (see :mod:`victor.framework.loop_state`). The copy does not change
+        when the run goes on.
+        """
+        from victor.framework.loop_state import (
+            LOOP_STATE_SCHEMA_VERSION,
+            CriteriaGateHistory,
+            LoopCounters,
+            LoopState,
+            RunEvidence,
+        )
+
+        # Like _evaluate, which works without the criteria gate on a loop built without one.
+        criteria_gate = getattr(self, "criteria_gate", None)
+        return LoopState(
+            schema_version=LOOP_STATE_SCHEMA_VERSION,
+            turn=self.turn_evaluation_controller.snapshot(),
+            effect_gate=self.effect_gate.snapshot(),
+            criteria_gate=(
+                criteria_gate.snapshot() if criteria_gate is not None else CriteriaGateHistory()
+            ),
+            per_turn_auditor=self.per_turn_auditor.snapshot(),
+            criteria_builder=self.criteria_builder.snapshot(),
+            counters=LoopCounters(
+                progress_scores=list(self._progress_scores),
+                score_history=list(self._score_history),
+                verify_retries=self._verify_retries,
+                last_lsp_signature=self._last_lsp_signature,
+            ),
+            run_evidence=RunEvidence.of(
+                self._graph_evaluation_state,
+                criteria=self._graph_criteria,
+                marker=self._graph_marker,
+            ),
+        )
+
+    def restore_loop_state(self, state: LoopState) -> None:
+        """Forget the current run and remember ``state`` instead.
+
+        Thresholds and other configuration do not change. A disabled effect gate keeps
+        nothing, as after its reset, so its saved section is dropped while the gate is off.
+        Restoring does not touch the state a caller holds.
+        """
+        from victor.framework.loop_state import LoopState
+
+        remembered = LoopState.model_validate(state)
+        self.turn_evaluation_controller.restore(remembered.turn)
+        self.criteria_builder.restore(remembered.criteria_builder)
+        self.effect_gate.restore(remembered.effect_gate)
         criteria_gate = getattr(self, "criteria_gate", None)
         if criteria_gate is not None:
-            criteria_gate.reset()
-        self.per_turn_auditor.reset()
+            criteria_gate.restore(remembered.criteria_gate)
+        self.per_turn_auditor.restore(remembered.per_turn_auditor)
+        self._progress_scores = list(remembered.counters.progress_scores)
+        self._score_history = list(remembered.counters.score_history)
+        self._verify_retries = remembered.counters.verify_retries  # FEP-0018: one count per run
+        self._last_lsp_signature = remembered.counters.last_lsp_signature  # FEP-0019 Phase 3
+        self._graph_evaluation_state = remembered.run_evidence.to_state()
+        self._graph_criteria = {part.name for part in remembered.run_evidence.collected}
+        self._graph_marker = remembered.run_evidence.completion_marker
+        self._graph_continued = set(self._graph_criteria)
 
     async def evaluate_completed_turn(
         self,
@@ -1204,7 +1280,9 @@ class AgenticLoop(TopologyPlanningMixin):
                     elif not use_llm_planning:
                         planning_selection_policy = "heuristic_fast_path"
 
-                    state.setdefault("planning_events", []).append(
+                    _add_event(
+                        state,
+                        "planning_events",
                         {
                             "selection_policy": planning_selection_policy,
                             "used_llm_planning": bool(use_llm_planning),
@@ -1226,7 +1304,7 @@ class AgenticLoop(TopologyPlanningMixin):
                             "experiment_support": planning_routing_hints.get(
                                 "planning_experiment_support"
                             ),
-                        }
+                        },
                     )
 
                     logger.info(
@@ -1463,7 +1541,7 @@ class AgenticLoop(TopologyPlanningMixin):
                         state["_topology_plan_obj"],
                         outcome=outcome,
                     )
-                    state.setdefault("topology_events", []).append(topology_event.to_dict())
+                    _add_event(state, "topology_events", topology_event.to_dict())
                     await _loop_guards.run(lambda: emit_topology_telemetry_event(topology_event))
                     if hasattr(self.runtime_intelligence, "record_topology_outcome"):
                         try:
@@ -1724,7 +1802,9 @@ class AgenticLoop(TopologyPlanningMixin):
             return evaluation, decision
 
         reason = decision.stop_reason or "turn_controller_stop"
-        state.setdefault("degradation_events", []).append(
+        _add_event(
+            state,
+            "degradation_events",
             {
                 "source": "agentic_loop",
                 "kind": reason,
@@ -1735,7 +1815,7 @@ class AgenticLoop(TopologyPlanningMixin):
                 "recovered": False,
                 "adaptation_cost": float(iteration),
                 "degradation_reasons": [reason],
-            }
+            },
         )
         logger.warning("Turn controller stopped run (%s) at iteration %d", reason, iteration)
         return (
@@ -2128,7 +2208,10 @@ class AgenticLoop(TopologyPlanningMixin):
             success=success,
             response=getattr(action_result, "response", None),
             has_tool_evidence=has_tool_evidence,
+            tools_refused=bool(getattr(action_result, "all_tools_blocked", False)),
         )
+        if kind == "report":
+            return {"kind": kind, "reason": reason, "refused": action_result}
         if kind not in ("synthesize", "complete"):
             return None
         return {"kind": kind, "reason": reason}
@@ -2183,12 +2266,11 @@ class AgenticLoop(TopologyPlanningMixin):
         from victor.framework.agentic_loop_executor import use_stategraph_executor
 
         if use_stategraph_executor(self.config.executor):
-            # FOU-D5c: streaming parity for the StateGraph executor. The graph
-            # ACT node executes turns buffered today, so chunks arrive at TURN
-            # granularity (one per completed ACT turn) rather than token
-            # granularity — a documented limitation until the streaming ACT
-            # adapter is threaded through the graph node. The terminal verdict
-            # contract is identical to the legacy path.
+            # FOU-D5c: streaming parity for the StateGraph executor. The graph ACT
+            # node drives the same streaming ACT port as the loop below, so chunks,
+            # tool events, provider retry and errors match. Without a port the node
+            # runs buffered turns and each completed turn arrives as one chunk.
+            from victor.agent.services.post_loop_recovery import stop_reason
             from victor.framework.loop.guards import LoopGuards, LoopSpinError
 
             _sg_guards = LoopGuards(total_timeout=self.config.total_timeout)
@@ -2211,55 +2293,71 @@ class AgenticLoop(TopologyPlanningMixin):
             last_action_result: Any = None
             has_tool_evidence = False
             content_streamed = False
+            # One bridge per run: turn numbers keep counting across verification retries.
+            bridge = (
+                None
+                if self.streaming_act_port is None
+                else StreamingActBridge(self.streaming_act_port)
+            )
             try:
                 while True:
                     iterations_seen = 0
                     last_iteration = None
                     last_action_result = None
-                    async for iteration in self._stream_with_stategraph(
+                    items = self._stategraph_stream_items(
+                        bridge,
+                        _sg_guards,
                         query=query,
                         context=verify_context,
                         conversation_history=conversation_history,
                         turn_record_channel=_turn_records,
-                    ):
-                        _sg_guards.enforce()
-                        if iteration.stage == LoopStage.EVALUATE:
-                            iterations_seen += 1
-                            last_iteration = iteration
+                    )
+                    # Closing this stream must also stop the turn behind it before returning.
+                    async with aclosing_if_supported(items) as stream:
+                        async for kind, item in stream:
+                            if kind == "chunk":
+                                yield item
+                                continue
+                            iteration = item
+                            _sg_guards.enforce()
+                            if iteration.stage == LoopStage.EVALUATE:
+                                iterations_seen += 1
+                                last_iteration = iteration
 
-                        graph_action_result = getattr(iteration, "action_result", None)
-                        if isinstance(graph_action_result, TurnRecord):
-                            action_result = graph_action_result.to_turn_result()
-                        elif (
-                            isinstance(graph_action_result, dict)
-                            and graph_action_result.get("schema_version")
-                            == TURN_RECORD_SCHEMA_VERSION
-                        ):
-                            action_result = TurnRecord.model_validate(
-                                graph_action_result
-                            ).to_turn_result()
-                        else:
-                            action_result = graph_action_result
-                        if iteration.stage == LoopStage.ACT:
-                            last_action_result = action_result
-                            has_tool_evidence |= self._turn_has_tool_evidence(action_result)
+                            graph_action_result = getattr(iteration, "action_result", None)
+                            if isinstance(graph_action_result, TurnRecord):
+                                action_result = graph_action_result.to_turn_result()
+                            elif (
+                                isinstance(graph_action_result, dict)
+                                and graph_action_result.get("schema_version")
+                                == TURN_RECORD_SCHEMA_VERSION
+                            ):
+                                action_result = TurnRecord.model_validate(
+                                    graph_action_result
+                                ).to_turn_result()
+                            else:
+                                action_result = graph_action_result
+                            if iteration.stage == LoopStage.ACT:
+                                last_action_result = action_result
+                                has_tool_evidence |= self._turn_has_tool_evidence(action_result)
 
-                        # FOU-D5f final seam: the graph ACT stores response
-                        # TEXT in the action_result dict; accept both shapes
-                        # (the legacy TurnResult-object shape stays supported).
-                        # Later node snapshots retain prior action state, so only the ACT
-                        # event owns a new user-facing emit.
-                        if iteration.stage != LoopStage.ACT:
-                            content = None
-                        elif isinstance(action_result, dict):
-                            content = action_result.get("response") or None
-                        else:
-                            content = getattr(
-                                getattr(action_result, "response", None), "content", None
-                            )
-                        if content:
-                            content_streamed = True
-                            yield StreamChunk(content=content)
+                            # FOU-D5f final seam: the graph ACT stores response
+                            # TEXT in the action_result dict; accept both shapes
+                            # (the legacy TurnResult-object shape stays supported).
+                            # Later node snapshots retain prior action state, so only the ACT
+                            # event owns a new user-facing emit.
+                            if iteration.stage != LoopStage.ACT:
+                                content = None
+                            elif isinstance(action_result, dict):
+                                content = action_result.get("response") or None
+                            else:
+                                content = getattr(
+                                    getattr(action_result, "response", None), "content", None
+                                )
+                            if content:
+                                content_streamed = True
+                                if bridge is None:  # otherwise ACT already streamed it
+                                    yield StreamChunk(content=content)
 
                     # The graph stream emits node snapshots, not a final result.  The final
                     # EVALUATE snapshot is therefore the terminal verdict; node events must
@@ -2273,7 +2371,7 @@ class AgenticLoop(TopologyPlanningMixin):
                         run_error = (
                             None
                             if run_success
-                            else last_evaluation.reason
+                            else stop_reason(last_evaluation, iterations_seen)
                             or "Maximum iterations reached without completion"
                         )
 
@@ -2518,6 +2616,7 @@ class AgenticLoop(TopologyPlanningMixin):
         if use_stategraph_executor(self.config.executor):
             if self.turn_executor is not None:
                 self.turn_executor.require_supported_loop_executor(stategraph=True)
+            self._reset_run_state()
             async for iteration in self._stream_with_stategraph(
                 query=query,
                 context=context,
@@ -2722,7 +2821,7 @@ class AgenticLoop(TopologyPlanningMixin):
             "failure_streak_after": after.get("failure_streak"),
             "success_streak_after": after.get("success_streak"),
         }
-        state.setdefault("degradation_events", []).append(event)
+        _add_event(state, "degradation_events", event)
         state["_provider_degradation_after"] = after
         state["_provider_degradation_recorded"] = True
 
@@ -3795,7 +3894,7 @@ class AgenticLoop(TopologyPlanningMixin):
                 authority = TerminationAuthority.for_state(state)
                 spin_decision = authority.spin_decision(
                     consecutive_all_blocked=self.spin_detector.consecutive_all_blocked,
-                    repetition_count=getattr(self.spin_detector, "_repetition_count", 0),
+                    repetition_count=getattr(self.spin_detector, "repetition_count", 0),
                     consecutive_no_tool_turns=self.spin_detector.consecutive_no_tool_turns,
                     repetition_threshold=getattr(self.spin_detector, "REPETITION_THRESHOLD", 3),
                 )
@@ -4436,6 +4535,21 @@ class AgenticLoop(TopologyPlanningMixin):
         context = graph_state.get("context")
         if isinstance(context, dict):
             graph_state.update(context)
+            # The run's own events: a caller's context may use the same name.
+            if "degradation_events" in state:
+                graph_state["degradation_events"] = state["degradation_events"]
+        # Evaluation keeps counters and evidence in the state it is given. The graph's
+        # state is a value object, so carry them here or every turn starts from zero.
+        while self._graph_continued:
+            from victor.framework.run_evidence import add_context
+
+            key = self._graph_continued.pop()
+            if isinstance(context, dict) and key in self._graph_evaluation_state:
+                self._graph_evaluation_state[key] = add_context(
+                    self._graph_evaluation_state[key], context.get(key)
+                )
+        graph_state.update(self._graph_evaluation_state)
+        before = dict(graph_state)
 
         if isinstance(action_result, TurnRecord):
             live_action_result = action_result.to_turn_result()
@@ -4470,17 +4584,55 @@ class AgenticLoop(TopologyPlanningMixin):
                 raise ValueError(
                     f"StateGraph state has invalid original intent: {original_intent_raw!r}"
                 ) from exc
-        outcome = await self.evaluate_completed_turn(
-            typed_perception,
-            live_action_result,
-            graph_state,
-            original_intent=original_intent,
-            iteration=int(graph_state.get("iteration", 0) or 0),
-            max_iterations=int(
-                graph_state.get("max_iterations", self.max_iterations) or self.max_iterations
-            ),
-        )
+        # Read the graph's own counters: a caller's context may use the same names.
+        iteration = int(state.get("iteration", 0) or 0)
+        max_iterations = int(state.get("max_iterations") or self.max_iterations)
+        try:
+            outcome = await self.evaluate_completed_turn(
+                typed_perception,
+                live_action_result,
+                graph_state,
+                original_intent=original_intent,
+                iteration=iteration,
+                max_iterations=max_iterations,
+            )
+        finally:
+            # Also when evaluation fails: the graph goes on, and what the turn's tools
+            # found before that still counts.
+            self._carry_evaluation_state(before, graph_state, state)
+        # After the last iteration no model turn follows that could read the message.
+        if iteration < max_iterations:
+            self._inject_decide_nudges(outcome.evaluation, outcome.turn_decision)
         return outcome.evaluation
+
+    def _carry_evaluation_state(
+        self,
+        before: Dict[str, Any],
+        after: Dict[str, Any],
+        state: Dict[str, Any],
+    ) -> None:
+        """Keep what evaluating a turn added to its state for the next turn.
+
+        The graph owns the fields of its own state, so those are not carried, unless the
+        caller declared a criterion of that name: its entries add up over the run. The
+        events go back in ``state``, from where the graph node puts them in the next one.
+        """
+        from victor.framework.criteria_gate import _completion_marker, _declared_minimums
+
+        declared = _declared_minimums(after.get("criteria"))
+        self._graph_criteria.update(declared)
+        self._graph_marker = _completion_marker(after)
+        changed = {
+            key: value
+            for key, value in after.items()
+            if key not in before or before[key] is not value
+        }
+        events = changed.pop("degradation_events", None)
+        if events is not None:
+            state["degradation_events"] = events
+        self._graph_evaluation_state.update(
+            {key: value for key, value in changed.items() if key not in state or key in declared}
+        )
 
     @staticmethod
     def _reconstruct_perception_from_state(payload: Any) -> Optional[Perception]:
@@ -4814,7 +4966,7 @@ class AgenticLoop(TopologyPlanningMixin):
             if verification is not None:
                 metadata["verification"] = verification
             return LoopResult(
-                success=graph_result.success,
+                success=graph_result.success and (verification is None or verification["verified"]),
                 iterations=iterations,
                 final_state=final_state,
                 total_duration=duration,
@@ -4843,6 +4995,21 @@ class AgenticLoop(TopologyPlanningMixin):
                 },
             )
 
+    async def _stategraph_stream_items(
+        self, bridge: Optional[StreamingActBridge], guards: Any, **run: Any
+    ) -> AsyncIterator[Tuple[str, Any]]:
+        """Yield graph iterations, merged with ACT chunks when a streaming port is wired."""
+        if bridge is None:
+            async with aclosing_if_supported(self._stream_with_stategraph(**run)) as iterations:
+                async for iteration in iterations:
+                    yield "event", iteration
+            return
+
+        events = self._stream_with_stategraph(**run, streaming_act=bridge)
+        async with aclosing_if_supported(bridge.merge(events, guards)) as items:
+            async for item in items:
+                yield item
+
     async def _stream_with_stategraph(
         self,
         query: str,
@@ -4850,25 +5017,29 @@ class AgenticLoop(TopologyPlanningMixin):
         conversation_history: Optional[List[Dict[str, Any]]] = None,
         *,
         turn_record_channel: Optional[TurnRecordChannel] = None,
+        streaming_act: Optional[StreamingActBridge] = None,
     ) -> AsyncIterator[LoopIteration]:
         """Stream agentic-loop iterations through the StateGraph executor."""
         graph_executor = self._create_stategraph_executor(turn_record_channel=turn_record_channel)
+        graph_executor.streaming_act = streaming_act
 
-        async for event in graph_executor.stream(
+        events = graph_executor.stream(
             query=query,
             context=context or {},
             conversation_history=conversation_history,
             turn_record_channel=turn_record_channel,
-        ):
-            if event.get("event_type") == "error":
-                raise RuntimeError(str(event.get("error") or "StateGraph stream failed"))
+        )
+        async with aclosing_if_supported(events) as stream:
+            async for event in stream:
+                if event.get("event_type") == "error":
+                    raise RuntimeError(str(event.get("error") or "StateGraph stream failed"))
 
-            iteration = self._loop_iteration_from_graph_event(
-                str(event.get("node_name") or ""),
-                event.get("state"),
-            )
-            if iteration is not None:
-                yield iteration
+                iteration = self._loop_iteration_from_graph_event(
+                    str(event.get("node_name") or ""),
+                    event.get("state"),
+                )
+                if iteration is not None:
+                    yield iteration
 
     def _resolve_stategraph_execution_context(self) -> Any:
         """Resolve and prepare the single StateGraph context composition boundary.

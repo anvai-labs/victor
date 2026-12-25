@@ -87,6 +87,15 @@ class TestToolPipelineConfig:
 
 
 class TestToolPipelineInit:
+    async def test_enablement_only_policy_needs_no_execution_scope(self, pipeline):
+        from unittest.mock import Mock
+
+        policy = Mock()
+        policy.is_tool_enabled.return_value = True
+        pipeline.bind_session_tool_policy(policy)
+        result = await pipeline._execute_permitted_tool("read", {}, {})
+        assert result.success
+
     async def test_session_policy_denies_before_cache_or_middleware(self, pipeline):
         from victor.agent.services.tool_access_policy import ToolAccessPolicy
 

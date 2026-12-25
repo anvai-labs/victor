@@ -50,6 +50,30 @@ on the wire).
 ```
 
 Emitted incrementally; concatenate `content` fields to reconstruct the answer.
+This holds unless the app asked for live replies, see below.
+
+### `reply_start` and `reply_end`
+
+Sent only to an app that asked for live replies: `"live_replies": true` in the body of
+`POST /chat/wire-stream`, or `client.stream(message, live_replies=True)`.
+
+```json
+{"v": 1, "event": "reply_start", "reply_id": "b2", "replaces": "a1"}
+{"v": 1, "event": "content", "reply_id": "b2", "content": "The bug is in "}
+{"v": 1, "event": "reply_end", "reply_id": "b2", "outcome": "completed", "content": "The bug is in the retry loop."}
+```
+
+- `content` and `thinking` events between the two carry the same `reply_id`. They are
+  what the model has written so far.
+- `content` on `reply_end` is the final text. It takes the place of the pieces, and may be
+  empty. **Do not join the pieces of several replies to rebuild the answer.**
+- `outcome` is `completed`, `incomplete` (the provider cut the reply off) or `failed`.
+  A failed reply has no `content`: discard what was shown of it.
+- `replaces` names the failed reply that this one repeats, after a lost connection.
+- Every `reply_start` gets exactly one `reply_end` while the app keeps reading.
+- A turn may still arrive as plain `content` events without a `reply_id`. This happens when
+  a policy has to check the reply first, when `agentic_loop.live_replies` is `off`, for
+  providers whose text is still cleaned up, and for planned or exact-word answers.
 
 ### `error`
 

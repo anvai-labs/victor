@@ -72,15 +72,16 @@ class ModeCommand(BaseSlashCommand):
                 else AgentMode.BUILD  # Default fallback
             )
 
+            from victor.framework.runtime_discovery import list_runtime_modes
+
+            choices = "\n".join(
+                f"  [cyan]{entry['name']:<8}[/] - {entry['description']}"
+                for entry in list_runtime_modes()
+            )
             ctx.console.print(
                 Panel(
                     f"[bold]Current Mode:[/] [cyan]{current_mode.value}[/]\n\n"
-                    "[bold]Available Modes:[/]\n"
-                    "  [cyan]build[/]    - Implementation mode (default)\n"
-                    "  [cyan]plan[/]     - Planning and research mode\n"
-                    "  [cyan]review[/]   - Findings-first review and validation mode\n"
-                    "  [cyan]delegate[/] - Parallel-work delegation and merge planning mode\n"
-                    "  [cyan]explore[/]  - Advanced code navigation and analysis mode\n\n"
+                    f"[bold]Available Modes:[/]\n{choices}\n\n"
                     "[dim]Switch with: /mode <mode_name>[/]",
                     title="Agent Mode",
                     border_style="cyan",
@@ -89,7 +90,7 @@ class ModeCommand(BaseSlashCommand):
             return
 
         mode_name = ctx.args[0].lower()
-        valid_modes = {"build", "plan", "review", "delegate", "explore"}
+        valid_modes = tuple(mode.value for mode in AgentMode)
 
         if mode_name not in valid_modes:
             ctx.console.print(f"[red]Invalid mode:[/] {mode_name}")
@@ -110,15 +111,7 @@ class ModeCommand(BaseSlashCommand):
 
             ctx.console.print(f"[green]Switched to mode:[/] [cyan]{mode_name}[/]")
 
-            # Show mode-specific hints
-            hints = {
-                "build": "Implementation mode: Focused on writing and modifying code",
-                "plan": "Planning mode: Research and design before implementation",
-                "review": "Review mode: Diagnose issues and report findings before changes",
-                "delegate": "Delegate mode: Break work into scoped parallel tasks and merge plans",
-                "explore": "Explore mode: Code navigation and analysis without changes",
-            }
-            ctx.console.print(f"[dim]{hints.get(mode_name, '')}[/]")
+            ctx.console.print(f"[dim]{mode_controller.config.description}[/]")
 
         except Exception as e:
             ctx.console.print(f"[red]Failed to switch mode:[/] {e}")

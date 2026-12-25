@@ -15,6 +15,7 @@
 """Unit tests for the team-step workflow adapter."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
@@ -160,6 +161,84 @@ class TestTeamStep:
         assert data["max_iterations"] == 30
         assert data["total_tool_budget"] == 50
 
+    @pytest.mark.parametrize("formation", list(TeamFormation))
+    def test_formation_round_trip(self, sample_team_step, formation):
+        sample_team_step.team_formation = formation
+        restored = TeamStep.from_dict(sample_team_step.to_dict())
+        assert restored.team_formation is formation
+
+    def test_legacy_manager_snapshot_round_trip(self, sample_team_step):
+        data = sample_team_step.to_dict()
+        leader = data["members"][0]
+        leader.pop("agent_category")
+        leader.pop("max_delegation_depth")
+        leader["is_manager"] = True
+        restored = TeamStep.from_dict(data)
+        manager = restored.members[0]
+        assert manager.agent_category.value == "supervisor"
+        assert manager.can_delegate and manager.max_delegation_depth == 1
+        assert TeamStep.from_dict(restored.to_dict()).members[0] == manager
+
+    def test_member_snapshot_round_trip(self, sample_team_step):
+        from victor.teams.types import MemoryConfig
+
+        member = TeamMember(
+            id="tests",
+            name="Tests",
+            goal="verify",
+            role=SubAgentRole.TESTER,
+            reports_to="lead",
+            priority=3,
+            formation_role="critic",
+            allowed_tools=[],
+            max_delegation_depth=2,
+            memory=True,
+            memory_config=MemoryConfig(enabled=True),
+            cache=False,
+            verbose=True,
+            max_iterations=2,
+            provider="fixture",
+            model="small",
+            temperature=0.0,
+            reasoning_effort="low",
+        )
+        sample_team_step.members = [member]
+        data = sample_team_step.to_dict()
+        with pytest.raises(ValueError, match="trusted"):
+            TeamStep.from_dict(data)
+        restored = TeamStep.from_dict(data, trusted_snapshot=True)
+        assert restored.members == [member]
+
+    @pytest.mark.parametrize(
+        "override",
+        [
+            {"provider": "fixture"},
+            {"model": "small"},
+            {"memory": True},
+            {"memory_config": {}},
+            {"temperature": 0.0},
+            {"reasoning_effort": "low"},
+            {"max_iterations": 50},
+            {"max_delegation_depth": 3},
+            {"verbose": True},
+            {"cache": False},
+        ],
+    )
+    def test_snapshot_cannot_authorize_own_overrides(self, sample_team_step, override):
+        data = sample_team_step.to_dict()
+        data["trusted_snapshot"] = True
+        data["members"][0].update(override)
+        with pytest.raises(ValueError, match="trusted"):
+            TeamStep.from_dict(data)
+
+    @pytest.mark.parametrize("field", ["team_formation", "role"])
+    def test_unknown_execution_semantics_rejected(self, sample_team_step, field):
+        data = sample_team_step.to_dict()
+        target = data if field == "team_formation" else data["members"][0]
+        target[field] = "typo"
+        with pytest.raises(ValueError):
+            TeamStep.from_dict(data)
+
     def test_team_step_from_dict(self):
         """Test deserializing TeamStep from dictionary."""
         data = {
@@ -252,14 +331,16 @@ class TestTeamStep:
         """Test successful team execution."""
         # Mock the team coordinator
         mock_coordinator = MagicMock()
-        mock_result = MagicMock()
-        mock_result.success = True
-        mock_result.final_output = "Team completed successfully"
-        mock_result.formation = TeamFormation.SEQUENTIAL
-        mock_result.total_duration = 10.0
-        mock_result.total_tool_calls = 25
-        mock_result.member_results = {}
-        mock_result.shared_context = {}
+        from victor.teams.types import TeamResult
+
+        mock_result = TeamResult(
+            success=True,
+            final_output="Team completed successfully",
+            formation=TeamFormation.SEQUENTIAL,
+            total_duration=10.0,
+            total_tool_calls=25,
+            member_results={},
+        )
 
         with patch(
             "victor.teams.create_coordinator",
@@ -338,6 +419,40 @@ class TestTeamStep:
         assert result.total_tool_calls == 3
         assert result.shared_context["delegate_selected_step"] == "resume_delegate_retry"
         assert result.member_results["tester"].output == "fixed validation"
+
+    async def test_missing_coordinator_capability_cannot_fabricate_success(self, sample_team_step):
+        with patch("victor.teams.create_coordinator", return_value=SimpleNamespace()):
+            result = await sample_team_step.execute_async(None, {})
+        assert not result["team_result"]["success"]
+
+    async def test_workflow_preserves_concurrent_approval_evidence(self, sample_team_step):
+        approvals = [{"member_id": "a", "approval_request": {"id": "fixture"}}]
+        raw = {
+            "success": False,
+            "status": "awaiting_approval",
+            "thread_id": "thread",
+            "paused_member_ids": ["a"],
+            "awaiting_approvals": approvals,
+            "shared_context": {"team_success": True, "team_output": "partial", "unready": 1},
+            "final_output": "partial",
+            "formation": "parallel",
+        }
+        coordinator = SimpleNamespace(
+            execute_follow_up_request=AsyncMock(),
+            execute_follow_up_contract=AsyncMock(return_value=raw),
+        )
+        with patch("victor.teams.create_coordinator", return_value=coordinator):
+            result = await sample_team_step.execute_async(
+                None, {"delegate_follow_up_contract": {"primary_step_id": "a"}}
+            )
+        coordinator.execute_follow_up_contract.assert_awaited_once()
+        output = result["team_result"]
+        assert not result["team_success"] and not result["team_output"]
+        assert "unready" not in result
+        assert not output["success"] and not output["final_output"]
+        assert output["formation"] == "parallel"
+        for key in ("status", "thread_id", "paused_member_ids", "awaiting_approvals"):
+            assert output[key] == raw[key]
 
     @pytest.mark.asyncio
     async def test_execute_async_resumes_delegate_follow_up_contract(self, sample_team_step):

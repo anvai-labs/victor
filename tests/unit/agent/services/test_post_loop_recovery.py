@@ -134,3 +134,50 @@ def test_turn_executor_exposes_the_same_rule():
     assert TurnExecutor.post_loop_recovery_allowed is rule.recovery_allowed
     assert TurnExecutor.post_loop_recovery_kind is rule.recovery_kind
     assert TurnExecutor.turn_has_successful_tool_evidence is rule.turn_has_tool_evidence
+
+
+@pytest.mark.parametrize(
+    "allowed, success, content, evidence, expected",
+    [
+        (True, False, "", False, "report"),
+        (True, False, "", True, "synthesize"),
+        (True, False, "text", False, None),
+        (True, True, "", False, None),
+        (False, False, "", False, None),
+    ],
+)
+def test_refused_tools_are_reported_only_when_nothing_else_can_be_said(
+    allowed, success, content, evidence, expected
+):
+    kind = rule.recovery_kind(
+        recovery_allowed=allowed,
+        success=success,
+        response=CompletionResponse(content=content),
+        has_tool_evidence=evidence,
+        tools_refused=True,
+    )
+
+    assert kind == expected
+
+
+@pytest.mark.parametrize(
+    ("decision", "reason", "expected"),
+    [
+        (
+            "continue",
+            "1 ok, 0 failed",
+            "Stopped after 4 iterations without finishing (last check: 1 ok, 0 failed)",
+        ),
+        ("retry", "", "Stopped after 4 iterations without finishing"),
+        ("fail", "spinning", "spinning"),
+        ("escalate", "", ""),
+    ],
+)
+def test_stop_reason_names_the_limit_only_when_the_limit_ended_the_run(decision, reason, expected):
+    from victor.agent.services.post_loop_recovery import stop_reason
+    from victor.framework.evaluation_nodes import EvaluationDecision, EvaluationResult
+
+    result = EvaluationResult(EvaluationDecision(decision), 0.5, reason)
+
+    assert stop_reason(result, 4) == expected
+    assert stop_reason(None, 4) == ""

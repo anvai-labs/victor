@@ -285,6 +285,23 @@ class TestExecutionPlan:
         step = sample_plan.get_step("nonexistent")
         assert step is None
 
+    def test_checkpoint_waits_for_prior_work_and_runs_alone(self):
+        first = PlanStep(id="first", description="Investigate")
+        gate = PlanStep(id="gate", description="Confirm", execution="approval")
+        later = PlanStep(id="later", description="Implement")
+        plan = ExecutionPlan(id="p", goal="Check", steps=[first, gate, later])
+        assert plan.get_ready_steps() == [first]
+        first.status = StepStatus.IN_PROGRESS
+        assert plan.get_ready_steps() == []
+        first.status = StepStatus.COMPLETED
+        assert plan.get_ready_steps() == [gate]
+        gate.status = StepStatus.IN_PROGRESS
+        assert plan.get_ready_steps() == []
+        gate.status = StepStatus.FAILED
+        assert plan.get_ready_steps() == []
+        gate.status = StepStatus.COMPLETED
+        assert plan.get_ready_steps() == [later]
+
     def test_get_ready_steps_initial(self, sample_plan):
         """Test ready steps at start (only step without deps)."""
         ready = sample_plan.get_ready_steps()
@@ -512,6 +529,23 @@ class TestAutonomousPlanner:
         mock.chat = AsyncMock()
         return mock
 
+    @pytest.mark.parametrize("parallel", [False, True])
+    async def test_standalone_planner_refuses_checkpoint_as_ordinary_work(
+        self, mock_orchestrator, parallel
+    ):
+        planner = AutonomousPlanner(mock_orchestrator)
+        plan = ExecutionPlan(
+            id="test",
+            goal="Approve",
+            steps=[
+                PlanStep(id="gate", description="Approve", execution="checkpoint"),
+            ],
+        )
+        result = await planner.execute_plan(plan, auto_approve=True, parallel=parallel)
+        assert not result.success
+        assert "checkpoint" in result.final_output.lower()
+        mock_orchestrator.chat.assert_not_awaited()
+
     def test_initialization(self, mock_orchestrator):
         """Test planner initialization."""
         planner = AutonomousPlanner(mock_orchestrator)
@@ -603,13 +637,14 @@ class TestAutonomousPlanner:
         mock_orchestrator.set_system_prompt.assert_not_called()
         _, kwargs = mock_orchestrator.chat.await_args
         assert kwargs["runtime_context_overrides"] == {
+            "deterministic_fast_path": True,
             "prompt_overlays": [
                 {
                     "name": "planner.research_step",
                     "content": RESEARCH_STEP_SYSTEM_PROMPT,
                     "placement": "turn_prefix",
                 }
-            ]
+            ],
         }
 
     @pytest.mark.asyncio
@@ -628,7 +663,7 @@ class TestAutonomousPlanner:
         assert result.success is True
         mock_orchestrator.set_system_prompt.assert_not_called()
         _, kwargs = mock_orchestrator.chat.await_args
-        assert "runtime_context_overrides" not in kwargs
+        assert "prompt_overlays" not in kwargs["runtime_context_overrides"]
 
     def test_parse_plan_json_valid(self, mock_orchestrator):
         """Test parsing valid plan JSON."""
@@ -765,13 +800,14 @@ Let me know if you need changes."""
         assert "previous_findings" in prompt
 
     @pytest.mark.asyncio
-    async def test_execute_step_preserves_agentic_loop_failure(self, mock_orchestrator):
+    @pytest.mark.parametrize("verdict", [False, None, 0, 1, "false"])
+    async def test_execute_step_preserves_agentic_loop_failure(self, mock_orchestrator, verdict):
         """Test failed inner agentic loops fail the plan step."""
         mock_orchestrator.chat = AsyncMock(
             return_value=MagicMock(
                 content="Partial work",
                 metadata={
-                    "agentic_loop_success": False,
+                    "agentic_loop_success": verdict,
                     "agentic_loop_error": "Insufficient progress",
                 },
             )

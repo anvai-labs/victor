@@ -105,6 +105,10 @@ class MessagePolicyGate:
         """Gate the assistant's final output after the LLM (RESPONSE phase)."""
         return await self._gate(Phase.RESPONSE, text, "assistant response")
 
+    def inspects_response(self) -> bool:
+        """Whether any configured policy looks at assistant replies."""
+        return self._engine.covers(Phase.RESPONSE)
+
     # -- internals ----------------------------------------------------------
 
     async def _gate(self, phase: Phase, text: str, label: str) -> GateResult:

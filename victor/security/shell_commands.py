@@ -1305,7 +1305,11 @@ def _validate_git_readonly(tokens: list[str]) -> tuple[bool, str]:
     i = 1
     while i < len(tokens) and tokens[i].startswith("-"):
         token = tokens[i]
-        if token in {"-C", "--git-dir", "--work-tree"}:
+        if tokens[i : i + 2] == ["-c", "core.fsmonitor=false"]:
+            # The inspection capability disables repository-configured helpers.
+            # Never admit general Git config overrides.
+            i += 2
+        elif token in {"-C", "--git-dir", "--work-tree"}:
             i += 2
         elif token.startswith(("-C", "--git-dir=", "--work-tree=")) or token in {
             "--no-pager",

@@ -851,6 +851,7 @@ class ToolService:
         self._tool_access_policy = ToolAccessPolicy(
             get_registrar=lambda: self._registrar,
             get_selector=lambda: self._selector,
+            get_mode_controller=lambda: self._mode_controller,
             logger=self._logger,
         )
         self._mode_controller: Optional[Any] = None
@@ -1013,6 +1014,8 @@ class ToolService:
             ToolExecutionError: If tool execution fails
         """
         self._logger.debug(f"Executing tool: {tool_name}")
+        if denial := self._tool_access_policy.mode_denial(tool_name):
+            raise PermissionError(denial)
         self._hydrate_tool_if_missing(tool_name)
 
         # Check budget
@@ -1032,13 +1035,16 @@ class ToolService:
         # Check cache if enabled
         if self._config.enable_caching:
             cached = await self._get_cached_result(tool_name, arguments)
+            if denial := self._tool_access_policy.mode_denial(tool_name):
+                raise PermissionError(denial)
             if cached is not None:
                 self._logger.debug(f"Using cached result for {tool_name}")
                 return cached
 
         # Execute tool
         try:
-            result = await self._executor.execute(tool_name, arguments)
+            with self._tool_access_policy.execution_scope():
+                result = await self._executor.execute(tool_name, arguments)
 
             # Track usage
             self._consume_budget()
@@ -1399,17 +1405,17 @@ class ToolService:
         """Get currently enabled tool names.
 
         Returns:
-            Set of enabled tool names. If None or empty set returned,
-            all tools are considered enabled.
+            Effective session and mode intersection. An empty result grants nothing.
 
         Example:
             enabled = service.get_enabled_tools()
             if "shell" in enabled:
                 # Shell tool is available
         """
-        if self._enabled_tools is not None:
-            return self._enabled_tools.copy()
-        return self.get_available_tools()
+        names = (
+            self._enabled_tools if self._enabled_tools is not None else self.get_available_tools()
+        )
+        return {name for name in names if self.is_tool_enabled(name)}
 
     def is_tool_enabled(self, tool_name: str) -> bool:
         """Check if a specific tool is enabled.
@@ -1558,7 +1564,6 @@ class ToolService:
         """Validate a tool call's structure, name, and enabled status."""
         from victor.agent.services.tool_contracts import ToolCallValidation
 
-        _is_enabled = is_tool_enabled_fn or self.is_tool_enabled
         if not isinstance(tool_call, dict):
             return ToolCallValidation(
                 valid=False,
@@ -1574,7 +1579,9 @@ class ToolService:
 
         canonical = self.resolve_tool_alias(tool_name)
         available_tools = self.get_available_tools()
-        enabled = _is_enabled(canonical)
+        enabled = self.is_tool_enabled(canonical) and (
+            is_tool_enabled_fn is None or is_tool_enabled_fn(canonical)
+        )
 
         if not sanitizer.is_valid_tool_name(tool_name) and not (
             enabled and canonical in available_tools
@@ -1708,6 +1715,8 @@ class ToolService:
             return False, "Tool call missing 'name' field"
 
         canonical_name = canonicalize_core_tool_name(self.resolve_tool_alias(str(tool_name)))
+        if denial := self._tool_access_policy.mode_denial(str(tool_name)):
+            return False, denial
         self._hydrate_tool_if_missing(canonical_name)
 
         # Check if tool is available
@@ -1741,13 +1750,6 @@ class ToolService:
                         f"Tool '{tool_name}' is not available because it resolves to "
                         f"'{canonical_name}', which is limited to {sandbox_dir} in {mode_name} "
                         f"mode. Available tools: {available_preview}",
-                    )
-                if not self._mode_controller.is_tool_allowed(canonical_name):
-                    return (
-                        False,
-                        f"Tool '{tool_name}' is not available because it resolves to "
-                        f"'{canonical_name}', which is not allowed in {mode_name} mode. "
-                        f"Available tools: {available_preview}",
                     )
 
             if self._enabled_tools is not None and canonical_name not in _normalize_tools(
@@ -2020,6 +2022,8 @@ class ToolService:
         self, tool_calls: Optional[List[Dict[str, Any]]]
     ) -> bool:
         """True if every tool call's name is a harmony/role channel artifact."""
+        if any(isinstance(tc, dict) and tc.get("_invalid") for tc in tool_calls or []):
+            return False  # A refused reply must not be searched for a call to run instead.
         names = [
             str(tc.get("name", "")).strip().lower()
             for tc in (tool_calls or [])
@@ -2101,6 +2105,9 @@ class ToolService:
                 if resolved_name != name:
                     tc["name"] = resolved_name
                     name = resolved_name
+                if tc.get("_invalid"):
+                    valid_tool_calls.append(tc)  # Already refused, with its own reason.
+                    continue
                 is_enabled = self.is_tool_enabled(name)
                 self._logger.debug("Tool '%s' enabled=%s", name, is_enabled)
                 if is_enabled:
@@ -2353,16 +2360,19 @@ class ToolService:
         retry_config: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Optional[Any], bool, Optional[str]]:
         """Execute a tool with retry logic and exponential backoff."""
+        if denial := self._tool_access_policy.mode_denial(tool_name):
+            return None, False, denial
         if self._retry_executor is not None:
-            return await self._retry_executor.execute_tool_with_retry(
-                tool_name=tool_name,
-                tool_args=tool_args,
-                context=context,
-                tool_executor=tool_executor,
-                cache=cache,
-                on_success=on_success,
-                retry_config=retry_config,
-            )
+            with self._tool_access_policy.execution_scope():
+                return await self._retry_executor.execute_tool_with_retry(
+                    tool_name=tool_name,
+                    tool_args=tool_args,
+                    context=context,
+                    tool_executor=tool_executor,
+                    cache=cache,
+                    on_success=on_success,
+                    retry_config=retry_config,
+                )
 
         try:
             effective_executor = tool_executor
@@ -2380,7 +2390,8 @@ class ToolService:
             if effective_executor is None:
                 raise RuntimeError("Tool retry execution requires a bound executor")
 
-            result = await effective_executor(tool_name, tool_args, context)
+            with self._tool_access_policy.execution_scope():
+                result = await effective_executor(tool_name, tool_args, context)
             success = bool(getattr(result, "success", False))
             error = None if success else str(getattr(result, "error", "Unknown error"))
             if success and on_success is not None:
@@ -2488,7 +2499,10 @@ class ToolService:
                 result["error"] = "Tool name missing"
                 return result
 
-            # Validate if requested
+            # Skipping argument validation never skips mode authorization.
+            if not validate and (denial := self._tool_access_policy.mode_denial(tool_name)):
+                result["error"] = denial
+                return result
             if validate:
                 is_valid, error = self._validate_tool_call(normalized)
                 if not is_valid:
@@ -2513,10 +2527,11 @@ class ToolService:
                 return result
 
             # Call the executor's execute_tool method
-            execution_result = await self._executor.execute_tool(
-                tool_name=tool_name,
-                arguments=arguments,
-            )
+            with self._tool_access_policy.execution_scope():
+                execution_result = await self._executor.execute_tool(
+                    tool_name=tool_name,
+                    arguments=arguments,
+                )
 
             # Process result
             if execution_result:

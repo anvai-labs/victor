@@ -24,7 +24,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from pydantic import BaseModel, ConfigDict, Field
+
+from victor.agent.search_novelty import Count
 from victor.framework.evaluation_nodes import EvaluationDecision, EvaluationResult
+from victor.framework.run_evidence import add_entries, add_fields
 
 
 def _declared_minimums(criteria: Any) -> Dict[str, int]:
@@ -76,6 +80,12 @@ def mirror_criteria_state(state: Dict[str, Any], tool_results: Any) -> Dict[str,
 
     Victor stays generic: the framework never interprets what a declared key
     collects; the consumer declares the key and shapes its tool payloads.
+    ``state`` gets new lists and dicts. The ones it held may belong to the
+    caller's run context, and a caller that uses that context for a second run
+    must not start it with the entries of the first. In a run continued from a saved state,
+    an entry reported again takes the place kept for it and is not counted twice
+    (:mod:`victor.framework.run_evidence`).
+
     Returns ``{key: entry_count_or_marker}`` for observability of what was
     mirrored.
     """
@@ -101,15 +111,15 @@ def mirror_criteria_state(state: Dict[str, Any], tool_results: Any) -> Dict[str,
             for payload in payloads:
                 value = payload.get(key)
                 if isinstance(value, list):
-                    entries = state.setdefault(key, [])
+                    entries = [] if state.get(key) is None else state[key]
                     if isinstance(entries, list):
-                        entries.extend(item for item in value if item not in entries)
-                        mirrored[key] = len(entries)
+                        state[key] = add_entries(entries, value)
+                        mirrored[key] = len(state[key])
                 elif isinstance(value, dict):
-                    entries = state.setdefault(key, {})
+                    entries = {} if state.get(key) is None else state[key]
                     if isinstance(entries, dict):
-                        entries.update(value)
-                        mirrored[key] = len(entries)
+                        state[key] = add_fields(entries, value)
+                        mirrored[key] = len(state[key])
         if marker is not None:
             for payload in payloads:
                 if payload.get(marker):
@@ -159,6 +169,15 @@ class CriteriaGateConfig:
     max_downgrades: int = 2
 
 
+class CriteriaGateHistory(BaseModel):
+    """What :class:`CriteriaGate` remembers between turns: plain, serialisable data."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    downgrades: Count = 0
+    last_unmet: List[str] = Field(default_factory=list)
+
+
 class CriteriaGate:
     """Downgrade an ungrounded COMPLETE while caller criteria are unmet,
     bounded; annotate the final decision with any unmet minimums.
@@ -177,6 +196,16 @@ class CriteriaGate:
     def reset(self) -> None:
         self._downgrades = 0
         self.last_unmet: List[str] = []
+
+    def snapshot(self) -> CriteriaGateHistory:
+        """Copy what the gate remembers, as plain data."""
+        return CriteriaGateHistory(downgrades=self._downgrades, last_unmet=list(self.last_unmet))
+
+    def restore(self, history: CriteriaGateHistory) -> None:
+        """Forget the current run and remember ``history`` instead."""
+        remembered = CriteriaGateHistory.model_validate(history)
+        self._downgrades = remembered.downgrades
+        self.last_unmet = list(remembered.last_unmet)
 
     @staticmethod
     def _count_state_entries(state: Dict[str, Any], key: str) -> int:

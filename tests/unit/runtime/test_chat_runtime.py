@@ -62,3 +62,25 @@ async def test_resolve_chat_runtime_wraps_orchestrator_fallback_without_warning(
     assert result == "fallback-result"
     assert [chunk.content for chunk in chunks] == ["chunk"]
     assert len(recorded) == 0
+
+
+async def test_closing_legacy_chat_adapter_waits_for_orchestrator_iterator():
+    closed = False
+
+    async def chunks():
+        nonlocal closed
+        try:
+            yield SimpleNamespace(content="chunk")
+        finally:
+            closed = True
+
+    underlying = chunks()
+    owner = _make_runtime_owner()
+    owner.stream_chat = lambda _message: underlying
+    stream = resolve_chat_runtime(owner).stream_chat("hello")
+    try:
+        assert (await anext(stream)).content == "chunk"
+        await stream.aclose()
+        assert closed
+    finally:
+        await underlying.aclose()

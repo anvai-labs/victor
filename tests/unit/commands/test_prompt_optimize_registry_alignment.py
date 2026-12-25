@@ -63,7 +63,7 @@ def test_prompt_optimize_uses_registry_for_custom_evolvable_sections(
         "victor.framework.rl.coordinator.get_rl_coordinator",
         return_value=SimpleNamespace(
             db_path="/tmp/victor.db",
-            get_learner=lambda name: _Learner(),
+            get_learner=lambda name, **_kwargs: _Learner(),
         ),
     ):
         PromptOptimizeCommand().execute(ctx)

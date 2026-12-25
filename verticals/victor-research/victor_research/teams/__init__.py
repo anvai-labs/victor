@@ -575,7 +575,8 @@ RESEARCH_TEAM_SPECS: Dict[str, TeamSpec] = {
                 personality="meticulous and fair; improves everything they touch",
             ),
         ],
-        total_tool_budget=400,
+        # Member budgets plus the supervisor's synthesis run (hierarchical).
+        total_tool_budget=525,
         vertical="research",
     ),
     "technical_research_team": TeamSpec(

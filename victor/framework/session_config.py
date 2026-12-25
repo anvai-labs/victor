@@ -142,6 +142,9 @@ class ProviderOverrideConfig:
     timeout: Optional[int] = None
     coding_plan: bool = False
     reasoning_effort: Optional[ReasoningEffort] = None
+    # Connect directly (in-process Sandhi, "lib mode") even when a gateway is configured
+    # in profiles.yaml or ~/.victor/profiles.d. Expressed to the resolver as ``gateway: None``.
+    lib_mode: bool = False
 
     def __post_init__(self) -> None:
         validate_reasoning_effort(self.reasoning_effort)
@@ -158,6 +161,7 @@ class ProviderOverrideConfig:
                 self.timeout is not None,
                 self.coding_plan,
                 self.reasoning_effort is not None,
+                self.lib_mode,
             )
         )
 
@@ -172,6 +176,7 @@ class ProviderOverrideConfig:
         timeout: Optional[int] = None,
         coding_plan: bool = False,
         reasoning_effort: Optional[ReasoningEffort] = None,
+        lib_mode: bool = False,
     ) -> "ProviderOverrideConfig":
         """Normalize provider override flags from CLI-friendly inputs."""
         normalized_provider = provider.lower() if provider else None
@@ -200,6 +205,7 @@ class ProviderOverrideConfig:
         if not has_selection:
             normalized_auth_mode = None
             coding_plan = False
+            lib_mode = False
 
         return cls(
             provider=normalized_provider,
@@ -209,6 +215,7 @@ class ProviderOverrideConfig:
             timeout=timeout,
             coding_plan=coding_plan,
             reasoning_effort=reasoning_effort,
+            lib_mode=lib_mode,
         )
 
     def to_profile_overrides(self) -> dict[str, object]:
@@ -224,6 +231,13 @@ class ProviderOverrideConfig:
             overrides["timeout"] = self.timeout
         if self.coding_plan:
             overrides["coding_plan"] = True
+        if self.lib_mode:
+            # The rung above every configured gateway. ``gateway: None`` selects lib mode
+            # (the registry already honours it); the ``lib_mode`` marker distinguishes the
+            # session's request from a profile's own ``gateway: null``, so only this flag
+            # also drops the inherited endpoint and provider-default account.
+            overrides["gateway"] = None
+            overrides["lib_mode"] = True
         return overrides
 
 
@@ -323,9 +337,9 @@ class SessionConfig:
         compaction: Compaction threshold overrides.
         smart_routing: Smart provider routing overrides.
         tool_output: Tool output preview/pruning overrides.
-        planning_enabled: Enable structured planning for complex tasks.
+        planning_enabled: True forces every turn, False disables planning, None selects automatically.
         planning_model: Override model for planning tasks.
-        mode: Initial agent mode ('build', 'plan', 'explore').
+        mode: Initial operational mode (build, plan, review, delegate, explore).
         show_reasoning: Show LLM reasoning/thinking content.
         provider_override: Explicit provider/model/endpoint override state.
         tool_preview: Shorthand to disable tool output preview.
@@ -376,6 +390,14 @@ class SessionConfig:
         Because the dataclass is frozen, we use ``object.__setattr__``
         to populate the composed configs from flat shorthand fields.
         """
+        if self.mode is not None:
+            from victor.core.mode_controller import AgentMode
+
+            try:
+                AgentMode(self.mode)
+            except ValueError as exc:
+                raise ValueError(f"Unknown agent mode: {self.mode!r}") from exc
+
         if self.agentic_loop is not None and not isinstance(self.agentic_loop, AgenticLoopSettings):
             raise TypeError("agentic_loop must be AgenticLoopSettings or None")
 
@@ -435,6 +457,7 @@ class SessionConfig:
         provider_timeout: Optional[int] = None,
         coding_plan: bool = False,
         reasoning_effort: Optional[ReasoningEffort] = None,
+        lib_mode: bool = False,
         # Bayesian orchestration flags
         enable_bayesian: bool = True,
         force_bayesian: bool = False,
@@ -471,9 +494,9 @@ class SessionConfig:
             fallback_chain: Fallback provider chain.
             tool_preview: Show tool output previews.
             enable_pruning: Enable broader tool output pruning.
-            planning_enabled: Enable structured planning.
+            planning_enabled: Force structured planning, disable it, or omit for AUTO.
             planning_model: Override model for planning.
-            mode: Agent mode (build/plan/explore).
+            mode: Operational mode (build, plan, review, delegate, explore).
             show_reasoning: Show LLM reasoning.
             observability_logging: Enable event/observability logging for this session.
             auto_skill_enabled: Override skill auto-selection for this session.
@@ -484,6 +507,7 @@ class SessionConfig:
             auth_mode: Override provider auth mode.
             provider_timeout: Override provider request timeout in seconds.
             coding_plan: Enable provider-specific coding-plan endpoint mode.
+            lib_mode: Connect directly instead of through a configured gateway.
 
         Returns:
             Immutable ``SessionConfig`` instance.
@@ -536,6 +560,7 @@ class SessionConfig:
                 timeout=provider_timeout,
                 coding_plan=coding_plan,
                 reasoning_effort=reasoning_effort,
+                lib_mode=lib_mode,
             ),
             bayesian=BayesianConfig.from_cli_flags(
                 enable_bayesian=enable_bayesian,

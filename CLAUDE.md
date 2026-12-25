@@ -60,7 +60,7 @@ Canonical doc: `docs/architecture.md`. Strict layering, each layer depends only 
 - **Two-database model**: global `~/.victor/victor.db` (settings, API keys, RL data) vs. project `./.victor/project.db` (graph, conversations, sessions). Access via `get_database()` / `get_project_database()` in `victor/core/database.py`. Project code intelligence is derived, rebuildable state — never a source-of-truth artifact.
 - **Teams are formations, not graphs**: `UnifiedTeamCoordinator` (`victor/teams/`) is used directly as a StateGraph node. Do not create wrapper node types or a separate multi-agent graph abstraction.
 - **YAML workflows** compile to StateGraph via `victor/workflows/unified_compiler.py`.
-- **Rust fallback pattern**: every native hot path checks `_NATIVE_AVAILABLE` and falls back to Python when the extension is absent.
+- **Rust fallback pattern**: every native hot path checks `_NATIVE_AVAILABLE` and falls back to Python when the extension is absent. The planned `victor-core` crate is the exception (FEP-0052).
 - Settings cascade: `.env` → `~/.victor/profiles.yaml` → CLI flags → immutable `SessionConfig`.
 
 ## Persistent agent-service plan
@@ -112,6 +112,7 @@ Full doc: `docs/development/PR_WORKFLOW.md`.
 - For stable CPU-bound batch work that still misses a measured target, extend the existing Rust workspace through PyO3. Batch inputs, minimize FFI crossings and copies, release the interpreter for measured multi-millisecond Rust-only work, and use portable release targets with runtime feature detection.
 - Do not add Cython, Numba, a direct CPython C/C++ extension, or another native toolchain unless a benchmarked case cannot be served cleanly by Python, a vectorized dependency already in that deployment shape, or the existing Rust/PyO3 path. Record the exception and its build, wheel, debugging, and maintenance cost in the design review.
 - Every native path must preserve a typed Python reference implementation or an explicit installation requirement, differential parity tests, production-size benchmarks, bounded failure semantics, and observability of native versus fallback dispatch. Never replay a side effect after an FFI failure.
+- **Exception for `victor-core`:** [FEP-0052](feps/fep-0052-shared-rust-core.md) moves shared agent decisions into one I/O-free Rust crate. That crate is exempt from the speed gate and the permanent Python reference: each Python version is deleted once the FEP's gates pass. I/O, plugins and every other native path keep the rules above.
 - Treat packaging as part of correctness: validate supported Python versions, operating systems, architectures, baseline CPU features, wheel installation, and fallback behavior before merge. A local `target-cpu=native` result is not release evidence.
 - A performance refactor is complete only when it improves the measured user-level target without weakening correctness, cancellation, security, portability, or maintainability. Remove experiments that fail that gate.
 - Use [Native Acceleration Strategy](docs/architecture/native-acceleration-strategy.md) for the decision matrix and current audit priorities.

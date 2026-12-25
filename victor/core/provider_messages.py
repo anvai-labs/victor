@@ -65,6 +65,14 @@ __all__ = [
     "ProviderInvalidResponseError",
 ]
 
+# Marks reply text that holds only the answer, so a display shows it without searching it
+# for reasoning tags.
+VERBATIM_METADATA_KEY = "verbatim"
+
+# Says which reply a chunk belongs to when an app asked for live replies:
+# {"event": "start" | "delta" | "end", "id": ..., "replaces" | "outcome" | "content": ...}
+REPLY_METADATA_KEY = "reply"
+
 
 class Message(BaseModel):
     """Standard message format across all providers."""

@@ -473,7 +473,8 @@ CODING_TEAM_SPECS: Dict[str, TeamSpec] = {
                 ),
             ),
         ],
-        total_tool_budget=375,
+        # Member budgets plus the supervisor's synthesis run (hierarchical).
+        total_tool_budget=475,
     ),
     "review_team": TeamSpec(
         name="Code Review Team",

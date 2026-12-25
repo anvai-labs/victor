@@ -166,6 +166,7 @@ nav:
   - User Guide:
       - user-guide/index.md
       - CLI Reference: user-guide/cli-reference.md
+      - Evidence Board: user-guide/evidence-board.md
       - Providers: user-guide/providers.md
       - Tools: user-guide/tools.md
       - Workflows: user-guide/workflows.md
@@ -181,6 +182,10 @@ nav:
       - tutorials/build-custom-tool.md
       - Create Workflow: tutorials/create-workflow.md
       - Integrate Provider: tutorials/integrate-provider.md
+  - Demos:
+      - demos/index.md
+      - Single-Agent Demos: demos/single-agent.md
+      - Team Formation Demos: demos/teams.md
   - Verticals:
       - Coding: verticals/coding.md
       - DevOps: verticals/devops.md

@@ -49,21 +49,91 @@ def recovery_kind(
     success: bool,
     response: Optional[Any],
     has_tool_evidence: bool,
+    tools_refused: bool = False,
 ) -> Optional[str]:
     """Which presentation recovery a finished loop needs, if any.
 
     ``"complete"`` when the last recorded turn produced no response at all;
     ``"synthesize"`` when a failed run's last turn has no text but earlier tools
-    succeeded (answer from that evidence); otherwise ``None``. Recovery never
+    succeeded (answer from that evidence); ``"report"`` when every tool of that turn was
+    refused and nothing ran before, so the user is told so (see :func:`refusal_report`)
+    instead of getting a blank reply; otherwise ``None``. Recovery never
     changes the run verdict.
     """
     if not recovery_allowed:
         return None
     if response is None:
         return "complete"
-    if not success and not getattr(response, "content", None) and has_tool_evidence:
-        return "synthesize"
+    if not success and not getattr(response, "content", None):
+        if has_tool_evidence:
+            return "synthesize"
+        if tools_refused:
+            return "report"
     return None
+
+
+def stop_reason(evaluation: Any, iterations: int) -> str:
+    """Say why a run that did not complete has ended.
+
+    The last evaluation explains a FAIL or ESCALATE. After CONTINUE or RETRY the run only
+    ended because of its limit, and the evaluation may even describe a successful tool.
+    """
+    from victor.framework.evaluation_nodes import EvaluationDecision
+
+    reason = getattr(evaluation, "reason", None) or ""
+    if getattr(evaluation, "decision", None) in (
+        EvaluationDecision.CONTINUE,
+        EvaluationDecision.RETRY,
+    ):
+        limit = f"Stopped after {iterations} iterations without finishing"
+        return f"{limit} (last check: {reason})" if reason else limit
+    return reason
+
+
+def failure_reason(loop_result: Any) -> str:
+    """Why a failed loop stopped."""
+    last = loop_result.iterations[-1] if loop_result.iterations else None
+    guard_error = (
+        loop_result.metadata.get("error")
+        if loop_result.metadata.get("terminated_by") == "loop_spin_guard"
+        else None
+    )
+    return (
+        guard_error
+        or (stop_reason(last.evaluation, len(loop_result.iterations)) if last else None)
+        or "Agentic loop ended before satisfying the task"
+    )
+
+
+def refusal_report(action_result: Any) -> str:
+    """Tell the user which tools were refused and why, without asking a model.
+
+    A model could claim that the work was done.
+    """
+    lines = ["I could not finish this. My last tool requests were refused, so they did not run:"]
+    for result in getattr(action_result, "tool_results", None) or []:
+        if isinstance(result, dict):
+            name = result.get("name") or result.get("tool_name") or "tool"
+            # What follows is advice for the model.
+            reason = str(result.get("error") or "no reason was given").split(" Nothing was run.")[0]
+            lines.append(f"- {name}: {reason}")
+    return "\n".join(lines)
+
+
+async def publish_refusals(turn_executor: Any, action_result: Any) -> Any:
+    """Record :func:`refusal_report` like any other answer and return it as the response."""
+    from victor.agent.conversation.types import MESSAGE_SOURCE_METADATA_KEY, MessageSource
+    from victor.core.provider_messages import CompletionResponse
+
+    response = await turn_executor.govern_response(
+        CompletionResponse(content=refusal_report(action_result), role="assistant")
+    )
+    turn_executor._chat_context.add_message(
+        "assistant",
+        response.content,
+        metadata={MESSAGE_SOURCE_METADATA_KEY: MessageSource.AGENT_RESPONSE.value},
+    )
+    return response
 
 
 def turn_has_tool_evidence(action_result: Any) -> bool:
@@ -126,7 +196,7 @@ def response_metadata(
                 "arguments": snapshot,
                 "success": result.get("success") is True,
             }
-            if snapshot_error:
+            if snapshot_error or result.get("arguments_unavailable"):
                 fact["arguments_unavailable"] = True
             for key in ("error", "skipped", "outcome_kind", "block_source", "retryable"):
                 if key in result:

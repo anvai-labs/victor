@@ -23,7 +23,17 @@ from victor.agent.services.tool_selection_runtime import (
 import re
 from dataclasses import dataclass
 import asyncio
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Protocol
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Protocol,
+)
 
 from victor.agent.services.chat_runtime_services import (
     ChatRuntimeServices,
@@ -44,11 +54,15 @@ from victor.core.completion_markers import (
 from victor.core.runtime_evaluation_policy import RuntimeEvaluationPolicy
 from victor.core.errors import ProviderPolicyError
 from victor.agent.services.post_loop_recovery import RECOVERY_USAGE_KEY
+from victor.agent.streaming.live_reply import LiveReply, may_show_live, reply_was_cut_off
 from victor.agent.services.tool_progress import batch_all_rejected
 from victor.providers.usage_accounting import accumulate_usage
 from victor.core.provider_messages import CompletionResponse, StreamChunk
 from victor.agent.services.turn_execution_runtime import TurnDisposition, TurnResult
-from victor.agent.streaming.tool_execution import ToolExecutionResult
+
+if TYPE_CHECKING:
+    # The streaming package imports the services package, so this stays type-only.
+    from victor.agent.streaming.tool_execution import ToolExecutionResult
 
 logger = logging.getLogger(__name__)
 
@@ -327,9 +341,12 @@ class StreamingChatExecutor:
                 normalize_direct_response_output,
             )
 
-            display_content = normalize_direct_response_output(
-                user_message, display_content
-            ).strip()
+            # Indentation of the first line belongs to the answer.
+            display_content = (
+                normalize_direct_response_output(user_message, display_content)
+                .strip("\r\n")
+                .rstrip()
+            )
             if not display_content:
                 return ""
 
@@ -341,7 +358,8 @@ class StreamingChatExecutor:
         if not display_content:
             return ""
 
-        display_content = self._visible_output_deduplicator.process(display_content).strip()
+        if not self.services.delivery.keeps_text:
+            display_content = self._visible_output_deduplicator.process(display_content).strip()
         if not display_content:
             return ""
 
@@ -376,11 +394,11 @@ class StreamingChatExecutor:
 
             sanitized = self.services.delivery.sanitize(normalized, optional=True)
             if isinstance(sanitized, str) and sanitized.strip():
-                return sanitized.strip(), source
+                return sanitized.strip("\r\n").rstrip(), source
 
             plain_text = self.services.delivery.strip_markup(normalized, optional=True)
             if isinstance(plain_text, str) and plain_text.strip():
-                return plain_text.strip(), source
+                return plain_text.strip("\r\n").rstrip(), source
 
         return "", None
 
@@ -1148,6 +1166,8 @@ class StreamingChatExecutor:
                         user_message=getattr(stream_ctx, "user_message", ""),
                     )
                 )
+                # Same text as just before: recorded, but not shown a second time.
+                repeated = self.services.delivery.keeps_text and not visible_content
                 if plain_text:
                     from victor.agent.conversation.types import (
                         MESSAGE_SOURCE_METADATA_KEY,
@@ -1163,10 +1183,13 @@ class StreamingChatExecutor:
                         metadata={MESSAGE_SOURCE_METADATA_KEY: MessageSource.AGENT_RESPONSE.value},
                     )
                     decision.assistant_content_yielded = True
-                    yield self.services.delivery.content_chunk(
-                        plain_text,
-                        is_final=_is_final_emit,
-                    )
+                    if not repeated:
+                        yield self.services.delivery.content_chunk(
+                            plain_text,
+                            is_final=_is_final_emit,
+                        )
+                    elif _is_final_emit:
+                        yield self.services.delivery.final_marker_chunk()
                     if _is_final_emit:
                         decision.disposition = TurnDisposition.COMPLETION_CANDIDATE
                         return
@@ -1428,9 +1451,20 @@ class StreamingChatExecutor:
         _usage_prompt_before = int(
             (getattr(stream_ctx, "cumulative_usage", None) or {}).get("prompt_tokens", 0) or 0
         )
-        tools, full_content, tool_calls, garbage_detected = await self._stream_provider_turn(
-            orch, runtime_owner, stream_ctx, goals
-        )
+        provider_turn = self._stream_provider_turn(orch, runtime_owner, stream_ctx, goals)
+        if getattr(stream_ctx, "wants_live_replies", False) is True and may_show_live(
+            orch.settings, self.services.delivery, self.services.governance, user_message
+        ):
+            live_reply = stream_ctx.live_reply = LiveReply()
+            produced: List[Any] = []
+            async with aclosing_if_supported(live_reply.run(provider_turn, produced)) as shown:
+                async for chunk in shown:
+                    _raise_if_stream_cancelled(self.services)
+                    yield chunk
+            tools, full_content, tool_calls, garbage_detected = produced[0]
+        else:
+            live_reply = stream_ctx.live_reply = None
+            tools, full_content, tool_calls, garbage_detected = await provider_turn
         # Anchor the controller on THIS call's prompt_tokens (delta of the
         # session running sum) instead of waiting for the end-of-stream fold.
         self._record_turn_usage_anchor(stream_ctx, _usage_prompt_before)
@@ -1469,7 +1503,14 @@ class StreamingChatExecutor:
                 except StopAsyncIteration:
                     break
                 _raise_if_stream_cancelled(self.services)
+                if live_reply is not None and live_reply.is_open and chunk.content:
+                    # The finished text takes the place of what was shown so far.
+                    cut_off = bool(full_content) and reply_was_cut_off(stream_ctx)
+                    outcome = "incomplete" if cut_off else "completed"
+                    chunk = live_reply.close(outcome, chunk.content, chunk)
                 yield chunk
+        if live_reply is not None and live_reply.is_open:
+            yield live_reply.close("completed", "")  # nothing of it is to be shown
         _raise_if_stream_cancelled(self.services)
         result.assistant_content_yielded = _emit.assistant_content_yielded
         if _emit.recovery_content is not None:
@@ -1551,6 +1592,8 @@ class StreamingChatExecutor:
         from victor.agent.services.streaming_act_adapter import StreamingActAdapter
         from victor.framework.agentic_loop import AgenticLoop
 
+        # The same answer to a new question is not a repeat.
+        self._prev_visible_content = ""
         runtime_owner = self._runtime_owner
         orch = runtime_owner._orchestrator
         # FOU-D5f soak finding: this wrapper kept a pre-loop refusal for the
@@ -1840,6 +1883,9 @@ async def _deliver_post_loop_recovery(
         return None
     if services.stream_lifecycle.is_cancelled():
         return None
+    if request.get("kind") == "report":
+        report = await turn_executor.publish_refusals(request.get("refused"))
+        return services.delivery.content_chunk(report.content) if report.content else None
     reason = request.get("reason")
     try:
         recovered = await _await_unless_cancelled(

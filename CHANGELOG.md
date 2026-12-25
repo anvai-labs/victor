@@ -5,51 +5,238 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.36.0] - Source candidate, 2026-12-24
+
+### Security
+
+- Victor no longer depends on `orjson`. Releases 3.10.6 to 3.13.0, and some 3.8 wheels,
+  can write past their output buffer when they serialize nested arrays (GHSA-x24x-6cph-g679,
+  critical), and no fixed release exists. `victor.core.json_utils` now uses the standard
+  library and writes the same compact UTF-8 for ordinary data; see the upgrade notes.
+- The CPU-embeddings deployment lock moves `transformers` to 5.25.0 (CVE-2026-145808, high;
+  it affects `transformers serve`, which Victor does not run), with the versions of
+  `huggingface-hub`, `sentence-transformers` and `tokenizers` it needs.
+- The VS Code extension's development tools move `cross-spawn` to 7.1.2, past its command
+  injection on Windows (critical), and `parse5` to 8.1.1 (CVE-2026-133245, high).
+
 ### Added
 
-- `victor graph index --compile-commands PATH` (setting
-  `search.graph.precise_index_compile_commands`) names the `scip-clang`
-  compilation database for `--precise`. It may sit outside the indexed tree but
-  must name files under it (otherwise `compile-database-outside-root`; a
-  relative entry resolves against its `directory`, as `scip-clang` resolves it,
-  and letter case is ignored on volumes that ignore it).
-  Discovery also covers the CMake preset layouts (`build/<preset>/`,
-  `*/build/<preset>/`) and no longer picks one of several databases at the same
-  depth (`ambiguous-compile-database`): such a repository now names one. The
-  database's digest keys the dump cache.
+- Workflows can run in a fixed order in which every declared parent finishes before a step
+  runs: `execution: {all_predecessors: true}` in YAML or `all_predecessors=True` in Python. A
+  paused run resumes after later steps are edited, and is refused if the completed ones were
+  renamed, added, removed or reordered (FEP-0051).
+- Coding plans accept `formation: reflection` for implementation steps: an implementer and a
+  read-only reviewer work for up to three rounds, and the step completes only when the
+  reviewer accepts the declared criteria.
+- `victor chat --lib-mode` connects to the provider directly, whatever gateway the pulled
+  profiles name.
+- Z.AI profiles can turn thinking off with `disable_thinking: true`.
+- Independent evidence boards can check exploration, planning and review
+  (`docs/user-guide/evidence-board.md`).
+- Twenty runnable, self-checking demos under `examples/demos` cover every domain and team
+  formation.
+- Replies appear while the model writes them in the terminal app, the Textual app and the
+  web chat. A dropped connection replaces the partial text instead of repeating it. Other
+  apps ask with `client.stream(message, live_replies=True)` or `"live_replies": true` on
+  `POST /chat/wire-stream`, and handle the new `reply_start` and `reply_end` events.
+  Replies that a policy has to check still arrive whole. `agentic_loop.live_replies: off`
+  turns this off (FEP-0053).
+- `victor doctor` reports a `TLS Posture` row. The HTTPS connections Victor negotiates
+  itself (a Sandhi gateway over TLS, SSO, web tools) get a hybrid post-quantum key exchange
+  only when the interpreter links OpenSSL 3.5 or newer; older builds have no post-quantum
+  group. Python exposes neither the groups offered nor the one negotiated, so the row reports
+  the library's capability rather than a measured handshake. An older library is information,
+  not a warning: it does not change whether `victor doctor` calls the install ready. The
+  release Docker image (Ubuntu 24.04, OpenSSL 3.0.13) reports this row.
 
 ### Changed
 
-- Black, Ruff and MyPy are pinned in one place. CI now installs Black through
-  `scripts/ci/release_contract.py black` (26.10.1; the workflow carried a separate,
-  stale `26.3.1`), Ruff moves to 0.17.6, and `.pre-commit-config.yaml` mirrors the
-  same versions (it was at Black 26.3.1, Ruff 0.15.20 and MyPy 1.14.1). Guard tests
-  keep the `ci` and `dev` pins and the pre-commit revisions equal, so a bump of one
-  of these tools moves all three in the same change.
+- What the chat loop's turn decision remembers about a run is now one typed, serialisable
+  object (`TurnState`): the spin, content-repetition, plateau and search-novelty history.
+  A run continued from a saved state decides the same way. The loop behaves as before;
+  `SearchNoveltyTracker` now takes its thresholds by keyword only (`config=`). This is
+  the first step of the shared-core plan ([FEP-0052](feps/fep-0052-shared-rust-core.md)).
+- The turn decision is one pure function, `decide`, over a saved state. Given the remembered
+  state, the turn's observation and the thresholds (`TurnConfig`), it returns the next state
+  and the decision and changes nothing else. The loop decides as before: 300 decisions
+  recorded from the previous implementation are kept as data
+  (`tests/fixtures/turn_decision/decisions.json`) and have to be reproduced. The layering
+  ratchet keeps the two decision modules free of runtime imports. This is the second step
+  of the shared-core plan ([FEP-0052](feps/fep-0052-shared-rust-core.md)).
+- What the chat loop itself remembers about a run beyond that is saved in one typed object
+  (`LoopState`): the effect, criteria and per-turn auditor gates, the collected criteria and
+  the loop's own scores and retry counts. `AgenticLoop.snapshot_loop_state()` returns it and
+  `restore_loop_state()` continues from it. Starting a run is a restore of the empty state, so
+  a new run and a continued one begin the same way. The loop decides as before. The record keeps file names, shell commands,
+  tool errors and the previous answer word for word, so filter it before writing it anywhere.
+  A score that JSON cannot carry (NaN or infinity) is refused when a state is saved. This is
+  the third step of the shared-core plan ([FEP-0052](feps/fep-0052-shared-rust-core.md)).
+- `LoopState` also holds what evaluation adds to a run's state (`run_evidence`): the
+  low-confidence retry budget, whether a tool succeeded, the caller's completion marker and
+  the entries collected for the caller's criteria. Entries are saved as fingerprints, not as
+  text. An entry that looks like a credential, or that JSON cannot carry, is left out and
+  counted as withheld; a continued run counts it as missing until a tool reports it again. An
+  evaluator that reads the text of entries, as the fulfillment checks do for `found_info` and
+  `health_checks`, may judge a continued run differently until then. Only the graph
+  executor's state is saved. This is the fourth step of the shared-core plan
+  ([FEP-0052](feps/fep-0052-shared-rust-core.md)).
+- All three deployment locks pin `sandhi-gateway==0.28.2` (the floor stays `>=0.26.0`). The
+  release adds nothing but catalogue entries for Z.AI `glm-5.3-flash` and `glm-5.4`; the
+  gateway behaves as in 0.28.1.
+- Starting a chat reads only the evaluation results that changed since the last start.
+  Building a chat loop calibrated its thresholds from every saved result on each start:
+  165 ms with 750 results after ten months, and growing with the history. A small derived
+  index now sits beside the results (`.runtime_feedback_answers.json` and
+  `.runtime_feedback_payloads.json` in `~/.victor/evaluations`), which brings a start to
+  about 5 ms with the same answer. The first start in a folder pays the old cost once and
+  writes the index. Both files are safe to delete: they are rebuilt, and never read in
+  place of a result.
+- Starting a chat no longer loads the OpenAI SDK unless an OpenAI client is built, and ten
+  loaders that read shipped YAML at a start use PyYAML's C loader. The SDK takes about a
+  quarter of a second to import and was pulled in, while the first agent was built, by the
+  provider module that the Sandhi transport builds on. The C loader gives the same data as
+  the pure one for every file Victor ships. Nine of the loaders catch their
+  own errors and continue with built-in defaults, so each now has a test that reads the
+  shipped file and compares it with the pure loader's result. In a fresh
+  process the first agent took 1.67 s to build before and 1.25 s after, on an idle machine
+  and with a stand-in for the provider; agents after the first were already fast.
+- Starting a chat no longer loads the embedding model. Every start built the collection of the
+  skill matcher and, with no skill to embed, asked the model for its width, which imports torch
+  and loads the weights on the event loop. An empty collection now asks nothing, and remembered
+  embeddings are checked against the model only once it is loaded. Where there are skills to
+  match, the model loads in a worker thread while the chat starts, and a first message sent
+  before that is done waits for the rest. A one-shot chat that embeds nothing went from about
+  10 s to 5.3 s and from about 1.2 GB to 225 MB of memory. If a search finds that the
+  remembered embeddings do not fit the loaded model, it computes them again, and the zeros that
+  stand in for a failed embedding are no longer remembered. Loading the model no longer
+  replaces `sys.stderr` for the whole process, which could lose what was written to it while
+  the UI was running.
+
+### Deprecated
+
+- `agentic_loop.executor: standard`, the older agentic loop. The next minor release removes
+  it, together with its planning gate, paradigm routing and semantic response cache. The
+  default loop has never used those three.
 
 ### Fixed
 
-- CodeGraph 0.16.0 indexes C/C++ headers and C++ identities structurally. A `.h`
-  header is classified as C or C++ from its own text (project default: C++, or C
-  for a C-only inventory) and is re-parsed with the other grammar when only that
-  one parses cleanly; previously every `.h` was parsed as C, so C++ headers were
-  partial parses. C++ namespaces and out-of-class qualifiers (`A::B::f`) now take
-  part in the fully qualified name without becoming containers, destructors are
-  named `~T`, reference-returning functions are extracted, and template heads,
-  return types of templated definitions and `const`/`&`/`&&`/`noexcept` qualifiers
-  discriminate overloads. On apache/arrow this takes partial `.h` parses from
-  863 of 951 to 555, C/C++ files quarantined for identity collisions from 347
-  to 141, and syntax-partial C/C++ files from 1,568 to 1,258. C++ stable keys
-  change: rebuild with `victor graph index --force`.
-- CodeGraph 0.16.1 quarantines the declarations that share a structural key, and
-  what they contain, instead of their whole file (`projection_status:
-  symbols_quarantined`; `file_marker_only` remains for a file whose every
-  declaration is ambiguous). The file's other symbols and its statement nodes are
-  indexed. A call into an ambiguous name stays unresolved rather than being bound
-  to a namesake in another file or to a declaration that survives at the same
-  path. On apache/arrow this recovers 11,554 symbols across 177 files (2,769
-  ambiguous declarations and their members stay out); 9 files remain markers.
-  Rebuild with `victor graph index --force`.
+- Teams keep to their limits. `total_tool_budget`, `max_iterations` and `timeout_seconds` were
+  accepted and ignored; they are now enforced, and a team that breaks one fails. Teams also
+  honor their declared supervisor, keep a member's stop outcome across plans and workflows, and
+  report an error for every failed outcome. A failed generator or critic no longer counts as
+  an accepted reflection.
+- Plans wait for the consent they ask for before later work starts, keep explicit planner
+  controls, and no longer deadlock a chat turn.
+- Tools respect the current mode's permissions when they are listed and when they run, also in
+  concurrent turns.
+- Leaving or stopping a chat ends its running turn before the session is released, in the web
+  chat, the API, Chainlit and VS Code. An interrupted remote stream is reported and not run
+  again, clients no longer share services or approvals, and a session limit is checked before
+  a chat client starts.
+- A profile's `max_tokens` applies to clients that do not pass one. It was always 4096.
+- A cached tool result is no longer reused for a file with the same relative path in another
+  directory.
+- A YAML workflow is compiled again when a callback, a referenced file or an environment value
+  it uses changes, and not when a file is only touched, which had lost paused threads.
+- The domain packages (0.16.1) ship their workflow and tool-dependency YAML files, which were
+  missing from the published wheels; without the second, an installed package had no tool
+  dependencies. The hierarchical teams of coding, research and data analysis get a tool budget
+  that covers the supervisor. All five need `victor-contracts>=0.17.0`, and the coding runtime
+  extra needs `victor-ai>=0.32.0`.
+- `/prompt-optimize` reflects on how many tokens the sessions used. Traces built from
+  `usage.jsonl` always reported zero tokens, so the reflection was told the sessions had used
+  nothing. Each completed stream's token count is now added to its session's trace, and a
+  session known from both the usage log and the conversation store keeps that count.
+- `/prompt-optimize` and `victor benchmark evolve` discarded the rewrite of a short
+  section. The rewrite was asked for up to the 1500-character cap, truncated to it, and then
+  rejected for growing more than 240 characters over a section shorter than 1260 characters;
+  three of the sections GEPA rewrites by default are that short. It is now asked for at most
+  240 characters over the section, the most the growth gate keeps. A cap passed explicitly is
+  not tightened further.
+- `/prompt-optimize` and `victor benchmark evolve` get a rewrite back from a reasoning model.
+  The rewrite asked for the new text without a reasoning effort, so a model such as glm-5.3
+  ran at its default (max), the reasoning used up the whole output budget, and the reply was
+  cut off before its first word; the retry with a larger budget only bought more reasoning.
+  The rewrite now asks for a low effort when the model advertises one, and is sent as before
+  otherwise. Reflection keeps the model's default. For a Qwen model the intent replaces
+  the `/no_think` prefix when the model advertises a low effort, and an intent sent with a
+  request takes precedence over a provider built with thinking disabled.
+- A run that uses up its iterations, or whose verification keeps failing, is no longer reported
+  as a success by the default loop without streaming, and the error says why it stopped.
+  Sub-agents, teams and plan steps now count such a run as failed.
+- Such a run could also end with a blank reply. It now makes one more model call to answer from
+  what its tools found.
+- The advice to stop searching no longer replaces the system prompt on Anthropic models. In
+  streamed chat it never reached the model.
+- The default agentic loop tells the model why its claim to be finished was not accepted, and
+  sends the budget and repetition messages. It worked them out before but dropped them.
+- Llama 3.2 and Qwen3 on Ollama deliver their replies as written. An example tool call in
+  an answer is shown instead of run (FEP-0053).
+- `/prompt-optimize` and `victor benchmark evolve` run while `prompt_optimization.enabled` is
+  off, which is the default. The switch had also hidden the learner from both on-demand
+  commands since #1702, and `/prompt-optimize` then reported that the RL coordinator was not
+  initialized.
+- A stored prompt candidate keeps its row, id and creation time when the prompt optimizer saves
+  it again, and starting the prompt optimizer no longer rewrites candidates whose frontier state
+  has not changed. It had re-saved every one with a new id and creation time, which hid when a
+  candidate first appeared from `scripts/prompt_candidates.py audit` and kept every candidate
+  looking new. Background evolution goes by that age, so with optimization on it runs again;
+  see the upgrade notes.
+- The Textual app shows answers again. Its event loop starts tasks at once, which left the
+  default chat loop's turn waiting for ever (regression from #2141, never released).
+- Answers from Anthropic, Bedrock, DeepSeek, Mistral, Moonshot, OpenAI, Qwen, xAI and
+  Z.ai arrive as the model wrote them. The old clean-up removed shell commands, JSON
+  examples, tags and repeated code blocks from correct answers. Other providers keep it
+  until they have been measured. `tools.typed_replies: off` restores it for all
+  providers for one minor release (FEP-0053).
+- No tool runs from a reply whose tool calls are malformed or cut off. The model is told
+  what to send again (FEP-0053).
+- `sandhi-gateway` 0.28.0, which the locked 0.28.2 includes, offers the hybrid post-quantum group
+  `X25519MLKEM768` first on every provider connection Victor's transport
+  negotiates through it; a provider without that group still gets P-384, X25519
+  or P-256. It also carries the fix for api.anthropic.com tagging every
+  `tool_use` block with `caller: {"type": "direct"}`. Sandhi releases up to 0.27.1
+  refuse that block on the typed path with `output_projection_error`, so each
+  Anthropic tool-calling turn failed with "output projection refused" (502, not
+  retryable). 0.27.2 and later accept the documented default. A transport test
+  against the real binding covers the shape.
+- Two dependencies that Dependabot does not reach move off their open advisories.
+  The CPU-embeddings deployment lock pins `filelock==4.3.0` (was 4.2.1): the 4.2.x
+  releases carry 29 advisories (5 medium, 24 low), and that lock feeds the release
+  Docker image. The VS Code extension's `minimatch` override moves to 11.0.10 (was
+  11.0.5), clearing GHSA-cf2h-pxjq-68xw (high), GHSA-c859-jr93-m5j4 and
+  GHSA-hqmv-qgp3-jx75 (medium) and GHSA-3924-r96c-gp9w (low).
+- Replies and streams from llama.cpp work through the Sandhi transport. llama-server adds a
+  `timings` object to every reply and to the last chunk of every stream, and Sandhi releases
+  before 0.28.1 refused the whole reply for that unknown field ("output projection refused").
+  A `timings` object that holds anything but numbers is still refused. A transport test against
+  the real binding covers the recorded llama-server shapes.
+- A run no longer adds to the lists in its caller's context. Entries collected for a criterion were
+  added to the caller's own list, so a second run with the same context could complete on what
+  the first had found. The collected entries are therefore no longer visible in that list after
+  a run; without such a list in the context they never were.
+
+### Upgrade notes
+
+- **Background prompt evolution runs again with `prompt_optimization.enabled: true`** — it
+  starts at chat startup once the newest stored candidate, of any section or provider, is seven
+  days old, and a run that stores no new row does not postpone the next one. The default
+  `false` keeps optimization on-demand.
+- **Team limits now stop work.** A team that relied on its limits being ignored can fail. Upgrade
+  the domain packages to 0.16.1 together with Victor: the hierarchical teams of 0.16.0 can use up
+  their budget before the supervisor's last run.
+- **Team limits must be positive.** Any other value raises `ValueError` before a member starts.
+- **`--planning` plans every turn.** It used to plan only complex tasks. Leave it out for the
+  automatic choice.
+- **A `VictorClient` owns its container.** Passing one container to two clients raises
+  `ValueError`, and a failed service start is reported instead of continuing without services.
+- **An unknown `SessionConfig(mode=...)` raises `ValueError`.**
+- **`Agent.create(max_tokens=...)` defaults to `None`**, which means the profile's value, or 4096.
+- **`json_utils` accepts fewer dict keys.** Keys that are plain enums, UUIDs or dates, and
+  `sort_keys=True` over keys of mixed types, raise `TypeError`; convert the keys to text.
+- Victor needs `anyio>=4.4.0`.
+- **`needs` and `depends_on` on workflow nodes log a warning.** They never had an effect. The next
+  minor release refuses them.
 
 ## [0.35.1] - Source candidate, 2026-11-29
 

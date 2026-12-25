@@ -361,10 +361,7 @@ def _make_constrained(
 
     monkeypatch.setattr(orch_module, "AgentOrchestrator", _FakeOrchestrator)
 
-    sa = SubAgent.__new__(SubAgent)
-    sa._runtime_context = None
-    sa.config = config
-    sa._context = types.SimpleNamespace(
+    parent = types.SimpleNamespace(
         settings=types.SimpleNamespace(tool_budget=1, max_context_chars=1),
         provider=parent_provider if parent_provider is not None else object(),
         model="parent-model",
@@ -374,7 +371,7 @@ def _make_constrained(
         vertical_context=None,
         tool_registry=_FakeRegistry(),
     )
-    sa._create_constrained_orchestrator()
+    SubAgent(config, parent)._create_constrained_orchestrator()
     return captured
 
 

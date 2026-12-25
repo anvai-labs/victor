@@ -214,6 +214,8 @@ class ToolExecutionRuntime:
         tool_calls: List[Dict[str, Any]],
     ) -> Optional[Dict[str, Any]]:
         for tool_call in tool_calls:
+            if tool_call.get("_invalid"):
+                continue
             tool_name = str(tool_call.get("name") or "")
             arguments = tool_call.get("arguments", {}) or {}
             if not isinstance(arguments, dict):

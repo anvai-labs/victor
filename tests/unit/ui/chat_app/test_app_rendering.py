@@ -231,3 +231,53 @@ def test_format_follow_ups_is_defensive(app_module):
     assert module._format_follow_ups([{"nope": 1}]) == ""
     out = module._format_follow_ups([{"command": "ls -la"}, "not-a-dict"])
     assert "ls -la" in out
+
+
+@pytest.mark.parametrize(
+    ("pieces", "final", "expected"),
+    [
+        (["The ", "bug"], "The bug", ["The bug"]),
+        (["The ", "bug"], "The bug is fixed", ["The bug is fixed"]),
+        (["Let me look."], "", []),
+        ([], "Done", ["Done"]),
+    ],
+)
+async def test_a_live_reply_ends_as_the_finished_text(
+    app_module, monkeypatch, pieces, final, expected
+):
+    module, fake_cl = app_module
+    messages = []
+
+    class Message(_FakeMessage):
+        async def send(self):
+            messages.append(self)
+            return self
+
+        async def stream_token(self, token):
+            self.content += token
+
+        async def remove(self):
+            messages.remove(self)
+
+    monkeypatch.setattr(fake_cl, "Message", Message)
+
+    def event(kind, content="", **reply):
+        if kind == "reply_end":
+            reply["content"] = content
+        return _FakeEvent(kind, content, metadata={"reply": reply})
+
+    class Client(_FakeClient):
+        async def stream(self, message, *, live_replies=False):
+            assert live_replies
+            async for item in super().stream(message):
+                yield item
+
+    failed = [event("reply_start"), event("content", "Th"), event("reply_end", outcome="failed")]
+    second = [event("reply_start", replaces="a"), *(event("content", p) for p in pieces)]
+    client = Client([*failed, *second, event("reply_end", content=final)])
+    fake_cl.user_session.set(module._CLIENT_KEY, client)
+
+    await module.on_message(Message(content="hi"))
+
+    texts = [m.content for m in messages if "Thinking" not in m.content]
+    assert texts == expected

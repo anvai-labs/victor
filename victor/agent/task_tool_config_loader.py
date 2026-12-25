@@ -23,9 +23,9 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
 
-import yaml
 
 from victor.tools.tool_names import get_canonical_name
+from victor.core.yaml_utils import safe_load as yaml_safe_load
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +211,7 @@ class TaskToolConfigLoader:
         try:
             if self._config_path.exists():
                 with open(self._config_path) as f:
-                    self._config = _normalize_task_tool_config(yaml.safe_load(f) or {})
+                    self._config = _normalize_task_tool_config(yaml_safe_load(f) or {})
                     logger.debug(f"Loaded task tool config from {self._config_path}")
             else:
                 logger.warning(f"Task tool config not found at {self._config_path}, using defaults")

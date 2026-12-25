@@ -41,13 +41,18 @@ class PromptHygieneReport:
 # this cap.
 MAX_REPEATED_TRIGRAMS = 24
 
+# The most a rewrite may add over the seed it rewrites. When a seed is shorter
+# than the bloat cap minus this, GEPA asks the model for at most this much over
+# the seed, so that what it asks for fits what the growth check here keeps.
+MAX_GROWTH_CHARS = 240
+
 
 def evaluate_prompt_candidate(
     seed_text: str,
     candidate_text: str,
     *,
     allowed_additions: Iterable[str] = (),
-    max_growth_chars: int = 240,
+    max_growth_chars: int = MAX_GROWTH_CHARS,
     min_seed_similarity: float = 0.6,
     max_repeated_trigrams: int = MAX_REPEATED_TRIGRAMS,
 ) -> PromptHygieneReport:

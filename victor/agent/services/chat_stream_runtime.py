@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from victor.agent.streaming.tool_execution import ToolExecutionHandler
 
 from victor.agent.services.chat_runtime_services import ChatRuntimeServices
+from victor.agent.streaming.live_reply import close_open_replies
 
 logger = logging.getLogger(__name__)
 
@@ -422,9 +423,10 @@ class ServiceStreamingRuntime(ChatStreamHelperMixin):
             # FEP-0007 cutover: drive the unified loop (AgenticLoop.run_streaming via run_unified)
             # so the streaming UI path runs the same PERCEIVE/PLAN/ACT/EVALUATE/DECIDE loop as the
             # buffered path. The legacy run() is now dead and removed in the follow-up step.
-            async with aclosing_if_supported(
-                executor.run_unified(user_message, **kwargs)
-            ) as stream:
+            async with (
+                aclosing_if_supported(executor.run_unified(user_message, **kwargs)) as run,
+                aclosing_if_supported(close_open_replies(run)) as stream,
+            ):
                 async for chunk in stream:
                     if chunk.metadata and chunk.metadata.get("agentic_loop_success") is False:
                         # The loop verdict outranks quality heuristics in audit/resume

@@ -42,8 +42,10 @@ from typing import (
 )
 
 from victor.agent.config import FrameworkCompatibleAgentConfig, normalize_agent_config
+from victor.core.async_utils import aclosing_if_supported, scoped_async_iterator
 from victor.core.completion_markers import strip_active_completion_markers
 from victor.core.errors import VictorError
+from victor.core.provider_messages import REPLY_METADATA_KEY
 from victor.framework.event_registry import EventTarget, get_event_registry
 from victor.framework.events import (
     AgentExecutionEvent,
@@ -488,46 +490,49 @@ async def _merge_orchestrator_and_members(
     any error both pending waits are cancelled — so this can neither deadlock nor reorder the
     chunk sequence (a new chunk is requested only after the previous one is yielded).
     """
-    ci = chunk_aiter.__aiter__()
-    chunk_task: Optional["asyncio.Future[Any]"] = asyncio.ensure_future(ci.__anext__())
-    member_task: Optional["asyncio.Future[Any]"] = asyncio.ensure_future(sink.get())
-    try:
-        while chunk_task is not None or member_task is not None:
-            pending = {t for t in (chunk_task, member_task) if t is not None}
-            done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+    async with aclosing_if_supported(chunk_aiter.__aiter__()) as ci:
+        chunk_task: Optional["asyncio.Future[Any]"] = asyncio.ensure_future(anext(ci))
+        member_task: Optional["asyncio.Future[Any]"] = asyncio.ensure_future(sink.get())
+        try:
+            while chunk_task is not None or member_task is not None:
+                pending = {t for t in (chunk_task, member_task) if t is not None}
+                done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
 
-            if member_task is not None and member_task in done:
-                item = member_task.result()
-                if not is_close_sentinel(item):
-                    yield ("member", item)
-                # Keep listening for more member events while the primary is live.
-                member_task = asyncio.ensure_future(sink.get()) if chunk_task is not None else None
-
-            if chunk_task is not None and chunk_task in done:
-                try:
-                    chunk = chunk_task.result()
-                except StopAsyncIteration:
-                    # Primary ended: close the sink, drain remaining member events, stop.
-                    chunk_task = None
-                    await sink.close()
-                    while True:
-                        if member_task is None:
-                            member_task = asyncio.ensure_future(sink.get())
-                        item = await member_task
-                        member_task = None
-                        if is_close_sentinel(item):
-                            break
+                if member_task is not None and member_task in done:
+                    item = member_task.result()
+                    if not is_close_sentinel(item):
                         yield ("member", item)
-                    break
-                else:
-                    yield ("chunk", chunk)
-                    chunk_task = asyncio.ensure_future(ci.__anext__())
-    finally:
-        for task in (chunk_task, member_task):
-            if task is not None and not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await task
+                    member_task = (
+                        asyncio.ensure_future(sink.get()) if chunk_task is not None else None
+                    )
+
+                if chunk_task is not None and chunk_task in done:
+                    try:
+                        chunk = chunk_task.result()
+                    except StopAsyncIteration:
+                        chunk_task = None
+                        await sink.close()
+                        while True:
+                            if member_task is None:
+                                member_task = asyncio.ensure_future(sink.get())
+                            item = await member_task
+                            member_task = None
+                            if is_close_sentinel(item):
+                                break
+                            yield ("member", item)
+                        break
+                    else:
+                        yield ("chunk", chunk)
+                        chunk_task = asyncio.ensure_future(anext(ci))
+        finally:
+            tasks = [task for task in (chunk_task, member_task) if task is not None]
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            # A source cannot be closed while another task is still pulling it.
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if chunk_task is not None:
+                await sink.close()
 
 
 def _supports_keyword_argument(callable_obj: Any, argument: str) -> bool:
@@ -552,14 +557,25 @@ def _supports_keyword_argument(callable_obj: Any, argument: str) -> bool:
     return argument in signature.parameters
 
 
+def _planning_kwargs(handler: Any, use_planning: Optional[bool]) -> Dict[str, Any]:
+    """Explicit planning controls are requirements, not optional runtime hints."""
+    if use_planning is None:
+        return {}
+    if not _supports_keyword_argument(handler, "use_planning"):
+        raise RuntimeError("Chat runtime does not support explicit planning controls")
+    return {"use_planning": use_planning}
+
+
 async def stream_with_events(
     orchestrator: Any,
     prompt: str,
     *,
     response_prompt: Optional[str] = None,
+    use_planning: Optional[bool] = None,
     runtime_context_overrides: Optional[Dict[str, Any]] = None,
     run_context: Optional[Dict[str, Any]] = None,
     caller_run_context: Optional[Any] = None,
+    live_replies: bool = False,
 ) -> AsyncIterator[AgentExecutionEvent]:
     """Stream orchestrator response as framework AgentExecutionEvents.
 
@@ -584,6 +600,8 @@ async def stream_with_events(
         response_prompt: Original user prompt for output normalization
         runtime_context_overrides: Optional scoped runtime hints for this turn
         run_context: Optional structured caller context seeded into loop state
+        live_replies: Show each reply while it is written (FEP-0053). Text then arrives
+            between REPLY_START and REPLY_END events, and the text on REPLY_END counts
 
     Yields:
         AgentExecutionEvent objects representing agent actions
@@ -594,15 +612,21 @@ async def stream_with_events(
     terminal_metadata: Dict[str, Any] | None = None
 
     sink = MemberEventSink()
-    sink_token = current_member_sink.set(sink)
 
-    # Emit stream start
+    @contextlib.contextmanager
+    def member_scope():
+        token = current_member_sink.set(sink)
+        try:
+            yield
+        finally:
+            current_member_sink.reset(token)
+
+    merged = None
     yield stream_start_event()
-
     try:
         # FEP-0043 streaming parity: sniff before forwarding so legacy
         # stream_chat(message-only) runtimes drop the new kwargs silently.
-        stream_kwargs: Dict[str, Any] = {}
+        stream_kwargs = _planning_kwargs(orchestrator.stream_chat, use_planning)
         if runtime_context_overrides and _supports_keyword_argument(
             orchestrator.stream_chat, "runtime_context_overrides"
         ):
@@ -615,10 +639,18 @@ async def stream_with_events(
             orchestrator.stream_chat, "caller_run_context"
         ):
             stream_kwargs["caller_run_context"] = caller_run_context
-
-        async for tag, item in _merge_orchestrator_and_members(
-            orchestrator.stream_chat(prompt, **stream_kwargs), sink
+        # An exact-word answer is cut down at the end, so none of it can be shown early.
+        if (
+            live_replies
+            and not output_state.buffers_stream_content
+            and _supports_keyword_argument(orchestrator.stream_chat, "live_replies")
         ):
+            stream_kwargs["live_replies"] = True
+
+        with member_scope():
+            chunks = orchestrator.stream_chat(prompt, **stream_kwargs)
+        merged = scoped_async_iterator(_merge_orchestrator_and_members(chunks, sink), member_scope)
+        async for tag, item in merged:
             if tag == "member":
                 member_ev: MemberEvent = item
                 yield member_event(
@@ -642,6 +674,21 @@ async def stream_with_events(
                 if terminal_metadata is not None:
                     raise ValueError("Duplicate agentic loop terminal outcome")
                 terminal_metadata = dict(chunk_metadata)
+
+            reply = chunk_metadata.get(REPLY_METADATA_KEY)
+            if isinstance(reply, dict) and reply.get("event") in ("start", "end"):
+                ended = reply["event"] == "end"
+                if ended and reply.get("content"):
+                    saw_content_event = True
+                yield AgentExecutionEvent(
+                    type=EventType.REPLY_END if ended else EventType.REPLY_START,
+                    content=str(reply.get("content") or ""),
+                    metadata=chunk_metadata,
+                )
+                # Whatever else this chunk carries is not part of the reply.
+                chunk_metadata = {
+                    key: value for key, value in chunk_metadata.items() if key != REPLY_METADATA_KEY
+                }
 
             status_message = chunk_metadata.get("status") or chunk_metadata.get("status_update")
             if status_message:
@@ -749,14 +796,8 @@ async def stream_with_events(
         yield error_event(error_message, recoverable=False)
         yield stream_end_event(success=False, error=error_message)
     finally:
-        try:
-            current_member_sink.reset(sink_token)
-        except ValueError:
-            # The generator was closed from a different context than the one
-            # that set the sink (e.g. CLI cancellation unwinding the stream).
-            # The token belongs to its creating context; nothing to restore
-            # here, and raising would mask the original error.
-            pass
+        if merged is not None:
+            await merged.aclose()
 
 
 def format_context_message(context: Dict[str, Any]) -> Optional[str]:

@@ -142,6 +142,12 @@ from victor.framework.graph_runtime import (
     stream_graph_execution,
 )
 from victor.framework.graph_state import CopyOnWriteState
+from victor.framework.graph_static import (
+    MAX_STATIC_EDGES,
+    MAX_STATIC_NODES,
+    StaticPlan,
+    static_order,
+)
 from victor.framework.graph_validation import StateValidationError, StateValidator
 
 logger = logging.getLogger(__name__)
@@ -208,6 +214,7 @@ class CompiledGraph(Generic[StateType]):
         state_schema: Optional[Type[StateType]] = None,
         config: Optional[GraphConfig] = None,
         strict_edges: bool = False,
+        all_predecessors: bool = False,
     ):
         """Initialize compiled graph.
 
@@ -226,7 +233,11 @@ class CompiledGraph(Generic[StateType]):
         self._state_schema = state_schema
         self._config = config or GraphConfig()
         self._strict_edges = strict_edges
-        self._sequential_fanout = any(
+        if not isinstance(all_predecessors, bool):
+            raise ValueError("all_predecessors must be a boolean")
+        self._static_plan = self._compile_static_plan() if all_predecessors else None
+        self._check_static_interrupts(self._config)
+        self._sequential_fanout = not all_predecessors and any(
             len(edges) > 1 and all(edge.edge_type == EdgeType.NORMAL for edge in edges)
             for edges in self._edges.values()
         )
@@ -261,6 +272,63 @@ class CompiledGraph(Generic[StateType]):
             self._validator = StateValidator(schema=state_schema, strict=validation_config.strict)
         else:
             self._validator = None
+
+    def _compile_static_plan(self) -> StaticPlan:
+        """Validate a bounded ordinary-edge graph and derive its serial plan."""
+        if len(self._nodes) > MAX_STATIC_NODES or (
+            sum(map(len, self._edges.values())) > MAX_STATIC_EDGES
+        ):
+            raise ValueError(
+                f"Static workflow exceeds {MAX_STATIC_NODES} nodes or {MAX_STATIC_EDGES} edges"
+            )
+        if any(isinstance(node, SubgraphNode) for node in self._nodes.values()):
+            raise ValueError("Static workflows cannot resume nested subgraph interrupts")
+        names = list(self._nodes)
+        if END in names or any(not isinstance(name, str) or not name for name in names):
+            raise ValueError("Static workflow requires nonempty node names distinct from END")
+        try:
+            # Checkpoints record names as UTF-8. Fail here, not after an effect.
+            "".join(names).encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise ValueError("Static workflow node names must be valid Unicode") from error
+        ids = {name: i for i, name in enumerate(names)}
+        parents: list[list[int]] = [[] for _ in names]
+        for source, edges in self._edges.items():
+            if source not in ids:
+                raise ValueError(f"Unknown workflow node {source!r}")
+            for edge in edges:
+                if edge.edge_type != EdgeType.NORMAL or not isinstance(edge.target, str):
+                    raise ValueError("all_predecessors requires ordinary edges")
+                if edge.target != END:
+                    if edge.target not in ids:
+                        raise ValueError(f"Unknown workflow node {edge.target!r}")
+                    parents[ids[edge.target]].append(ids[source])
+        order = static_order(names, parents)
+        if order[0] != self._entry_point:
+            raise ValueError(f"Static workflow must start at {order[0]!r}")
+        return StaticPlan(order, END)
+
+    def _check_static_interrupts(self, config: GraphConfig) -> None:
+        """Reject a misspelled interrupt, which would silently skip an approval."""
+        if self._static_plan is None:
+            return
+        interrupts = config.interrupt
+        named = {*(interrupts.interrupt_before or ()), *(interrupts.interrupt_after or ())}
+        unknown = sorted(named - set(self._nodes))
+        if unknown:
+            raise ValueError(f"Static workflow has no node to interrupt at: {unknown}")
+
+    def _check_static_limits(self, config: GraphConfig, current_node: str) -> None:
+        """Reject a plan that cannot finish before any of its effects run."""
+        if self._static_plan is None:
+            return
+        remaining = self._static_plan.remaining(current_node)
+        limit = config.execution.max_iterations
+        if remaining > limit:
+            raise ValueError(
+                f"Static workflow has {remaining} nodes left to run but max_iterations is "
+                f"{limit}. Raise max_iterations to at least {remaining}."
+            )
 
     def set_debug_hook(self, hook: Optional[Any]) -> None:
         """Set debug hook for execution.
@@ -384,6 +452,7 @@ class CompiledGraph(Generic[StateType]):
         checkpoint_manager = GraphCheckpointManager(
             checkpointer=exec_config.checkpoint.checkpointer,
             after_nodes=exec_config.checkpoint.checkpoint_after_nodes,
+            static_plan=self._static_plan,
         )
         event_emitter = GraphEventEmitter(
             graph_id=graph_id,
@@ -431,6 +500,10 @@ class CompiledGraph(Generic[StateType]):
             use_copy_on_write=use_cow,
         )
 
+        if self._static_plan is not None and start_node is not None:
+            raise ValueError("Cannot override start_node for a static workflow")
+        self._check_static_interrupts(exec_config)
+
         # Load initial state (from checkpoint or input). The successor resolver lets a
         # checkpoint taken after a completed node resume past it (FEP-0032); an explicit
         # start_node replaces the resume point, so it is not consulted then.
@@ -449,6 +522,7 @@ class CompiledGraph(Generic[StateType]):
                     "resume without start_node to retain pending branches"
                 )
             current_node = start_node
+        self._check_static_limits(exec_config, current_node)
         runtime_outcome: GraphRuntimeOutcome = await run_graph_execution(
             state=state,
             current_node=current_node,
@@ -504,6 +578,8 @@ class CompiledGraph(Generic[StateType]):
         Returns:
             Next node ID, a tuple of sequential successors, Send directives, or END
         """
+        if self._static_plan is not None:
+            return self._static_plan.successor(current_node)
         edges = self._edges.get(current_node, [])
         if not edges:
             return END
@@ -695,12 +771,14 @@ class CompiledGraph(Generic[StateType]):
             graph_id=graph_id,
             use_copy_on_write=use_cow,
         )
+        self._check_static_interrupts(exec_config)
         state, current_node = await checkpoint_manager.load_initial_state(
             thread_id=thread_id,
             input_state=input_state,
             entry_point=self._entry_point,
             resolve_successor=self._get_next_node,
         )
+        self._check_static_limits(exec_config, current_node)
 
         async with aclosing(
             stream_graph_execution(
@@ -843,6 +921,9 @@ class CompiledGraph(Generic[StateType]):
 
         if target is None:
             raise ValueError(f"Checkpoint '{checkpoint_id}' not found for thread '{thread_id}'.")
+        frontier = target.metadata.get("sequential_frontier")
+        if self._static_plan is not None or (frontier and "static_plan" in frontier):
+            raise ValueError("Cannot replay a static workflow checkpoint by node")
         if "sequential_frontier" in target.metadata:
             raise ValueError(
                 "Cannot replay a sequential fan-out checkpoint by node; "
@@ -1075,6 +1156,8 @@ class StateGraph(Generic[StateType]):
         self,
         checkpointer: Optional[CheckpointerProtocol] = None,
         strict_edges: bool = False,
+        *,
+        all_predecessors: bool = False,
         **config_kwargs: Any,
     ) -> CompiledGraph[StateType]:
         """Compile the graph for execution.
@@ -1085,6 +1168,8 @@ class StateGraph(Generic[StateType]):
             checkpointer: Optional checkpointer for persistence
             strict_edges: If True, raise EdgeResolutionError when a conditional
                 edge doesn't match any case instead of falling through to END.
+            all_predecessors: Require each ordinary-edge prerequisite to finish
+                before its dependent runs. Static acyclic graphs only.
             **config_kwargs: Additional config options
 
         Returns:
@@ -1114,6 +1199,7 @@ class StateGraph(Generic[StateType]):
             state_schema=self._state_schema,
             config=config,
             strict_edges=strict_edges,
+            all_predecessors=all_predecessors,
         )
         if self._state_merger is not None:
             compiled._state_merger = self._state_merger

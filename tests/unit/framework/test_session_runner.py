@@ -28,6 +28,28 @@ def _build_settings() -> SimpleNamespace:
     )
 
 
+async def test_mode_switch_targets_only_the_runner_client():
+    from victor.core.mode_controller import get_mode_controller
+    from victor.framework.client import VictorClient
+
+    initial = get_mode_controller().current_mode
+    runner = FrameworkSessionRunner(
+        _build_settings(), SessionConfig(mode="plan"), client_factory=VictorClient
+    )
+    client = runner.create_client()
+
+    async def workflow(*args, **kwargs):
+        return get_mode_controller().current_mode.value
+
+    client._agent = SimpleNamespace(run_workflow=workflow)
+    assert await client.run_workflow("sample") == "plan"
+    runner.apply_agent_mode("review")
+    assert await client.run_workflow("sample") == "review"
+    runner.apply_agent_mode("build")
+    assert await client.run_workflow("sample") == "build"
+    assert get_mode_controller().current_mode == initial
+
+
 def test_prepare_state_applies_config_and_resolves_reasoning() -> None:
     settings = _build_settings()
     config = SessionConfig.from_cli_flags(
@@ -82,6 +104,37 @@ def test_prepare_state_preserves_explicit_reasoning_and_interactive_mode() -> No
     assert settings.one_shot_mode is False
 
 
+@pytest.mark.parametrize("selected,default", [("zai", "ollama"), ("ollama", "zai")])
+def test_model_probe_uses_selected_profile(selected, default):
+    settings = _build_settings()
+    settings.provider.default_provider = default
+    settings.load_profiles = lambda: {
+        "named": SimpleNamespace(provider=selected, model="selected-model")
+    }
+    runner = FrameworkSessionRunner(settings, SessionConfig(agent_profile="named"))
+    with patch("subprocess.run", side_effect=FileNotFoundError) as probe:
+        ok, message = runner.validate_default_model()
+    assert probe.called == (selected == "ollama")
+    assert ok == (selected != "ollama")
+    if not ok:
+        assert "selected-model" in message
+    assert settings.provider.default_provider == default
+
+
+def test_no_local_probe_for_ambiguous_provider_only_switch():
+    from victor.framework.session_config import ProviderOverrideConfig
+
+    settings = _build_settings()
+    settings.load_profiles = lambda: {"named": SimpleNamespace(provider="zai", model="glm-5.3")}
+    config = SessionConfig(
+        agent_profile="named", provider_override=ProviderOverrideConfig(provider="ollama")
+    )
+    runner = FrameworkSessionRunner(settings, config)
+    with patch("subprocess.run") as run:
+        assert runner.validate_default_model() == (True, None)
+        run.assert_not_called()
+
+
 def test_validate_configuration_uses_canonical_framework_validator() -> None:
     settings = _build_settings()
     config = SessionConfig()
@@ -110,6 +163,15 @@ async def test_initialize_client_applies_planning_override() -> None:
     assert initialized is agent
     assert agent._planning_model_override == "planner-x"
     client.initialize.assert_awaited_once_with()
+
+
+def test_is_victor_client_accepts_only_framework_clients() -> None:
+    from victor.framework.client import VictorClient
+    from victor.framework.session_runner import is_victor_client
+
+    assert is_victor_client(VictorClient.__new__(VictorClient))
+    assert not is_victor_client(None)
+    assert not is_victor_client(MagicMock())
 
 
 def test_create_client_uses_framework_client_for_prepared_config() -> None:

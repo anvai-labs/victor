@@ -24,6 +24,7 @@ import inspect
 import logging
 import sys
 import warnings
+from contextlib import aclosing
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -43,6 +44,12 @@ from victor.agent.config import (
     normalize_agent_config,
 )
 from victor.core.caller_run_context import CallerRunContext
+from victor.core.mode_controller import (
+    AgentMode,
+    AgentModeController,
+    execution_mode_scope,
+    mode_scoped_events,
+)
 from victor.core.errors import AgentError, ProviderError
 from victor.framework.events import AgentExecutionEvent
 from victor.framework.message_execution import execute_message, stream_message_events
@@ -76,6 +83,7 @@ def _build_verifier(mode: str, orchestrator: Any = None):
 
 
 if TYPE_CHECKING:
+    from victor.core.container import ServiceContainer
     from victor.core.protocols import OrchestratorProtocol as AgentOrchestrator
     from victor.teams import TeamFormation
     from victor.framework.agent_components import AgentSession
@@ -175,6 +183,7 @@ class Agent:
             )
 
         self._orchestrator = orchestrator
+        self.mode_controller: AgentModeController | None = None
         self._provider = provider
         self._model = model
         self._vertical = vertical
@@ -192,7 +201,7 @@ class Agent:
         model: Optional[str] = None,
         *,
         temperature: float = 0.7,
-        max_tokens: int = 4096,
+        max_tokens: Optional[int] = None,
         tools: ToolsInput = None,
         thinking: bool = False,
         airgapped: bool = False,
@@ -203,6 +212,7 @@ class Agent:
         enable_observability: bool = True,
         session_id: Optional[str] = None,
         session_config: Optional["SessionConfig"] = None,
+        _container: Optional["ServiceContainer"] = None,
     ) -> "Agent":
         """Create a new Agent instance.
 
@@ -214,7 +224,9 @@ class Agent:
                 If omitted, uses the active profile/default settings.
             model: Model identifier. If None, uses provider/profile default.
             temperature: Sampling temperature (0.0 to 1.0)
-            max_tokens: Maximum tokens to generate
+            max_tokens: Maximum tokens to generate. None (the default) uses the selected
+                profile's ``max_tokens``, or 4096 when the profile sets none. An explicit
+                value always wins.
             tools: ToolSet, list of tool names, or None to retain runtime defaults.
                 Use ToolSet.from_categories() for categories. Explicit scopes
                 must leave at least one registered tool; empty scopes fail closed.
@@ -360,6 +372,7 @@ class Agent:
                 session_id=session_id,
                 enable_observability=enable_observability,
                 profile_overrides=profile_overrides,
+                container=_container,
             )
             orchestrator = await factory.create()
 
@@ -407,6 +420,9 @@ class Agent:
                     vertical=vertical,
                     vertical_config=vertical_config,
                 )
+                mode = getattr(session_config, "mode", None)
+                if isinstance(mode, str):
+                    agent.mode_controller = AgentModeController(AgentMode(mode))
                 if tools is not None or airgapped:
                     from victor.framework._internal import _configure_creation_tool_scope
 
@@ -651,7 +667,8 @@ class Agent:
                 getattr(self._orchestrator, "settings", None),
             )
 
-        return await execute_message(**execution_kwargs)
+        with execution_mode_scope(self.mode_controller):
+            return await execute_message(**execution_kwargs)
 
     async def stream(
         self,
@@ -659,6 +676,7 @@ class Agent:
         *,
         context: Optional[Dict[str, Any]] = None,
         runtime_context_overrides: Optional[Dict[str, Any]] = None,
+        live_replies: bool = False,
     ) -> AsyncIterator[AgentExecutionEvent]:
         """Stream events as the agent processes a task.
 
@@ -673,6 +691,10 @@ class Agent:
             runtime_context_overrides: Optional scoped runtime hints for this
                 turn (funding, prompt overlays); forwarded to the streaming
                 runtime when it accepts them (FEP-0043 streaming parity)
+            live_replies: Show each reply while it is written. Its text then
+                arrives between REPLY_START and REPLY_END events, and the
+                content of REPLY_END replaces what was shown. By default each
+                reply arrives whole
 
         Yields:
             AgentExecutionEvent objects representing agent actions
@@ -702,15 +724,18 @@ class Agent:
                 getattr(self._orchestrator, "settings", None),
             )
 
-        async for event in stream_message_events(
+        source = stream_message_events(
             orchestrator=self._orchestrator,
             execution_context=self.execution_context,
             user_message=prompt,
             context=context,
+            live_replies=live_replies,
             **stream_kwargs,
-        ):
-            old_stage = self._notify_state_observers_if_changed(old_stage)
-            yield event
+        )
+        async with aclosing(mode_scoped_events(source, self.mode_controller)) as events:
+            async for event in events:
+                old_stage = self._notify_state_observers_if_changed(old_stage)
+                yield event
 
     def chat(self, prompt: str) -> "ChatSession":
         """Start an interactive chat session.

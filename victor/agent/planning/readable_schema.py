@@ -763,6 +763,12 @@ class ReadableTaskPlan(BaseModel):
         for step in result:
             if not isinstance(step, dict):
                 continue
+            checkpoint = PlanStep.checkpoint_kind(
+                step.get("exec"), step.get("execution"), step.get("type")
+            )
+            if checkpoint:
+                step["exec"] = checkpoint
+                continue
             if step.get("exec") or step.get("execution"):
                 continue
             desc = str(step.get("desc", step.get("description", "")))
@@ -968,7 +974,7 @@ class ReadableTaskPlan(BaseModel):
         # input of `is_multi_crate`, and remove the conditional from their deps — causing
         # both branches to run in parallel BEFORE the conditional fires.
         _CONTROL_GATE_EXEC: frozenset = frozenset(
-            {"conditional", "approval", "checkpoint", "loop", "compute"}
+            {"conditional", "approval", "checkpoint", "loop", "compute", "team"}
         )
 
         produces_map: Dict[str, str] = {}  # key → step_id
@@ -1066,6 +1072,9 @@ class ReadableTaskPlan(BaseModel):
             ]
             if not declared_inputs:
                 continue  # No data-flow info — leave deps unchanged.
+            if step_exec_type.get(str(step.get("id"))) == "team":
+                # A prerequisite can authorize or constrain work without producing its inputs.
+                continue
 
             current_deps = list(step.get("deps") or step.get("depends_on") or [])
             if not current_deps:
@@ -1378,7 +1387,8 @@ class ReadableTaskPlan(BaseModel):
         step_id = str(step_data["id"])
         step_type_str = str(step_data.get("type", "analyze"))
         description = str(step_data.get("desc", step_data.get("description", "")))
-        step_type = self._map_step_type(step_type_str)
+        has_formation = "formation" in step_data or "team_formation" in step_data
+        step_type = self._map_step_type(step_type_str, strict=has_formation)
 
         tools_raw = step_data.get("tools", "")
         if isinstance(tools_raw, list):
@@ -1457,7 +1467,7 @@ class ReadableTaskPlan(BaseModel):
             _default_budget = 8
         else:
             _default_budget = 10
-        return PlanStep(
+        step = PlanStep(
             id=step_id,
             description=description,
             step_type=step_type,
@@ -1471,6 +1481,11 @@ class ReadableTaskPlan(BaseModel):
             execution=execution,
             exit_criteria=[str(c) for c in exit_criteria],
         )
+        if has_formation:
+            from victor.agent.planning.team_formations import parse_plan_formation
+
+            parse_plan_formation(step_data, step)
+        return step
 
     def _parse_step_list(self, step_data: List) -> PlanStep:
         """Parse compact list step: [id, type, desc, tools, deps, exec?]."""
@@ -1503,9 +1518,8 @@ class ReadableTaskPlan(BaseModel):
                 dependencies = [str(d) for d in deps if str(d) != step_id]
 
         # Optional 6th element: explicit execution node type
-        execution = ""
-        if len(step_data) > 5:
-            execution = str(step_data[5]).lower()
+        execution = str(step_data[5]).lower() if len(step_data) > 5 else ""
+        execution = PlanStep.checkpoint_kind(execution, step_type_str) or execution
         if not execution and step_type == StepType.REVIEW:
             execution = _infer_exec_type(description) or ""
 
@@ -1533,7 +1547,7 @@ class ReadableTaskPlan(BaseModel):
             execution=execution,
         )
 
-    def _map_step_type(self, step_type_str: str) -> StepType:
+    def _map_step_type(self, step_type_str: str, *, strict: bool = False) -> StepType:
         """Map readable step type to StepType enum.
 
         Uses TaskTypeRegistry.to_planning_step_type() as the SINGLE SOURCE OF TRUTH.
@@ -1547,6 +1561,8 @@ class ReadableTaskPlan(BaseModel):
         registry = TaskTypeRegistry.get_instance()
         result = registry.to_planning_step_type(step_type_str)
 
+        if strict and result is None:
+            raise ValueError("An explicit plan formation requires a recognized step type")
         # Default to IMPLEMENTATION if no mapping found (backward compatibility)
         return result if result is not None else StepType.IMPLEMENTATION
 
@@ -1817,7 +1833,12 @@ read, write, grep, git, shell, test, code_search, overview, scaffold
 compute     — deterministic function, NO model call (build checklists, format output)
 tool        — tool calls only, NO model reasoning (read manifest, ls files, parse config)
 agent       — single model-backed worker (DEFAULT when exec is omitted)
-team        — parallel or hierarchical multi-agent formation
+team        — hierarchical by default; use a dict and explicit formation only when requested.
+              parallel: read-only research/review. pipeline: feature implementation then review.
+              reflection: feature implementation revised until a reviewer accepts every
+              "exit" criterion; requires "exit" and optional "rounds" (1–3, default 2).
+              Declare tools (read, ls, grep, code_search); pipeline/reflection also require
+              edit or write. Use 2–40 total tool_calls. Do not provide a member roster.
 loop        — iterate over a collection one item at a time with exit criteria
 conditional — branch-route downstream steps based on a plan_state condition (no model call)
 approval    — user checkpoint; plan pauses for user review before continuing

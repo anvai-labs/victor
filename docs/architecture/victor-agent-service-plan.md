@@ -47,6 +47,28 @@ before continuation; stop controls distinguish requested from completed cancella
   Squash feature PRs only after independent review and every applicable CI gate,
   including Vertical Py3.12. Main promotion/release is a separate gated milestone.
 
+### Operational mode qualification
+
+- **MODE-02 recovery follow-up — LOCAL_PASS** (Astra, `fix/plan-execution`,
+  `bb9baff92` plus `d4a5277e6`): #2074 CI run 50502720876 had 35 failures
+  in `test_durable_resume.py`; 9 targeted failures reproduced. Receipt fixture
+  used `__new__`, skipping the session scope. Restored production construction,
+  retained all security assertions and production checks. 164 local tests passed
+  across durable and client resume/conversation, independent follow-up PASS.
+  Next: `gh pr checks 2074` including changed tests and vertical Py3.12.
+- **MODE-02 — LOCAL_PASS** (2026-12-19, Astra, `fix/plan-execution`, `b9e2afef4`,
+  PR #2074). RED: Review observed Build in concurrent client and detached agent
+  tests, API accepted invalid mode, VS Code lost review/delegate, and production
+  shell rejected Git inspection. GREEN: 2,661 passed / 3 skips, 234 guards,
+  42,819 collected; VS Code 114 unit tests + compile; separate delegate contract/
+  coordinator suites 123 passed. Real shell smoke: staged names, staged diff and
+  log in Review. Independent re-review passed after runner switches, session,
+  resume and workflow scopes and runtime granular Git checks. No claim of full
+  process/global-DI isolation or remote transport support. Next: `gh pr checks 2074`;
+  qualify overlapping real providers, approval recovery and browser/IDE sessions.
+  #2075 owns independent board policy. Local catalogue and JSON timings in PR
+  are diagnostics, not release thresholds or a performance improvement claim.
+
 ## Status semantics
 
 | State | Meaning / required evidence |
@@ -66,6 +88,820 @@ failed/timeout/interrupted run never becomes passed through a later documentatio
 edit. A mock test is not live provider or C5 evidence.
 
 ## Current checkpoint
+
+- **MODE-06 — MERGED** ([#2098](https://github.com/anvai-labs/victor/pull/2098),
+  `6b2dbd6e3`, 2026-12-21; not released):
+  RED: stream-start leaked run policy, durable approval and member-sink bindings;
+  closing the public event stream or renderer from another task returned before
+  the turn unlocked. The legacy runtime adapter likewise left its source open.
+  GREEN: scopes bind on each pull/close, and wrappers drain their owned iterators
+  and pending member/chunk pulls. Public Review stream fixtures keep a committed
+  sandbox append exactly once; cancelling a blocked model call leaves a concurrent
+  Build client running. The interrupted client then starts a fresh turn and appends
+  exactly once, with no writes before the new turn. A member-event fixture holds
+  cleanup open and verifies that close waits. Local: 296 affected/streaming tests,
+  545 selected tests, 234 guards, 68 UI, member-stream and durable-pause smoke tests,
+  and 43,127 collected (collection only). Separate Flash review PASS. This is local
+  cancellation, not undo, durable recovery or a guarantee of remote cancellation.
+  Exact head `d8eedcec1` passed [CI](https://github.com/anvai-labs/victor/actions/runs/50699910035)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50699909966)
+  against `6169b95fc`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2098#issuecomment-7897711653)
+  confirmed a tree-identical squash. Next: qualify public host disconnect paths
+  separately; this fixture does not exercise browser, IDE or API transport.
+- **MODE-07 — MERGED** ([#2099](https://github.com/anvai-labs/victor/pull/2099),
+  `7a29a335c`, 2026-12-21; not released): exercise legacy and wire SSE chat routes through the production
+  ASGI application. RED: eight cases across both routes and ASGI HTTP 2.3/2.4
+  missed cleanup when sending or while awaiting the model. GREEN: keep the
+  response iterator in one sender task, detect peers closing in either state, and
+  cancel and await local cleanup before the request returns. Loopback HTTP checks
+  a real sandbox append is not replayed and another request can start a fresh
+  turn. ASGI cases verify the original principal and request ID during cleanup.
+  No change to shared-session ownership, authentication, replay or wire schemas;
+  no claim about provider-side cancellation or browser/IDE frontend behavior.
+  Local: 446 API/framework/dispatch tests, 2 response-owner tests, 135 selected
+  tests, 234 guards, and 43,139 collected (not executed). Independent Flash review
+  of the source and tests passed. Exact head `495562517` passed
+  [CI](https://github.com/anvai-labs/victor/actions/runs/50703996205) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50703995941)
+  against `6b2dbd6e3`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2099#issuecomment-7898274051)
+  confirmed a tree-identical squash. Next: test `web/server/main.py`'s separate
+  SSE route in `tests/unit/web`, including session connection counts and cleanup
+  when a disconnect interrupts a send or a model pull. IDE/browser frontends
+  remain unqualified.
+- **MODE-08 — MERGED** ([#2100](https://github.com/anvai-labs/victor/pull/2100),
+  `071194f97`, 2026-12-21; not released): qualify the separate web server's
+  `/chat/stream` response. RED:
+  six ASGI 2.3/2.4 cases across headers, a body send and a blocked model pull
+  missed cleanup or leaked the acquired connection. GREEN: share the chat SSE
+  response owner with the integrated API and release the web connection only
+  after draining, even if the peer leaves before the response body begins.
+  A newly created session stays available with zero connections; a client not
+  admitted to the store is closed on rejection or startup cancellation. An
+  authenticated loopback request confirmed a real sandbox append was not replayed
+  and the same session answered a fresh request. Local: 123 affected tests,
+  116 selected, 234 guards, 43,150 collected (not executed), and independent Flash
+  review PASS. Standalone web typing still reports the same pre-existing missing
+  `_background_tasks` annotation as the base. No new ownership or auth contract,
+  wire format, durable continuation or frontend acceptance. Exact head `d8a730352`
+  passed [CI](https://github.com/anvai-labs/victor/actions/runs/50708229930) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50708229765)
+  against `7a29a335c`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2100#issuecomment-7898911077)
+  confirmed a tree-identical squash. Next: qualify VS Code chat view disposal and
+  its owned HTTP stream in `vscode-victor/src/chatViewProvider.ts` and
+  `vscode-victor/src/test-unit/victorClientStream.unit.test.ts`, separately from
+  browser frontend behavior.
+- **MODE-09 — MERGED** ([#2101](https://github.com/anvai-labs/victor/pull/2101),
+  `faf2d6b79`, 2026-12-21; not released): qualify disposal of the VS Code chat view during an owned HTTP
+  stream. RED: view/provider disposal did not abort, old callbacks could affect
+  a replacement view, and the HTTP consumer did not honor cancellation. GREEN:
+  the view owns one abort controller per turn, drops obsolete callbacks and tool
+  hydration, and cancels on disposal, replacement or history clear. The compiled
+  Node client aborts the live HTTP response on both production routes after the
+  first chunk; the route drains the local turn with no POST replay. Local: 123
+  Vitest tests, 1,011 existing Electron tests, 31 affected Python tests (including
+  both compiled-client loopbacks), 234 guards and 43,152 collected (not executed).
+  VSIX packaging and independent Flash review passed. Exact head `395144f331` passed
+  [CI/extension guards](https://github.com/anvai-labs/victor/actions/runs/50711108429)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50711108220)
+  against `071194f97`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2101#issuecomment-7899278912)
+  confirmed a tree-identical squash. No claim about headed disposal acceptance,
+  rollback or remote inference. Next: qualify Chainlit `on_chat_end` and its
+  actual stream ownership in `victor/ui/chat_app/app.py` using
+  `tests/unit/ui/chat_app/test_app_control.py` before planning a browser smoke.
+- **MODE-10 — MERGED** ([#2102](https://github.com/anvai-labs/victor/pull/2102),
+  `407c8bd42`, 2026-12-21; not released): qualify the Chainlit message handler and
+  `on_chat_end`
+  when native Stop and disconnect overlap during a model pull or render. RED:
+  the second cancellation interrupted stream cleanup; plain disconnect also sent
+  an obsolete Stop notice. GREEN: Stop and disconnect signal the owned turn once,
+  drain independently of waiter cancellation, and keep admission closed until
+  the child finishes. Even after repeated Stop cancels the waiter, a fresh turn
+  can replace the finished slot without a reconnect. A headed local
+  Chromium/Chainlit smoke with a scripted client
+  reproduced premature close on the base and observed ordered teardown for both
+  tab close and Stop-then-close on the candidate. No live inference, rollback,
+  durable continuation or remote provider cancellation. Local: 20 control tests,
+  1,278 affected, 105 selected, 234 guards, 43,159 collected (not executed),
+  and independent Flash review PASS after the repeated-Stop admission check.
+  Exact head `81ca550e5` passed [CI](https://github.com/anvai-labs/victor/actions/runs/50715216909)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50715216636)
+  against `faf2d6b79`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2102#issuecomment-7899904837)
+  confirmed a tree-identical squash. Next: qualify the real `RemoteChatClient`
+  through the production wire SSE path with scripted loopback inference and test
+  how disconnect affects a concurrent, independent browser session.
+- **MODE-11 — MERGED** ([#2103](https://github.com/anvai-labs/victor/pull/2103),
+  `1c592490c`, 2026-12-21; not released): qualify the real Chainlit `RemoteChatClient`
+  through authenticated
+  wire SSE while a second browser is streaming against an independently composed
+  API client. Two headed Chromium contexts and two Chainlit hosts reached distinct
+  principals and distinct scripted API clients concurrently. Closing A drained its
+  response while B remained active, completed, and answered a fresh turn in the
+  same browser session. RED: losing the terminal frame left partial text with no
+  failure; late frames could appear after `stream_end`. GREEN: report unknown
+  outcome on clean EOF if no terminal/error was seen; stop publishing after an
+  explicit terminal but drain the response to EOF. Flash review also found a
+  duplicate warning after an error frame followed by transport failure; RED/GREEN
+  now pins preservation of the original error. No POST retry, authorization or
+  shared-session change. Final local: 1,266 UI/contract tests, 69 selected tests,
+  234 guards and 43,167 collected (not executed). The earlier larger rerun passed
+  1,662 tests after an unexplained aggregate segfault. Headed lost-terminal RED
+  reproduced on the base; both headed candidate paths passed again after the fix.
+  Exact head `e91e077a0` passed GLM-5.3-Flash follow-up and fresh GLM-5.4 review,
+  [CI and extension guards](https://github.com/anvai-labs/victor/actions/runs/50736220061),
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50736219503)
+  against `407c8bd42`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2103#issuecomment-7902932342)
+  confirmed a tree-identical squash. The tested disconnect sequence is complete.
+  Separate follow-ups: server-wide conversation-client isolation under VAS-06,
+  real provider cancellation, deployment acceptance and durable continuation.
+- **VAS-06-readiness — MERGED** ([#2105](https://github.com/anvai-labs/victor/pull/2105),
+  `34a863298`, 2026-12-21; not released): the API getter returned a provisional client, concurrent
+  callers constructed duplicate agents, and close could finish before cold startup.
+  GREEN: one shared framework startup attempt per cold cohort, no waiter cancels
+  another admitted waiter; the last waiter or close requests cancellation and
+  drains. A late or unready agent is closed without being published, even if the
+  factory clears its cancellation. Real authenticated ASGI and client fixtures
+  verify readiness, no abandoned prompt dispatch, shared failure and fresh retry.
+  GLM-5.4 review found close could interrupt cleanup after failed context setup;
+  RED/GREEN now pins that cleanup completing before disposal. 356 focused
+  readiness/contract tests and 427 API/dispatch tests passed after the fix; also
+  240 selected tests, 234 guards and 43,182 collected (not executed). The wider
+  local framework run timed out in the legacy shim area; separate shim runs on both
+  trees also timed out. Exact head `17ba46f51` passed GLM-5.4 review,
+  [CI/extension guards](https://github.com/anvai-labs/victor/actions/runs/50747648090)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50747647868)
+  against `4fe197efa`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2105#issuecomment-7904624403)
+  confirmed a tree-identical squash. This is cooperative cleanup, not shared-session
+  isolation, public contract or authorization changes, restart or FEP-0039 acceptance.
+  Next: qualify runtime replacement during an existing API configuration change at
+  `VictorFastAPIServer.update_session_config`, separately from scoped admission.
+- **VAS-06-replacement — MERGED** ([#2106](https://github.com/anvai-labs/victor/pull/2106),
+  `b93303028`, 2026-12-21; not released): RED on model/profile/mode replacement disposing the application
+  container, premature buffered teardown, interrupted cutover, failure publication,
+  and duplicate legacy shutdown. GREEN: runtime-private containers keep the application
+  event bus and existing sticky operator; a cutover refuses overlap, retires once,
+  and publishes only after success. Authenticated fixture requests exercise cold and
+  buffered dispatch, failure, requester cancellation and lifespan exit. A review
+  follow-up reproduced real orchestrator shutdown disconnecting the application bus
+  and the legacy GraphQL reset bypassing retirement; both are now guarded, with
+  explicit runtime bus teardown preserved. Final: 59 focused, 437 API/dispatch,
+  188 framework/compiled contracts, 234 guards and 43,194 collected (not executed).
+  The full local selection stalled, with an orchestrator owner timeout on both trees;
+  575 remaining selected tests passed separately. The full hosted selection was
+  unchanged and passed. GLM-5.4 reviewed exact head `c4147d843`; [CI](https://github.com/anvai-labs/victor/actions/runs/50820833863)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50820833766)
+  passed against `34a863298`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2106#issuecomment-7915564005)
+  confirmed a tree-identical squash. No new session/authorization API, forced-shutdown
+  guarantee, durable resume or release.
+- **VAS-06-web-admission — MERGED** ([#2107](https://github.com/anvai-labs/victor/pull/2107),
+  `88d8e6977`, 2026-12-21; not released): both orderings of an authenticated SSE/WS cold-start race
+  admitted work beyond the last free slot; WS preload failure also leaked the client.
+  GREEN: one shared cap is reserved before construction and held through cooperative
+  abort cleanup; conversion publishes the ready client and its first connection
+  together. Existing sessions remain usable at capacity. The health active-session
+  count and legacy wire/resume behavior are preserved. 63 web/boundary tests passed,
+  including repeated host cancellation, handshake send failure and fresh retry.
+  53 selected, 20 compiled HTTP/boundary and 234 guards passed; 43,204 collected
+  (not executed). GLM-5.4 reviewed exact head `97c54c4d1` against `b93303028`;
+  [CI](https://github.com/anvai-labs/victor/actions/runs/50835480381) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50835480173)
+  passed; [verification](https://github.com/anvai-labs/victor/pull/2107#issuecomment-7917654583)
+  confirmed a tree-identical squash. This is process-local resource admission, not
+  a startup deadline, scoped ownership, concurrent-turn policy or restart behavior.
+  Next: identify the trusted principal/workspace and turn-admission boundaries for
+  canonical service sessions; specify anonymous-local compatibility before changing routes.
+- **VAS-06c-web-scope — MERGED** ([#2108](https://github.com/anvai-labs/victor/pull/2108),
+  `8c4ae2385`, 2026-12-21; not released): six RED cases in keyless and shared-key mode for bare-ID
+  lookups outside the compatibility namespace. GREEN: web SSE, WebSocket,
+  metrics and token reissue resolve only the exact server-owned namespace. The
+  out-of-scope response matches absence; a WS reconnect can open a fresh session,
+  never reuse one outside the namespace. Reissue and legacy resumption still work;
+  heartbeat and connection cleanup use the admitted scope. 69 web/boundary,
+  23 selected, 20 compiled HTTP/boundary, and 234 guards passed; 43,210 collected
+  (not executed). GLM-5.4 reviewed exact head `aa7399f01` against `88d8e6977`;
+  [CI](https://github.com/anvai-labs/victor/actions/runs/50839597332) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50839597399)
+  passed; [verification](https://github.com/anvai-labs/victor/pull/2108#issuecomment-7918370197)
+  confirmed a tree-identical squash. This is not hosted identity, workspace
+  authorization, token migration, concurrent-turn policy or FEP acceptance.
+  Next: compare the existing framework turn lock and web turn lease against
+  SSE/WS cancellation and reset. Decide legacy conflict behavior before changing it.
+- **VAS-06-web-turn-drain — MERGED** ([#2112](https://github.com/anvai-labs/victor/pull/2112),
+  `a9fc57cb2`, 2026-12-21; not released): five REDs cover failed WS send, cancellation in pull/send
+  (including repeated raw cancellation), and a real append followed by a failed
+  send. A fresh-context review also caught host cancellation interrupting a
+  route-owned `aclose()` already started by a failed send; RED/GREEN now covers
+  that overlap and cancellation during the separate terminal send. A second review
+  found a close exception could mask a known disconnect and trigger a dead-peer send.
+  RED/GREEN covers simultaneous send/close failure and a raw ASGI broken pipe.
+  For failed sends or cancellation while sending, the sender explicitly closes
+  its iterator in the owning task before scoped connection release; cancellation
+  cannot interrupt an explicit close already in progress. No error frame is
+  attempted after a known peer closure. Only the endpoint emits the completion
+  frame after observing the sender drain without cancellation. RED/GREEN covers
+  both orders of endpoint cancellation versus an otherwise successful close.
+  Authenticated ASGI proves the framework lock still refuses reset mid-turn, the
+  append is not replayed, and fresh SSE succeeds on the same client. 102 web, boundary and
+  real-dispatch tests passed. No new admission policy, reset response contract,
+  or transport monitor during a quiet pull. Endpoint cancellation while awaiting
+  `__anext__()` still cancels the pull once and waits for the sender to exit;
+  this can interrupt renderer/provider cleanup that was already running inside
+  that pull. Direct cancellation of the private sender (e.g. an all-task teardown
+  sweep) is also outside the explicit-close guarantee. 56 selected, 20 compiled
+  HTTP/boundary and 234 guards passed; 43,221 collected (not executed). With GLM
+  unavailable, the operator authorized tool-free fresh-context `openai-codex/gpt-6.2-sol`
+  review of exact head `f98e9007a` (same model, not independent corroboration).
+  [CI](https://github.com/anvai-labs/victor/actions/runs/50863539668) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50863539504)
+  passed against `e9c323f27`; [verification](https://github.com/anvai-labs/victor/pull/2112#issuecomment-7921785605)
+  confirmed a tree-identical squash. Next: qualify normal receive ownership when
+  a WebSocket peer disconnects during a quiet pull; keep queued-message compatibility
+  and reset/turn conflict decisions separate from FEP acceptance.
+- **VAS-06-web-quiet-disconnect — MERGED** ([#2113](https://github.com/anvai-labs/victor/pull/2113),
+  `dad8011aa`, 2026-12-21; not released): RED for a quiet turn
+  retaining its connection after peer disconnect, and for the missing read-ahead.
+  GREEN: while streaming, the route owns one pending ASGI receive. Disconnect
+  cancels and drains the same turn owner; a received message is retained for
+  the next iteration, not dispatched concurrently. This preserves ordered
+  messages, reset behavior, and idle receive timeout. When the one-message slot
+  is full, the route stops reading until the turn completes; it does not promise
+  early detection behind queued input. Fresh-context review found a same-tick
+  wakeup could let the sender emit a chunk after the reader saw a disconnect;
+  RED/GREEN guards data and terminal sends. The TCP WebSocket fixture reproduced
+  the stall on base and verified a quiet pull after a real append, cooperative
+  drain, and same-session SSE reuse without replay on the candidate. 108
+  web/boundary and dispatch tests passed, plus 62 selected, 20 compiled
+  HTTP/boundary and 234 guards; 43,227 collected (not executed). GLM-5.4 was quota
+  blocked; the operator-authorized fresh `openai-codex/gpt-6.2-sol` context
+  reviewed exact head `6eb9deb62` (same model, not independent corroboration).
+  [CI](https://github.com/anvai-labs/victor/actions/runs/50868866305) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50868865952)
+  passed against `a9fc57cb2`; [verification](https://github.com/anvai-labs/victor/pull/2113#issuecomment-7922662477)
+  confirmed a tree-identical squash. No new public turn policy, hard cancellation,
+  or release. Next: document and verify existing cross-transport turn/reset behavior
+  before deciding whether the proposed scoped lease contract can be exposed.
+- **VAS-06-web-retirement — MERGED** ([#2114](https://github.com/anvai-labs/victor/pull/2114),
+  `85ec10b93`, 2026-12-21; not released): six REDs for idle removal
+  of an admitted legacy/scoped connection or turn lease, ignoring the client's
+  public close, and losing part of an already-removed batch at shutdown. GREEN:
+  idle begins after ownership ends, the close owner runs outside the store lock,
+  and accepted batches drain even after shutdown-waiter cancellation. The
+  authenticated cross-transport fixture checks the real framework lock and
+  client teardown: overlapping SSE/WS calls serialize, a busy reset does not
+  mutate history, an idle reset works, and shutdown closes the provider once.
+  149 web, framework, boundary and dispatch tests passed, including late turn
+  release after explicit removal or shutdown. Review also exposed an unrelated
+  synchronous legacy `close`; RED/GREEN preserves the old adapter fallback while
+  using the client's async close. 71 selected, 20 compiled HTTP/boundary and 234
+  guards passed; 43,238 collected (not executed). GLM-5.4 approved exact cumulative
+  head `dab441fd6` against `dad8011aa`. Three scoped commits shared one hosted
+  cycle: [CI](https://github.com/anvai-labs/victor/actions/runs/50897786196) and
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50897785992)
+  passed; [post-merge verification](https://github.com/anvai-labs/victor/pull/2114#issuecomment-7926706848)
+  confirmed a tree-identical squash. The legacy turn/reset baseline is now pinned.
+  Next: review FEP-0039's embedded keyless, authenticated loopback, legacy and
+  hosted semantics before exposing scoped turn conflicts or changing reconnect
+  behavior. No formal FEP acceptance, release, or forced shutdown guarantee.
+- **VAS-03-session-decisions — DESIGN ACCEPTED** ([#2115](https://github.com/anvai-labs/victor/pull/2115),
+  `4a4e60761`, 2026-12-21 21:47:08 UTC): published the [FEP-0039 S1–S4 revision](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#recommended-session-decisions)
+  with ADR-034, auth/technology, vision, roadmap and TD-29 aligned. FEP remains
+  **Review**, ADR **Proposed**. Local FEP validation, Markdown alignment, repo
+  hygiene/drift, MkDocs, link check and 61 docs-tooling tests passed. GLM-5.4 was
+  quota-limited; authorized tool-free fresh `openai-codex/gpt-6.2-sol` reviewed
+  exact head `a7404d575` against `85ec10b93` (same model, not independent proof).
+  Hosted [FEP/CI](https://github.com/anvai-labs/victor/actions/runs/50905184048)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50905183775)
+  passed; [verification](https://github.com/anvai-labs/victor/pull/2115#issuecomment-7927693646)
+  confirmed a tree-identical docs-only squash. The [sole maintainer accepted S1–S4](https://github.com/anvai-labs/victor/discussions/2116#discussioncomment-20607208)
+  unchanged on 2026-12-21 at 22:26:23 UTC. The original October review minimum
+  elapsed; the maintainer waived only the additional December revision window.
+  No blocker was recorded in the discussion at decision time. Next: the maintainer
+  owns assignment of the VAS-05a credential/grant design and VAS-06 session/wire
+  design; VAS-07 qualifies durable recovery separately. Record the required
+  FEP and concrete public-binding approvals before exposure. No implementation, hosted acceptance, deployment
+  or release is recorded.
+- **VAS-06-http-preview — PREVIEW PUBLISHED** ([#2118](https://github.com/anvai-labs/victor/pull/2118),
+  `d34f1842d`, 2026-12-22; not approved for exposure): [review-only HTTP
+  binding](agent-service-session-http-preview.md) and dormant OpenAPI preview for
+  scoped, ephemeral sessions. Bounded experiments show that a late SSE conflict
+  retains 200, serialization alone can replay a stale reset, legacy removal can
+  return capacity before cleanup, and JSON Schema length is not a UTF-8 byte cap.
+  Client and lifecycle review refined close-result visibility, pre-header claim
+  ownership, and required budgets without treating timeout as termination.
+  Follow-up probes cover a busy revision and a failed first send after handoff.
+  134 draft/legacy boundary/dispatch and 76 preview/docs-tooling tests passed;
+  OpenAPI structural validation, FEP validation, docs/link/hygiene passed, along
+  with 234 guards. GLM-5.4 reviewed exact head `c20c8e65e` against `f39bb8be2`
+  in fresh client/lifecycle contexts (same model). [CI and FEP validation](https://github.com/anvai-labs/victor/actions/runs/50929476189)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50929476076)
+  passed; [verification](https://github.com/anvai-labs/victor/pull/2118#issuecomment-7931100670)
+  confirmed a tree-identical squash. Accepted S1–S4 prose is unchanged. Next:
+  pin authenticated client profiles (VAS-05a) and the terminal/claim handoff contract
+  (VAS-04/06/10) against real boundaries before approving any public binding.
+  No route registration, SDK generation, hosted or recovery acceptance.
+- **VAS-05/06-session-boundary-preview — PREVIEW PUBLISHED** ([#2119](https://github.com/anvai-labs/victor/pull/2119),
+  `b0360ea60`, 2026-12-22; no binding approval): one unmounted packet
+  for [native credential selection](agent-service-session-auth-preview.md) before
+  admission and [SSE outcomes](agent-service-session-stream-preview.md) after it.
+  ASGI duplicate/coalesced header and challenge probes, legacy EOF/UTF-8 and
+  synthesized-end characterization, actual disconnect/drain seam and typed frame
+  oracle. Adversarial review tightened verifier outage/scope ordering,
+  credential namespace isolation, and additive unknown-frame handling.
+  187 preview/legacy boundary/dispatch, 264 selected/guard checks; FEP, OpenAPI
+  and docs/link validation passed. Three scoped commits shared one hosted cycle.
+  GLM-5.4 auth/stream lenses and final exact review covered `72af90e6f` against
+  `d34f1842d` (same model). [CI/changed-file/FEP](https://github.com/anvai-labs/victor/actions/runs/50941897963)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50941897973)
+  passed, and [post-merge verification](https://github.com/anvai-labs/victor/pull/2119#issuecomment-7932895642)
+  confirmed identical trees. Next: review the proposed `VictorKey` binding and
+  v2 SSE terminal contract, then qualify profile/proxy freshness, the unadopted
+  claim, and real client framing separately. No routes, SDK, or browser/WS/recovery
+  acceptance.
+- **VAS-05/06-session-conformance — EVIDENCE PUBLISHED** ([#2120](https://github.com/anvai-labs/victor/pull/2120),
+  `47b1193fa`, 2026-12-22; no binding approval): [one conformance packet](agent-service-session-conformance.md) for loopback nginx, pre-adoption
+  claim cancellation and actual Node fetch bytes. Review-only oracles show
+  response-only cleanup misses the pre-adoption gap, and lenient terminal
+  inference fails on unframed tails, duplicate decoded names, later terminals,
+  and late bad UTF-8. 193 boundary/dispatch tests passed including opt-in nginx;
+  239 selected/guard tests passed with the opt-in image absent (one skip).
+  FEP/doc/link/hygiene gates passed. GLM-5.4 owner/ingress and client/framing
+  contexts (same model) and final exact review passed `8d4dab972` against
+  `b0360ea60`. Three scoped commits shared one hosted cycle:
+  [CI/changed-file](https://github.com/anvai-labs/victor/actions/runs/50948925489)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50948925590)
+  passed; [verification](https://github.com/anvai-labs/victor/pull/2120#issuecomment-7933906309)
+  confirmed identical trees. Next: submit the native credential and v2 SSE
+  binding details for recorded maintainer review, including unique decoded
+  members and pre-adoption claim ownership. A live scoped owner, production
+  verifier/ingress qualification and incremental SDK/IDE decoder remain
+  separate. No new runtime routes, verifier, or SDK.
+- **VAS-05/06-native-binding-readiness — FIXTURE ONLY APPROVED**
+  ([#2121](https://github.com/anvai-labs/victor/pull/2121), `a017c28e5`,
+  2026-12-22): [B1–B4 decision packet](agent-service-session-native-binding-review.md)
+  scopes a native authenticated loopback fixture. Actual FastAPI routing with
+  an injected barrier reproduced the uninvoked response gap; the finite
+  incremental reference classified all splits in fifteen fixtures, with
+  RED/GREEN fixes at the exact buffer limit and for numeric version rounding.
+  Local: 212 affected (opt-in nginx included), 253 selected/guards, 43,308
+  collected; formatting, FEP/docs/links/hygiene passed. GLM-5.4 quota-blocked;
+  authorized fresh GPT-6.2 Sol same-model final review passed `a0679baa6`
+  against `47b1193fa`. One hosted cycle: [CI](https://github.com/anvai-labs/victor/actions/runs/50962606879),
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50962606893),
+  and [tree verification](https://github.com/anvai-labs/victor/pull/2121#issuecomment-7935917116).
+  The [recorded B1–B4 decision](https://github.com/anvai-labs/victor/discussions/2116#discussioncomment-20612887)
+  authorizes implementation and qualification in an unexposed fixture only.
+  No approval to mount, deploy, release, or generate SDKs.
+- **VAS-05/06-native-fixture — MERGED, UNEXPOSED** ([#2122](https://github.com/anvai-labs/victor/pull/2122),
+  `cb2135183`, 2026-12-22): [unexposed fixture](agent-service-session-native-fixture.md)
+  uses the real revisioned store and SSE response owner with a scripted
+  read-only runtime. RED/GREEN for owned reservation/claim, legacy exclusion,
+  revocation during first send and retirement at ASGI shutdown. Fresh-context
+  review found late startup publication and a split shutdown cutoff; barrier-driven
+  RED/GREEN tests now pin one reservation/publication/refusal fence. Partial
+  reset failure retires the runtime rather than returning false readiness;
+  empty observations count against the stream work allowance, and authority
+  checks cover router-generated paths. Cancelled startup cannot publish late,
+  and cancelled close retains capacity and reports uncertainty. A cooperative
+  stop preserves already-running iterator cleanup; unconfirmed cleanup
+  quarantines the claim. Startup and reset HTTP deadlines do not abandon their
+  cleanup owner or return its capacity. The live create request alone publishes
+  the prepared runtime; cancellation or observed disconnect before handoff leaves
+  startup cleanup responsible. Local: 141 focused, 257 affected with opt-in
+  nginx, 281 selected/guards, 43,353 collected; typing, lint, FEP/docs passed.
+  GLM-5.4 quota-blocked; fresh same-model GPT-6.2 Sol reviewed exact head
+  `4921743fd` against `a017c28e5`. Three commits, one hosted cycle: [CI](https://github.com/anvai-labs/victor/actions/runs/50974648508),
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50974648277),
+  [tree verification](https://github.com/anvai-labs/victor/pull/2122#issuecomment-7937654818).
+  Next: rerun `python -m pytest tests/unit/web/test_native_session_fixture.py
+  tests/unit/web/test_revisioned_session_store.py -q` and qualify the reader
+  fixture against the actual framework runtime with a scripted provider, proving
+  explicit outcome and quiescence without legacy SSE end inference. Keep real
+  ingress/client qualification and any production exposure separate. No product
+  routes, real-provider qualification, deployment or release.
+
+- **VAS-05/06-native-framework-fixture — MERGED, UNEXPOSED**
+  ([#2127](https://github.com/anvai-labs/victor/pull/2127), `189709e80`,
+  2026-12-22): the [unexposed
+  fixture](agent-service-session-native-fixture.md#scripted-provider-framework-qualification)
+  uses `VictorClient`, the standard loop, and a scripted provider with the real
+  read tool. RED: stripping only a runtime verdict exposed false success from
+  a compatibility end marker; quiet-pull/finalizer probes also showed an
+  unrelayed stop. GREEN: proven success/failure/cancellation and explicit
+  unknown, one-way stop relay, lease and framework lock held until provider
+  teardown, and fresh reset/read after hand-back. Adversarial review caught a
+  gap in the event budget; RED/GREEN now caps filtered upstream events and rejects
+  trailing events after the runtime terminal. 322 affected, 282 selected/guards
+  passed; 43,368 collected. Final exact-diff same-model review passed head
+  `62be286e9` after GLM quota refusal. One hosted cycle: [CI](https://github.com/anvai-labs/victor/actions/runs/50996016648),
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50996015966),
+  [identical squash tree](https://github.com/anvai-labs/victor/pull/2127#issuecomment-7940904194).
+  No provider or client live qualification, public wiring, or release.
+- **VAS-05/06-native-loopback-wire — MERGED, UNEXPOSED** ([#2139](https://github.com/anvai-labs/victor/pull/2139),
+  `141f68170`, 2026-12-22): the [private
+  loopback fixture](agent-service-session-native-fixture.md#private-loopback-http-qualification)
+  uses Uvicorn/h11 and HTTPX. A quiet body deadline closes the connection,
+  yields unknown and does not replay; the real framework lease remains busy
+  until provider drain. A fully received terminal survives a later body
+  deadline without proving hand-back. DELETE hides the session and truncates
+  the body without releasing capacity through turn drain or runtime close.
+  Scoped revision fetch, stale rejection and explicit reset/new read work after
+  drain; a replacement session fits only after DELETE closes the runtime. The
+  observer bounds its classified bytes and body time. Adversarial review
+  caught an early-assertion cleanup gap; arm gates before create/stream entry.
+  RED/GREEN distinguishes h11's incomplete chunked read from a generic transport
+  failure and checks the server omitted final framing. Rebased with a byte-identical
+  test diff: 332 affected, 268 selected/guards passed, 43,518 collected. GLM-5.4
+  reviewed exact head `1af51e2ef` after a no-force merge of a docs-only develop
+  move. One hosted cycle: [CI](https://github.com/anvai-labs/victor/actions/runs/51149417053),
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/51149416787),
+  [identical squash tree](https://github.com/anvai-labs/victor/pull/2139#issuecomment-7965317915).
+  No supported client migration, external ingress, or product mount.
+- **PROVIDER-route-lib-mode — LOCAL_PASS** (owner: coding agent,
+  `fix/lib-mode-session-override`, baseline `e7c2507c1`): a session's provider route
+  (in-process Sandhi, or an external Sandhi gateway) is interpreted by one registry rule
+  but composed on several paths. New characterisation tests pin the ladder rung by
+  rung: absent configuration is lib mode; a pulled `profiles.d` block is gateway mode;
+  the user `providers:` section wins key by key and `null` selects lib mode; profile
+  extras and session overrides sit above. They record two facts: `--coding-plan` keeps a
+  pulled gateway and drops the endpoint, and a profile-less provider switch clones the
+  default profile's `gateway` extra, which defeats an explicit base URL (a strict xfail
+  marks that defect). GREEN: `ProviderOverrideConfig.lib_mode` and `victor chat
+  --lib-mode` emit `gateway: null`, which the existing plumbing already carries to the
+  provider; the `--coding-plan` help is truthful and the registry logs one secret-free
+  route line. Live use exposed a second transport layer: a provider-default account in
+  `config.yaml` supplies an endpoint and key that outlive the nulled gateway. Lib mode now
+  means the provider's own endpoint and credential: it skips provider-default account
+  resolution and an inherited base URL, while a named account still applies. A `lib_mode`
+  marker in the override distinguishes the session's request from a profile's own
+  `gateway: null`, which keeps its configured endpoint (review caught that regression and
+  the runtime named-account gap). Review hardening strips userinfo from the logged host and
+  survives malformed URLs. Local: 183 passed, 1 xfailed; GLM-5.4 exact-diff review PASS after
+  one BLOCK on a profile-null regression (fixed with the marker). Merged
+  ([#2142](https://github.com/anvai-labs/victor/pull/2142), `a7f10d356`, 2026-12-22):
+  [CI](https://github.com/anvai-labs/victor/actions/runs/51162598818),
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/51162598728),
+  [identical squash tree](https://github.com/anvai-labs/victor/pull/2142#issuecomment-7970262167).
+  Making transport provider-bound on every creation site is a separate follow-up.
+- **PROVIDER-profile-max-tokens — MERGED** ([#2143](https://github.com/anvai-labs/victor/pull/2143),
+  `c8601920b`, 2026-12-22): `Agent.create`'s hard-coded `max_tokens=4096` overrode every
+  profile's budget on the `VictorClient` path (observed live: a profile set to 8192 ran at
+  4096 and a reasoning model exhausted it every turn). The default is now `None`, which the
+  factory already treats as the profile's value. Also renames a loopback test double that the
+  repository naming guard rejects. GLM-5.4 exact-diff review PASS; all applicable hosted
+  gates passed on the head merged with develop after #2142;
+  [identical squash tree](https://github.com/anvai-labs/victor/pull/2143#issuecomment-7970592561).
+- **DEMOS-01 — MERGED** ([#2145](https://github.com/anvai-labs/victor/pull/2145), `9090fe413`,
+  2026-12-22):
+  twenty self-checking demo templates under `examples/demos`, published as `docs/demos` in the
+  docs site: six single-agent problems, one per domain, on the real framework runtime, and
+  fourteen team problems covering every `TeamFormation` plus the ensemble vote variant and a
+  human-in-the-loop approval pause. Each ships a synthetic world, an independent oracle and a
+  negative control; scripted mode needs no key. Offline: 45 tests, every demo passes with
+  scripted replies and every content-dependent team demo fails with a contract-breaking model.
+  Live on `glm-5.3-flash`, direct route: team formations 10/14 pass 3/3 with thinking off
+  (611 calls); the residuals are reasoning-sensitive members (arithmetic from messy text,
+  policy judgment, a judge that did not switch on the strong pack once). Single-agent demos on the full
+  runtime (thinking on): review, claim significance, invoice extraction and comparison
+  matrix pass; plan-build did not finish within 25 minutes on one plan-mode turn; fact-check
+  passes 7/8 until its files stopped being served from another run's cached `read` result:
+  `ToolCache` keyed by relative path (#2148 fixes the key; the harness now disables the
+  tool cache for sandboxes). Live use drove the lib-mode and profile-budget fixes
+  above and surfaced four runtime findings recorded in `docs/demos/index.md`. The runtime
+  shares one LLM response cache across sessions with no off switch. GLM-5.4 exact-diff
+  review: BLOCK on nested process-state restoration (fixed LIFO with a regression test),
+  then PASS twice. Hosted gates passed on the head merged with develop twice; squash tree
+  identical to the reviewed head. Plan-build on the full runtime remains unqualified live:
+  #2149 and #2150 let a profile disable thinking, but the Sandhi catalog does not yet
+  declare `glm-5.3-flash` thinking-configurable, so the runtime keeps the API's default
+  reasoning and one plan-mode call can run for many minutes (cross-repo follow-up: the
+  Sandhi model catalog; #2149/#2150 let a profile disable thinking on the Sandhi path).
+- **DEMOS-02 — LOCAL_PASS** (owner: coding agent, `feat/demos-member-thinking`, baseline
+  `b2d710d6c`): a bounded prompt cycle on the four residual team members, five runs per
+  arm with five held-out runs. Accepted: an explicit p-value decision rule for the debate
+  judge (4/5 → 5/5, held-out 5/5). Rejected on the numbers: arithmetic wording in member
+  prompts (within one run in five of baseline) and a clarified refund rule (2/5 → 4/5, but
+  3/5 held-out); the refund wording is kept only as a scenario clarification. What
+  resolved the residuals was letting reasoning-sensitive members think (`think=True` sends
+  the API switch for that member's calls): parallel, adaptive, hierarchical and debate each
+  pass 5/5 live, at roughly three times the per-run model time. The JSONL run record
+  (#2151) supplied the trajectories. Merged ([#2152](https://github.com/anvai-labs/victor/pull/2152),
+  `97fe0a160`): GLM-5.4 BLOCK on inconsistent use of the acceptance rule (corrected), PASS,
+  identical squash tree.
+- **RUNTIME-anyio-cancellation-floor — LOCAL_PASS** (owner: coding agent,
+  `fix/anyio-floor-uncancel`, baseline `97fe0a160`): the intermittent
+  `CancelledError("Member execution cancellation requested")` in team runs is an anyio
+  4.2.0/4.3.0 defect, reproduced deterministically once the base environment was
+  identified: `CancelScope.__exit__` uncancels the host task only when a `CancelledError`
+  was delivered inside the scope, but a happy-eyeballs `connect_tcp` cancels its group
+  after the first address connects and the cancellation is often never delivered. The next
+  `await` in the caller inherits `cancelling() == 1` and the coordinator's guard, correctly,
+  refuses the rest of the run. Isolated venv probe: 1 leak per ~25 HTTPS calls on 4.2.0 and
+  4.3.0, 0 in 240 calls on 4.4.0; Victor's lock files already pin 4.15.1 but the package
+  was only a transitive dependency. Declares `anyio>=4.4.0` with a floor test; the
+  human-in-the-loop demo went from 0/4 to 3/3 once the environment matched. Merged
+  ([#2153](https://github.com/anvai-labs/victor/pull/2153), `d75d362ca`): GLM-5.4 exact-diff
+  review PASS, identical squash tree.
+- **PROVIDER-sandhi-thinking-catalog — BLOCKED (cross-repo)** (owner: coding agent,
+  2026-12-23): the thinking off switch (#2149/#2150) cannot take effect on the runtime path
+  for `glm-5.3-flash` because the pinned Sandhi binding's embedded catalog is the only
+  source of model thinking descriptors. Inspected `sandhi_gateway.provider_descriptor_json("zai")`
+  in both 0.27.1 (this environment) and 0.28.0 (Victor's lock): ids are exactly
+  `glm-5.3`, `glm-4.6`, `glm-4.5-air`; `glm-5.3` declares `thinking: {supported: true,
+  effort: {low, high, max}}` without `can_disable`, and `glm-5.3-flash` is absent. The
+  binding rejects an unknown thinking intent with `400 model does not support configurable
+  thinking`, and swapping the runtime to the plain HTTP transport for this would be an
+  architecture decision, not a fix. Request for the Sandhi catalog: add `glm-5.3-flash`
+  and `can_disable: true` for the GLM-5.x entries. Until then `single-plan-build-hidden-tests`
+  stays unqualified live on the runtime (its plan turn completes; the build turn exceeds an
+  eight-minute cap under default reasoning). Unblock condition: a released binding whose
+  catalog declares both, then rerun that demo with `disable_thinking: true`.
+- **RUNTIME-init-log-and-runtime-json-repair — LOCAL_PASS** (owner: coding agent,
+  `fix/runtime-json-repair-and-init-log`, baseline `a457f87d6`): `PROVIDER_INIT` logged the
+  spec's default model (`glm-5.1`) for a provider built without a session model, which
+  misled the live review; it now labels that value as the spec default and states that the
+  session model is set per request (`model_source="spec_default"` in the structured field).
+  Runtime agents in the single-agent demos had no contract repair, so one stray quote in a
+  reply failed a whole run (seen live in the fact-check control); `Env.json_turn` gives them
+  the same single bounded repair team members get, then a hard failure. Next: exact review
+  and one hosted cycle.
+- **PROVIDER-transport-provider-bound — LOCAL_PASS** (owner: coding agent,
+  `fix/provider-bound-transport`, baseline `c40b7b328`): `_apply_profile_overrides` clones a
+  base profile so CLI/SDK overrides reach the profile creation path; the clone carried the
+  base profile's gateway, endpoint, coding-plan flag, auth mode, account and credential into
+  a *different* provider (the defect the strict `xfail` marked since #2142, and the one the
+  live demos hit as a 401 from a sibling provider's gateway). Transport is now
+  provider-bound: a provider switch drops those keys, a changed model drops the base
+  profile's context window, and an override naming a key re-supplies it. The `xfail` is now
+  a passing test; 26 ladder tests. Next: exact review and one hosted cycle; a single
+  `ResolvedRoute` resolver adopted by every creation site remains a follow-up.
+
+- **MODE-05 — MERGED** ([#2097](https://github.com/anvai-labs/victor/pull/2097),
+  `6169b95fc`, reviewed `0eb585156`, 2026-12-20; not released):
+  `tests/integration/test_five_mode_dispatch.py` drives public `FrameworkSessionRunner`
+  → `VictorClient` → `Agent.create`, with scripted model replies and real file tools.
+  Fifteen cases (five modes × buffered, aggregated, event-streamed) verify a read
+  receipt, one sandbox append, and project writes in Build only. RED: a second
+  default client disposed the first client's container. With an injected shared
+  container, a trace showed a turn resolving the other client's provider. GREEN:
+  `VictorClient` bootstraps and owns one non-global container and passes it through
+  agent construction; a second client cannot claim it. A barrier proves concurrent
+  Build/Review calls reach both providers, Review cannot write outside the sandbox,
+  and closing Review leaves Build registered. Member approval now resolves the
+  owning parent container, not another runtime's handler; without a parent handler,
+  the configured console or policy fallback still applies. The legacy application
+  bootstrap default is unchanged. The selected suite exposed a stale preload fake on
+  unchanged `develop`; its tests now use the real selector with a synthetic embedding
+  backend. Before the tracker-only rebase: 394 focused, 1,356 selected, 234 guards,
+  43,100 collected, types and docs passed. Separate Flash review PASS after verifying
+  the approval fallback in the sole middleware builder. This does not qualify
+  arbitrary in-process global services, other API hosts, or live providers.
+  Rebased smoke: 62 passed; 43,121 collected. Hosted CI `50671007678` and Python
+  3.12 verticals `50671007609` passed. Verified identical squash tree. Next: qualify
+  other client hosts and cancellation/recovery separately before claiming broader isolation.
+- **FORM-SMOKE-01 — MERGED** ([#2123](https://github.com/anvai-labs/victor/pull/2123),
+  `c622e126a`, 2026-12-22): isolated baseline
+  builds contained 0 workflow YAML files in all five vertical wheels. Fixed
+  wheel/sdist metadata and pinned it with a packaging test; newly installed
+  wheels load 20 YAML resources and expose 42 workflow names across five providers.
+  A constructor-bypassing test fixture caused five heterogeneous member failures;
+  using `SubAgent`'s real constructor repaired the fixture, not the runtime.
+  Local: installed-wheel workflow suite 1,688 passed/4 legacy skips; formation
+  suite 787 passed (including all twelve registered formations), planning and
+  five-mode dispatch 512 passed. The offline order reconciliation example and
+  a separate bounded two-call tool-free GLM-5.4 pipeline both verified six units
+  short across two synthetic orders. The live smoke used Pi as the member
+  backend, not Victor's provider adapter; it is not all-formation live or C5
+  acceptance. GLM-5.4 passed exact head `011e8a700` against `cb2135183`.
+  Three commits shared one cycle: [CI](https://github.com/anvai-labs/victor/actions/runs/50979215817),
+  [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50979215526),
+  and [tree verification](https://github.com/anvai-labs/victor/pull/2123#issuecomment-7938345465).
+  Reproduce with `python examples/teams/order_reconciliation.py`; use the
+  qualified wheel manifests for installed-package tests and keep the live
+  all-formation gateway matrix subject to its separate acceptance gates.
+  No artifacts published or deployed.
+- **FORM-08 — MERGED** ([#2087](https://github.com/anvai-labs/victor/pull/2087),
+  `d8fa550bf`, reviewed `1a0d37cf7`, 2026-12-19; not released):
+  Debate, handoff, group chat and dynamic routing qualified through the real
+  coordinator. Their success semantics were already strict (JSON turn contracts, failed
+  members raise, debate requires a judge), but every failed team result had an empty
+  `error`, and conversations/ensembles returned the failure reason or last partial turn
+  as `final_output`. RED: 17 (aggregation contract plus coordinator scenarios: handoff
+  max_turns, malformed JSON, failed debate speaker, failed routed member). GREEN:
+  `aggregate_member_results` returns an error for every failure (first failed member,
+  all for PARALLEL, consensus, or the formation reason) and empty output for failed
+  conversations/ensembles; other partial outputs unchanged. Decision: no plan presets for
+  debate/routing/handoff; they need member JSON contracts planner subagents do not emit
+  and no coding use case yet justifies them. Review 1 blocks resolved: conversation output
+  becomes the error only for error/capture_error terminations (member failures otherwise
+  reported); a declared-limit violation now outranks the member error it caused (not a
+  deadline); docs narrowed (PARALLEL keeps its failure summary output).
+  Hosted checks including Python 3.12 verticals passed; squash tree identical to reviewed head.
+- **FORM-07 — MERGED** ([#2086](https://github.com/anvai-labs/victor/pull/2086),
+  `168337a0d`, reviewed `58c5c1de8`, 2026-12-19; not released):
+  Opt-in coding-plan reflection with bounded acceptance. Probe of the real coordinator:
+  a generator whose run reported failure was critiqued and accepted (team success), and
+  exhausted unsatisfied rounds still reported success. RED: 6 tests. GREEN: context
+  agents raise on a failed member run: a failed generator stops any reflection team; a
+  failed critic fails JSON-verdict teams (legacy records not satisfied); generic
+  latest-candidate semantics otherwise unchanged. Plan preset `formation:
+  reflection` on implementation steps: implementer (generator, inspection + edit, no
+  whole-chat retry) and read-only reviewer (critic); requires `exit` acceptance
+  criteria in the goal, `rounds` 1–3 (default 2), >=2 tool calls per round, strict JSON
+  verdicts; completes only when the critic is satisfied within the rounds, otherwise
+  fails without output and blocks dependents (no evidence-repair replay). Limits count
+  every round; each run must use 1..budget tools (member adapter), proven for reviewer 0/99
+  and executor 0. Acceptance is the reviewer's judgment, not proof. Reviews: one doc
+  block (critic-failure scope, budget wording) and two evidence gaps, all closed.
+  Hosted checks including Python 3.12 verticals passed; squash tree identical to reviewed head.
+- **FORM-06 — MERGED** ([#2085](https://github.com/anvai-labs/victor/pull/2085),
+  `e4a802f99`, reviewed `d197e9749`, 2026-12-19; not released):
+  TeamConfig limits are enforced. RED: 14 tests (budget, refund, overrun, run limit,
+  deadline, invalid limits, adapter cap, unspecified runtime budget). `total_tool_budget`,
+  `max_iterations` and `timeout_seconds` were advertised by SDK, workflow and YAML teams
+  but ignored by `execute_team_config`; a 1s deadline ran 30s. GREEN: `TeamRunLimits`
+  guards every member executor at the coordinator's participant seam (reserve
+  min(member, remaining), refund on settle, refuse at zero, fail on overrun, charge the
+  full grant when usage is unreported, raised or cancelled); the deadline cancels members,
+  also fails a late return after swallowed cancellation, and keeps no partial output.
+  Coordinator and planner sub-agent spawns honor the grant. Planner teams set explicit
+  limits covering every possible run (+60s margin); `team_runtime` resolves an
+  unspecified budget to the TeamConfig default instead of 0. Behavior changes: SDK teams
+  stop at their 600s default deadline and their default 100-call budget. Fixed two stale
+  #2079 tests (GENERAL_QUERY has no strategy by design). Pre-existing:
+  `test_planning_pipeline_execution.py` pollutes `test_framework_step_handler.py` on
+  unchanged develop (order-dependent). Review 1 conditional PASS; findings applied.
+  Review 2 bypass check found reflection's context agents (generator/critic) calling raw
+  members outside the guard; RED (6 uncapped runs) then GREEN: context agents now use
+  the same run guard.
+  Vertical spec audit (`build/spec_audit.py`): all 29 specs set total = member budgets;
+  three hierarchical specs omitted the supervisor's synthesis run and were raised by that
+  supervisor's budget (coding refactoring 375->475, dataanalysis reporting 250->375,
+  research synthesis 400->525). Their vertical suites pass. No spec uses reflection,
+  consensus or debate. Final reviews PASS (Python >=3.12; worktree cleanup is synchronous
+  in `finally`, so the deadline cannot interrupt it).
+  Hosted checks including Python 3.12 verticals passed; squash tree identical to reviewed head.
+- **FORM-05 — MERGED** ([#2084](https://github.com/anvai-labs/victor/pull/2084),
+  `0748506cc`, reviewed `551837f88`, 2026-12-19; not released):
+  Coordinator entry-point parity. RED: 8 of 9 new coordinator tests and 2 formation
+  tests fail on develop (the non-hierarchical guard and planner characterization pass
+  on both). `execute_team_config` ignored the
+  TeamConfig supervisor, so a worker advertising delegation inverted roles, two
+  candidates silently dropped the declared manager while reporting success, and
+  mismatched prebuilt rosters bypassed config validation. HierarchicalFormation
+  overwrote earlier candidates and fell back to the first agent for an unknown
+  explicit supervisor. GREEN: config supervisor pinned (same `explicit_supervisor_id`
+  as `execute_task`), roster mismatch rejected before dispatch, undeclared ambiguity
+  keeps every member. Behavior change: an unknown explicit supervisor id now fails
+  instead of silently using the first agent. Planner hierarchical steps
+  now use `execute_team_config` without mutating coordinator state; real-coordinator
+  characterization unchanged (both entry points already copy caller context). GREEN:
+  3,508 broader (7 vertical-workflow failures reproduce on unchanged develop), 377
+  selected, 234 guards, 43,020 collected, mypy, docs; exact-diff reviews PASS.
+  Hosted checks including Python 3.12 verticals passed; squash tree identical to reviewed head.
+- **FORM-04 — MERGED** ([#2083](https://github.com/anvai-labs/victor/pull/2083),
+  `eeb38e512`, reviewed `af2080ed7`, 2026-12-19; not released):
+  Explicit parallel exploration and implementation→review pipeline. RED included ignored
+  declarations, unbounded readers, premature cancellation, digest-only reports, lost
+  dependencies, and repeated writes on response loss. Final static review PASS. Local
+  GREEN: 88 focused, 1,322 broader, 539 selected/smoke, 234 guards; 43,007 collected.
+  Hosted checks including Python 3.12 verticals passed; squash tree identical to reviewed head.
+  No live inference, rollback, release or exactly-once claim.
+- **FORM-03 — MERGED** ([#2082](https://github.com/anvai-labs/victor/pull/2082),
+  `f00bc8839`, reviewed `af1b60020`, 2026-12-19; not released):
+  RED: missing handlers approved, inferred checkpoints reached autonomous
+  execution, cancellation returned before handler cleanup. GREEN: 23 focused
+  tests cover the scoped decision source, barrier, aliases, refusal, errors
+  and cancellation. Whole-plan and member consent remain separate. No CLI
+  decision source or durable continuation claimed. Independent review PASS,
+  671 planning tests, 234 guards, 42,973 collected, CI `50515828494` and
+  vertical `50515828407` green. Verified identical squash tree.
+- **FORM-02 — MERGED** ([#2081](https://github.com/anvai-labs/victor/pull/2081),
+  `785cf7702`, reviewed `b417cb0a2`, 2026-12-19; not released):
+  RED: both typed and mapping results let a paused manager complete two steps;
+  typed concurrent results lost approval lists. GREEN: 711 tests (team adapter,
+  planning runtime and teams); blocked the dependent, preserved pause evidence,
+  kept legacy synthesis recovery. Follow-up RED: missing workflow capability
+  fabricated success, stale output survived errors and delegated pauses lost
+  approval lists. GREEN: 753 team, workflow, YAML and planning adapter tests;
+  shared outcome decoding, no new dispatch API or whole-plan resume.
+  Independent review PASS, 234 guards, 42,952 collected. Hosted checks
+  `50513152846` and vertical `50513153322` green, threads resolved and merge
+  tree verified.
+- **FORM-01 — MERGED** ([#2080](https://github.com/anvai-labs/victor/pull/2080),
+  `4a41d0f5d`, reviewed `5ce949f77`, 2026-12-19; not released):
+  RED 11 failures including seven sequential substitutions and tester→executor.
+  Local GREEN: framework snapshots, workflow runtime alignment and YAML tests;
+  real coordinator router selected only the tester with `allowed_tools=[]` at
+  the spawn boundary. No live inference. Retain the five-formation YAML subset.
+  Review follow-up RED: a misspelled allowlist reached dispatch; blank names
+  loaded from YAML. GREEN: both rejected, legacy supervisor restored, 738 tests
+  passed across teams, planning adapter, framework step, runtime alignment and
+  YAML loader. Independent review PASS; hosted CI `50511611511` (corrected PR
+  title and reran failed checks) and vertical `50511611312` passed. Merge tree verified.
+- **BOARD-05 — MERGED** ([#2088](https://github.com/anvai-labs/victor/pull/2088),
+  `d334ce7fd`, reviewed `d40cffe37`, 2026-12-20; not released):
+  `scripts/qualify_board_reviews.py` (`review-decisions-v1`): three labelled synthetic
+  packets through a real board; per-seat (`correct`, `wrong_seats`) and per-verdict
+  (`false_approvals`, `false_objections`, `wrong_verdicts`) scoring, `disagreements`,
+  `unscored` with the real failure kind, `not_run`; a missing seat fails calibration;
+  transport failures exit 1 with a JSON error; exit 0/1/2. Review (GLM-5.3-Flash via
+  the Coding Plan, because the usual Anthropic-backed reviewer was out of credits, so
+  less independent) PASS; notes applied: `wrong_verdicts`, real failure kinds, transport
+  errors handled, absence rule documented in the board semantics. Board prompt clarified that
+  absence of proof is not proof of failure. Recorded live result (bounded, synthetic,
+  Coding Plan `glm-5.3-flash` in-memory override + Haiku 4.5): both correct on failing
+  and passing tests; missing results Flash `unknown`, Haiku `oppose` -> calibration
+  FAILED (1 false objection, 1 disagreement, 0 false approvals, 0 unscored). Not
+  re-run after harness scoring changes; no prompt tuning against three examples.
+  Follow-up RED/GREEN: a single valid route now exits 2 before calibration; an
+  unclassified seat cannot pass raw error text into the report. `wrong_verdicts`
+  includes all board mismatches. Latest local run: 49 focused plus 80 selected tests,
+  234 guards, and 43,094 collected (not run). Exact updated diff reviewed PASS.
+  Hosted CI `50669766038` and Python 3.12 verticals `50669765899` passed; squash
+  tree identical to reviewed head. Open: held-out cases and counterbalanced lenses
+  before any calibration claim.
+- **BOARD-06 — MERGED** ([#2104](https://github.com/anvai-labs/victor/pull/2104),
+  `4fe197efa`, 2026-12-21; not released): separate six-packet held-out corpus, both lens assignments
+  on each packet, and per-seat/per-verdict diagnostics plus paired-label counts.
+  RED: no selectable held-out corpus or bounded pair/rotation scoring. GREEN:
+  190 affected tests including established loopback provider fixtures; 56 selected,
+  234 guards, 43,175 collected (not executed). Invalid JSON, invented citations
+  and unavailable seats stop calibration; no answer keys in reviewer prompts.
+  At most 24 reviewer invocations with exactly two routes and explicit live opt-in.
+  Default smoke, production board prompt and pinned policy unchanged. No live
+  calibration or causal claim about lens effects. Exact head `be3d50562` passed
+  GLM-5.4 review, [CI](https://github.com/anvai-labs/victor/actions/runs/50740066276)
+  and [Python 3.12 verticals](https://github.com/anvai-labs/victor/actions/runs/50740066202)
+  against `1c592490c`; [post-merge verification](https://github.com/anvai-labs/victor/pull/2104#issuecomment-7903506005)
+  confirmed a tree-identical squash. A bounded live run with two operator-approved
+  distinct routes remains separate from the shipped tooling and release gates.
+- **RUNTIME-01 — MERGED** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
+  one PR with BOARD-04. Baseline startup KPI, characterize selected profile vs
+  default validation, embedding outages and optional capability behavior. Design
+  review calls for explicit routing, cache invalidation, authorized fallback,
+  strict raw JSON, and unverified conversational fulfillment. RED: named GLM
+  profile checked default Ollama; simultaneous preload and first turn built
+  twice; explicit checkpoint disable ignored the nested setting. GREEN locally:
+  870 selected/guard tests on intermediate head; 19 targeted follow-up passes.
+  `PYTHONPATH=. python scripts/benchmark_startup_kpi.py --iterations 3 --json`
+  agent creation cold 2991→2406 ms, warm mean 790→743 ms; diagnostic only,
+  no inference or performance acceptance. Independent review prompted a real
+  selector regression: with only `read` enabled, an embedding failure returned
+  planned `write` as well. Corrected planned, empty and cached authorization;
+  28 selector tests passed. #2079 reviewed `4cfd7f665` passed 934 local tests,
+  234 guards, 900 hosted changed tests and vertical Python 3.12; merged with
+  BOARD-04 at `ed515c747`. No release or live panel acceptance implied.
+- **BOARD-04 — MERGED** (Astra, `fix/board-provider-qualification`, `ff2b7997d`):
+  verified #2074–2076 merged and fetched `develop`. RED: single-route probe
+  rejected by panel minimum. GREEN: 98 board-focused and 581 selected tests
+  locally, including the CLI loopback Coding Plan path. Strict JSON and the
+  two-seat verdict minimum remain. Only examples changed provider selection;
+  Ollama and LM Studio remain supported. Synthetic GLM-5.3 live probe rate
+  limited at Build; 4 not run. No GLM reasoning score. `@haiku` (Claude Haiku
+  4.5) answered 5/5 synthetic mode choices correctly. Live paired negative case
+  INCOMPLETE: GLM rate limited, Haiku returned fenced JSON. No live acceptance.
+  Loopback GLM/InferFlux adapters passed without a live local model. A synthetic
+  Haiku-only retry with the final JSON opening cue returned verified `oppose`
+  on 2 passed / 1 failed, not a full board verdict. After the limit clears run
+  `python -m scripts.qualify_board_modes --live @zai-glm53-direct`. Complete
+  runtime scope and independent candidate review before commit or push.
+- **MODE-02 — MERGED**: #2074 at `ff2b7997d` after reviewed `25f667eb2`
+  passed CI including changed tests (3,720 passed) and vertical Py3.12.
+
+- **BOARD-03 — MERGED** (Astra, `feat/board-qualification` from `b3eaeaa35`):
+  #2076 reviewed head `05fbdb21b`, applicable checks including vertical Py3.12
+  green, squashed to `develop` as `d4a5277e6`; no release claim.
+  missing protected-record collector and fixed mode probes reproduced; 55 targeted
+  tests passed. Synthetic live review returned INCOMPLETE (fenced JSON; ZAI 401;
+  second panel InferFlux unavailable). Anthropic Haiku answered 5/5 synthetic mode
+  choices; OpenAI unavailable on first request, four not run. These are provider
+  decisions, not actual tool execution, hosted acceptance or measured bias reduction.
+  Next: `python -m pytest -q tests/unit/scripts/test_{collect_board_evidence,qualify_board_modes}.py`.
+- **BOARD-01/02 — MERGED**: PR #2075, reviewed head `11a8327e1`, all applicable CI
+  including vertical Py3.12 passed. Squash `b3eaeaa35` on `develop`, no release claim.
+- **BOARD-02 — LOCAL_PASS** (P0, Astra, `feat/evidence-board`, `da84a408c`, PR #2075):
+  13 RED tests for operator pins and failed-check veto; GREEN 213 selected tests,
+  234 guards, 42,790 collected, independent review PASS. Host audits reproduced
+  the orjson and cross-spawn advisories; reused the byte-identical reviewed fixes
+  from #2074. Next: `gh pr checks 2075`. Route family and upstream remain operator
+  declarations, not runtime attestation; preserve CI artifacts outside the checkout.
+- **MODE-03 — TODO** (P1 after MODE-02): web/CLI/API/VS Code mode parity;
+  separate delegation preparation from authorized execution. Require provider-backed
+  completion/adherence trials for all five modes, with independent evidence review.
+- **MODE-04 — TODO** (P2): profile policy and JSON serialization on representative
+  workloads before decomposing runtime services by policy, execution, presentation
+  and evidence ownership. Preserve guard limits and compare end-to-end latency.
+
+- **BOARD-01 — LOCAL_PASS** (2026-12-19): operator evidence panel, owner
+  Astra, `feat/evidence-board` from fetched `origin/develop` `7dd599f56`.
+  Independent of #2074. RED: missing module, four CLI failures, then a late
+  response counted as approval after cancellation. GREEN: 131 changed tests,
+  234 guards separately, 42,758 collected, Black/Ruff/mypy, MkDocs and independent
+  review passed. Installed CLI + loopback LM Studio/vLLM fixtures via Sandhi:
+  explore/plan/review exits 3/3/0; duplicate aliases and empty diff exit 2.
+  [Operator guide and smoke](../user-guide/evidence-board.md). No live-vendor,
+  model independence, bias reduction or release claim. No HTTP contract change.
+  Next: `gh pr checks feat/evidence-board`; rerun `python -m pytest -q tests/integration/providers/sandhi_transport/test_evidence_board.py`
+  and qualify approved live routes with a redacted labelled corpus before rollout.
 
 - **VAS-05s — MERGED** (2026-11-14), owner: Codex framework-review
   continuation; PR [#1791](https://github.com/anvai-labs/victor/pull/1791)
@@ -3494,7 +4330,7 @@ VAS-17 released-foundation and C5 gates remain unchanged.
 | VAS-01 | Publish FEP, plan, roadmap/gap links and reboot handoff | VAS-00 | ✅ MERGED | [#1251](https://github.com/anvai-labs/victor/pull/1251), `470c9ccdcb222dcfd8acce5b4c52fb27321ac952`; all applicable checks green; FEP was Draft at that checkpoint |
 | VAS-02 | Node 24, dependency remediation and real activation/package smoke | — | ✅ MERGED | [#1251](https://github.com/anvai-labs/victor/pull/1251), `470c9ccdcb222dcfd8acce5b4c52fb27321ac952`; 999 host + 50 unit tests; audits zero; packaged VSIX activation/106 commands passed |
 | VAS-02a | Patch remaining embeddings and Rust edge dependency alerts | VAS-02 | ✅ MERGED | [#1263](https://github.com/anvai-labs/victor/pull/1263), `9c281c57236aaf2cfa937e0114fadb6992531056`; clean exact-commit review and 39 successful CI checks including Vertical Py3.12; patched TLS/embeddings locks, zero RustSec/Linux lock/installed audit findings, installed-wheel HTTP/CPU/CLI smokes; main release/deployment separate |
-| VAS-03 | Agree contract/FEP and consumer inventory; repair streaming request parity | VAS-01, VAS-02 | TODO | Accept FEP before new public API; preserve FEP-0037/0038 classify/model-effort contracts; extend existing contract owner, RED actual TS body vs real router, then explicit compatibility adapter |
+| VAS-03 | Agree contract/FEP and consumer inventory | VAS-01, VAS-02 | IN REVIEW | [S1–S4 session direction accepted](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0039-unified-agent-service-api.md#session-decision-record); the umbrella and concrete public bindings retain their gates. Preserve FEP-0037/0038 classify/model-effort contracts; VAS-03a/03b cover prior parity/inventory work. |
 | VAS-03a | Repair existing VS Code streaming request compatibility | VAS-01, VAS-02 | ✅ MERGED | [#1252](https://github.com/anvai-labs/victor/pull/1252), `a5fa47e444e6f973ad95149ae0677327df060dc7`; clean exact-head review, 41 applicable checks passed including Vertical Py3.12; parent/FEP acceptance remains open |
 | VAS-03b | Reconcile actual consumers and prepare FEP review gates (evidence only) | VAS-03a, VAS-04a, VAS-04b | ✅ MERGED (evidence only) | [#1266](https://github.com/anvai-labs/victor/pull/1266), `35e2d0aaf`; clean exact-commit review, 40 successful checks; independently reproduced synthetic probes; formal FEP acceptance and parent VAS-03 remain open |
 | VAS-04 | Typed client outcomes: paused run, terminal EOF, cancellation acknowledgement | VAS-03 | TODO | Preserve status/run/approval; reject incomplete streams; consume negative cancellation body; no new approval store |
@@ -3511,8 +4347,8 @@ VAS-17 released-foundation and C5 gates remain unchanged.
 | VAS-05h | Stop outbound protected-event delivery before /ws authentication | VAS-05g | ✅ MERGED | [#1773](https://github.com/anvai-labs/victor/pull/1773) squash `adcc6e1ff`, branch `fix/ws-broadcast-auth`, baseline `17a8b197f`. Real-route RED: unauthenticated /ws socket received tool-approval broadcasts on a keyed server. `_broadcast_ws` recipient admission (auth-handshake required on keyed servers; keyless unchanged) + bounded total handshake window closing pending sockets (1008). Owner 13/13 GREEN incl. authorized delivery, keyless compat, drip-bypass negative; affected API suites 272 passed; lint/type/collect clean. Scoped subscription ownership remains VAS-05c/VAS-06 |
 | VAS-05i | Enforce required sandbox policy at canonical tool dispatch | VAS-05h | ✅ MERGED | [#1774](https://github.com/anvai-labs/victor/pull/1774), `927b568ff`; Branch `feat/sandbox-required-policy`, baseline `adcc6e1ff`. RED: enabled-but-unavailable sandbox still spawned the child (fail-open). `SandboxPolicy` disabled/preferred/required in `SandboxSettings` (legacy bool → preferred); `resolve_sandbox_backend` raises typed `SandboxRequiredUnavailableError` under required; `run_command`/`run_command_async`/`bash.shell` refuse with structured `SANDBOX_REQUIRED` result, zero spawns. Owner 31 passed; tools 3,702 + workflows 1,380 + core mirror 39 passed; lint/type/collect clean. Direct-spawn convergence and `workflows/isolation.py` policy awareness recorded as follow-ups |
 | VAS-05j | Owner-scoped broadcast delivery (cross-owner denial) | VAS-05i | ✅ MERGED | [#1775](https://github.com/anvai-labs/victor/pull/1775), `5017f3511`. Branch `feat/owner-scoped-broadcast`, baseline `927b568ff`. RED: bob's tool-approval event delivered to alice's authenticated socket. Auth dep records `request.state.client_id`; `_broadcast_ws`/`_broadcast_agent_event` take explicit `owner_client_id`; tool/workflow/team routes bind it; execution state records owner at start; unbound internal broadcasts keep all-authenticated (guard test). API surface 275 passed; lint/type/collect clean. BackgroundAgentManager principal threading, cross-owner READ and scoped subscriptions remain open |
-| VAS-06 | Canonical session ownership and bounded admission | VAS-05b | IN REVIEW | Bounded-delivery half in review: [#1980](https://github.com/anvai-labs/victor/pull/1980) branch `fix/vas0610-subscriber-queues`, baseline `b1d584955`. `_broadcast_ws` no longer awaits recipient sockets: per-client bounded outbound queues (default 256, `server_ws_delivery_queue_size`) drained by per-client sender tasks with a send deadline (default 10s, `server_ws_send_deadline_seconds`); overflow sheds only DECLARED nonessential progress (inverted allowlist — agent_event essential unless in `_NONESSENTIAL_AGENT_EVENTS`, so BackgroundAgentManager terminal variants and future types are never shed); essential overflow disconnects the slow client (1013) and records `_ws_delivery_gaps`; single-writer invariant routes all /ws response frames through the same queue; keyed servers defer delivery registration until auth success. Owner 26 tests RED-first; API+security 1165 passed; adversarial review fixes (terminal allowlist inversion, single-writer, flat env knobs) in-commit. Owner-binding half LANDED (#1986, 2026-11-20): the /ws/events EventBridge transport now binds the transport-verified principal to each subscription record at registration (immutable; the WS auth dependency stamps `websocket.state.client_id`) and rechecks every protected event against the stored resource owner + live registration at delivery (fail closed for unbound clients; ended leases never consulted; replay owner-scoped) — two-principals-simultaneous on both /ws and /ws/events. Remaining (VAS-06 proper): scoped subscription/session ownership — principal/workspace scoping, concurrent-turn policy, pre-initialization admission, restart contract |
-| VAS-07 | Durable run admission, identity and status | VAS-06 | TODO | Reuse existing durable owners; same-key dedup/content conflict, reliable dispatch and honest recorded outcomes |
+| VAS-06 | Canonical session ownership and bounded admission | VAS-03 session decision and remaining public-wire approvals; VAS-05b (hosted identity) | IN REVIEW | Bounded delivery LANDED ([#1980](https://github.com/anvai-labs/victor/pull/1980), `baa36592e`): branch `fix/vas0610-subscriber-queues`, baseline `b1d584955`. `_broadcast_ws` no longer awaits recipient sockets: per-client bounded outbound queues (default 256, `server_ws_delivery_queue_size`) drained by per-client sender tasks with a send deadline (default 10s, `server_ws_send_deadline_seconds`); overflow sheds only DECLARED nonessential progress (inverted allowlist — agent_event essential unless in `_NONESSENTIAL_AGENT_EVENTS`, so BackgroundAgentManager terminal variants and future types are never shed); essential overflow disconnects the slow client (1013) and records `_ws_delivery_gaps`; single-writer invariant routes all /ws response frames through the same queue; keyed servers defer delivery registration until auth success. Owner 26 tests RED-first; API+security 1165 passed; adversarial review fixes (terminal allowlist inversion, single-writer, flat env knobs) in-commit. Owner-binding half LANDED (#1986, 2026-11-20): the /ws/events EventBridge transport now binds the transport-verified principal to each subscription record at registration (immutable; the WS auth dependency stamps `websocket.state.client_id`) and rechecks every protected event against the stored resource owner + live registration at delivery (fail closed for unbound clients; ended leases never consulted; replay owner-scoped) — two-principals-simultaneous on both /ws and /ws/events. Remaining: the versioned boundary under [ADR-034](adr/034-canonical-session-ownership-and-bounded-admission.md) and FEP-0039 S1–S4. The legacy pre-initialization, scoped compatibility, disconnect and retirement repairs above do not implement hosted tenant/principal/workspace authorization, public turn conflicts, opaque attach/restart semantics or multi-worker ownership. |
+| VAS-07 | Durable run admission, identity and status | VAS-06 | TODO | Qualify separately from ephemeral reconnect/restart (FEP-0039 S4): reuse existing durable owners, same-key dedup/content conflict, reliable dispatch and honest recorded outcomes. No implicit in-memory fallback or replay. |
 | VAS-08 | Canonical FastAPI composition and web compatibility entry point | VAS-03, VAS-06, VAS-07 | TODO | One route/service owner; port web wire/session behavior, preserve supported old requests and startup entry points |
 | VAS-09 | Authoritative schemas and generated shared TS SDK | VAS-08 | TODO | OpenAPI/event schema generation, runtime boundary validation, deterministic generation and compatibility tests |
 | VAS-10 | Unified run events, bounded parsing and replay | VAS-07, VAS-09 | IN REVIEW | Bounded slow-client handling half in review: [#1980](https://github.com/anvai-labs/victor/pull/1980) branch `fix/vas0610-subscriber-queues`, baseline `b1d584955`. Per-client bounded queues + sender deadlines on `_broadcast_ws` (one wedged socket cannot stall recipients); declared-progress-only coalescing; terminal/approval state never dropped (disconnect + `_ws_delivery_gaps` counter + structured disconnect log instead of silent loss). The /ws stream protocol has no resume cursor yet — the gap counter is the honest interim record. Owner-binding half LANDED (#1986, 2026-11-20): protected bridge events carry a stored resource owner (`BridgeEvent.owner_client_id` / `data["owner_client_id"]`) and delivery + `/events/recent` replay recheck it against the subscription record's bound verified principal. Remaining: UTF-8/SSE framing, IDs/cursors, explicit retention-gap (cursor/replay) contract, durable terminal state |

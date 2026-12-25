@@ -33,7 +33,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional
 
@@ -112,6 +112,13 @@ class TeamFormation(str, Enum):
     ADAPTIVE = "adaptive"
     DYNAMIC_ROUTER = "dynamic_router"
     MULTI_LEVEL_HIERARCHY = "multi_level_hierarchy"
+
+    @classmethod
+    def parse(cls, value: str) -> "TeamFormation":
+        """Decode an explicit runtime formation without substituting another strategy."""
+        if not isinstance(value, str):
+            raise ValueError("Expected a team formation name")
+        return cls(value.lower())
 
 
 class MessageType(str, Enum):
@@ -641,6 +648,74 @@ class TeamMember:
         """
         self.memory_coordinator = coordinator
 
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any], *, trusted_snapshot: bool = False) -> "TeamMember":
+        """Decode a runtime member. Only the caller can authorize private runtime settings."""
+        from victor.core.shared_types import SubAgentRole
+
+        # Never silently discard a misspelled restriction or hydrate live services.
+        keys = {item.name for item in fields(cls) if item.name != "memory_coordinator"}
+        if data.keys() - keys:
+            raise ValueError("Unsupported team member field")
+        for flag in ("is_manager", "can_delegate"):
+            if flag in data and not isinstance(data[flag], bool):
+                raise ValueError(f"Expected a boolean for {flag}")
+        for key in ("allowed_tools", "delegation_targets"):
+            value = data.get(key)
+            if value is not None and (
+                not isinstance(value, list)
+                or not all(isinstance(item, str) and item.strip() for item in value)
+            ):
+                raise ValueError(f"Expected a list of names for {key}")
+        if not trusted_snapshot:
+            supervisor = data.get("is_manager") or data.get("agent_category") == "supervisor"
+            defaults = {
+                "provider": None,
+                "model": None,
+                "temperature": None,
+                "reasoning_effort": None,
+                "memory_config": None,
+                "memory": False,
+                "cache": True,
+                "verbose": False,
+                "max_iterations": None,
+                "max_delegation_depth": 1 if supervisor else 0,
+            }
+            for key, default in defaults.items():
+                if data.get(key, default) != default:
+                    raise ValueError(f"Member override {key} requires a trusted snapshot")
+        memory_config = data.get("memory_config")
+        return cls(
+            id=data["id"],
+            role=SubAgentRole(data["role"].lower()),
+            name=data["name"],
+            goal=data["goal"],
+            tool_budget=data.get("tool_budget", 15),
+            allowed_tools=data.get("allowed_tools"),
+            agent_category=TeamAgentCategory(data.get("agent_category", "specialist")),
+            can_delegate=data.get("can_delegate", False),
+            delegation_targets=data.get("delegation_targets"),
+            reports_to=data.get("reports_to"),
+            is_manager=data.get("is_manager", False),
+            priority=data.get("priority", 0),
+            backstory=data.get("backstory", ""),
+            expertise=data.get("expertise", []),
+            personality=data.get("personality", ""),
+            max_delegation_depth=data.get("max_delegation_depth", 0),
+            memory=data.get("memory", False),
+            memory_config=(
+                MemoryConfig.from_dict(memory_config) if memory_config is not None else None
+            ),
+            cache=data.get("cache", True),
+            verbose=data.get("verbose", False),
+            max_iterations=data.get("max_iterations"),
+            provider=data.get("provider"),
+            model=data.get("model"),
+            temperature=data.get("temperature"),
+            reasoning_effort=data.get("reasoning_effort"),
+            formation_role=data.get("formation_role"),
+        )
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert TeamMember to dictionary for serialization.
 
@@ -673,6 +748,11 @@ class TeamMember:
             "cache": self.cache,
             "verbose": self.verbose,
             "max_iterations": self.max_iterations,
+            "provider": self.provider,
+            "model": self.model,
+            "temperature": self.temperature,
+            "reasoning_effort": self.reasoning_effort,
+            "formation_role": self.formation_role,
         }
 
 
@@ -887,6 +967,8 @@ class TeamResult:
     paused_member_id: Optional[str] = None
     approval_request: Optional[Dict[str, Any]] = None
     thread_id: Optional[str] = None
+    paused_member_ids: Optional[List[str]] = None
+    awaiting_approvals: Optional[List[Dict[str, Any]]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for serialization."""
@@ -908,6 +990,10 @@ class TeamResult:
                 approval_request=self.approval_request,
                 thread_id=self.thread_id,
             )
+        if self.paused_member_ids is not None:
+            result["paused_member_ids"] = self.paused_member_ids
+        if self.awaiting_approvals is not None:
+            result["awaiting_approvals"] = self.awaiting_approvals
         return result
 
 

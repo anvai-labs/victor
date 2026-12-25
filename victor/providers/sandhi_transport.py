@@ -25,7 +25,6 @@ import weakref
 
 import httpx
 from contextlib import aclosing
-from json import JSONDecodeError
 from collections.abc import Mapping
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, Type, Union
 from urllib.parse import urlparse
@@ -56,6 +55,7 @@ from victor.providers.openai_provider import OpenAIProvider
 from victor.providers.planning import _planning_session_id
 from victor.providers.vllm_provider import VLLMProvider
 from victor.providers.openai_compat import build_openai_messages, convert_tools_to_openai_format
+from victor.providers.tool_call_reader import ToolCallBuffer, finish_tool_calls
 from victor.providers.usage_parsing import usage_dict_from_neutral
 
 try:
@@ -873,21 +873,6 @@ def _text_content(content: Any) -> str:
     return ""
 
 
-def _tool_calls(calls: Any) -> Optional[List[Dict[str, Any]]]:
-    if not isinstance(calls, list) or not calls:
-        return None
-    result: List[Dict[str, Any]] = []
-    for call in calls:
-        arguments = call.get("arguments", "{}")
-        if isinstance(arguments, str):
-            try:
-                arguments = json.loads(arguments)
-            except JSONDecodeError:
-                pass
-        result.append({"id": call.get("id"), "name": call.get("name"), "arguments": arguments})
-    return result
-
-
 def _native_only_usage(raw_usage: Any) -> Dict[str, int]:
     """Extract usage fields that have no neutral home yet, once, at the boundary.
 
@@ -1702,7 +1687,7 @@ class SandhiTypedProviderMixin:
         return CompletionResponse(
             content=_text_content(output.get("content")),
             role="assistant",
-            tool_calls=_tool_calls(output.get("tool_calls")),
+            tool_calls=finish_tool_calls(output.get("tool_calls"), response.get("finish_reason")),
             stop_reason=response.get("finish_reason"),
             usage=usage,
             model=response.get("model") or model,
@@ -1751,7 +1736,7 @@ class SandhiTypedProviderMixin:
         idle_timeout = self._sandhi_stream_idle_timeout()
         call_headers = self._sandhi_stream_wire_headers()
         wire_headers = json.dumps(call_headers) if call_headers else None
-        calls: Dict[int, Dict[str, Any]] = {}
+        calls = ToolCallBuffer()
         finish_reason: Optional[str] = None
         reported_model: Optional[str] = None
         response_id: Optional[str] = None
@@ -1772,15 +1757,9 @@ class SandhiTypedProviderMixin:
                 elif kind == "refusal_delta":
                     yield StreamChunk(content="", metadata={"refusal": str(event.get("delta", ""))})
                 elif kind == "tool_call_start":
-                    calls[int(event.get("index", 0))] = {
-                        "id": event.get("id"),
-                        "name": event.get("name"),
-                        "arguments": "",
-                    }
+                    calls.start(int(event.get("index", 0)), event.get("id"), event.get("name"))
                 elif kind == "tool_call_arguments_delta":
-                    index = int(event.get("index", 0))
-                    calls.setdefault(index, {"id": None, "name": "", "arguments": ""})
-                    calls[index]["arguments"] += str(event.get("delta", ""))
+                    calls.append(int(event.get("index", 0)), str(event.get("delta", "")))
                 elif kind == "finish":
                     finish_reason = str(event.get("reason", "unknown"))
                 elif kind == "usage":
@@ -1849,7 +1828,7 @@ class SandhiTypedProviderMixin:
                 )
             yield StreamChunk(
                 content="",
-                tool_calls=_tool_calls([calls[index] for index in sorted(calls)]),
+                tool_calls=calls.finish(finish_reason),
                 stop_reason=finish_reason,
                 is_final=True,
                 usage=usage,

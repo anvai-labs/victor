@@ -35,8 +35,6 @@ the payload/parse surface; the live transport is always the Sandhi typed variant
 
 from __future__ import annotations
 
-from victor.core.json_utils import json_loads
-from json import JSONDecodeError
 import logging
 from abc import abstractmethod
 from typing import Any, AsyncIterator, Dict, List, Optional
@@ -57,6 +55,7 @@ from victor.providers.openai_compat import (
     parse_openai_tool_calls,
 )
 from victor.providers.logging import ProviderLogger
+from victor.providers.tool_call_reader import finish_tool_calls
 from victor.providers.usage_parsing import parse_usage_dict, usage_dict_from_neutral
 
 logger = logging.getLogger(__name__)
@@ -328,7 +327,7 @@ class HttpxOpenAICompatProvider(BaseProvider):
         choice = choices[0]
         message = choice.get("message", {})
         content = message.get("content", "") or ""
-        tool_calls = parse_openai_tool_calls(message.get("tool_calls"))
+        tool_calls = parse_openai_tool_calls(message.get("tool_calls"), choice.get("finish_reason"))
 
         # Routed through sandhi's single-sourced parser (recovers the prompt-cache
         # split; prompt_tokens stays the FULL count); native dict is the fallback.
@@ -379,25 +378,9 @@ class HttpxOpenAICompatProvider(BaseProvider):
         accumulate_tool_call_delta(delta, accumulated_tool_calls)
 
         # Finalize tool calls when the model signals completion
-        final_tool_calls: Optional[List[Dict[str, Any]]] = None
-        if finish_reason in ("tool_calls", "stop") and accumulated_tool_calls:
-            final_tool_calls = []
-            for tc in accumulated_tool_calls:
-                if tc.get("name"):
-                    args_str = tc.get("arguments", "{}")
-                    try:
-                        parsed_args = (
-                            json_loads(args_str) if isinstance(args_str, str) else args_str
-                        )
-                    except JSONDecodeError:
-                        parsed_args = {}
-                    final_tool_calls.append(
-                        {
-                            "id": tc.get("id"),
-                            "name": tc["name"],
-                            "arguments": parsed_args,
-                        }
-                    )
+        final_tool_calls = (
+            finish_tool_calls(accumulated_tool_calls, finish_reason) if finish_reason else None
+        )
 
         # Parse usage from final chunk (when finish_reason is set) — routed through
         # sandhi's single-sourced parser; native dict is the fallback.

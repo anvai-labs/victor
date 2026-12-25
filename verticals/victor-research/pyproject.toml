@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "victor-research"
-version = "0.16.0"
+version = "0.16.1"
 description = "Research vertical for Victor AI - Web research, information gathering, and knowledge synthesis"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -33,7 +33,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    "victor-contracts[yaml]>=0.11.0,<1.0",
+    "victor-contracts[yaml]>=0.17.0,<1.0",
 ]
 
 [project.optional-dependencies]
@@ -45,7 +45,7 @@ dev = [
     "pytest-asyncio>=0.23",
     "pytest-cov>=4.1",
     "pytest-xdist>=3.0",
-    "black==26.10.1",
+    "black==26.12.0",
     "ruff>=0.5",
     "mypy==2.4.1",
 ]
@@ -94,6 +94,10 @@ packages = [
     "victor_research.teams",
     "victor_research.workflows",
 ]
+
+[tool.setuptools.package-data]
+"victor_research" = ["tool_dependencies.yaml"]
+"victor_research.workflows" = ["*.yaml"]
 
 [tool.black]
 line-length = 100

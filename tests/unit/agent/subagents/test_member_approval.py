@@ -1,9 +1,8 @@
 """ADR-023 pillar 2 (slice 2a): team members tag policy ASK requests with member_id.
 
-A team member (SubAgent) shares the session's DI container, so its ASK-gated tools already
-resolve the session terminal approval handler. `SubAgent._build_member_approval_handler`
-wraps that handler to stamp the member's identity onto each `ApprovalRequest` so the shared
-modal shows which member is asking. These tests isolate the global container via monkeypatch.
+A team member resolves the owning session's approval handler and tags each request
+with its member ID. Lightweight parents without a runtime container retain legacy
+lookup; a bound parent must not delegate to an unrelated global handler.
 """
 
 from __future__ import annotations
@@ -49,7 +48,7 @@ class _MinimalContext:
         return None
 
 
-def _make_member(agent_id: str = "m1") -> SubAgent:
+def _make_member(agent_id: str = "m1", *, container: ServiceContainer | None = None) -> SubAgent:
     config = SubAgentConfig(
         role=SubAgentRole.EXECUTOR,
         task="do it",
@@ -58,7 +57,10 @@ def _make_member(agent_id: str = "m1") -> SubAgent:
         context_limit=1000,
         agent_id=agent_id,
     )
-    return SubAgent(config, _MinimalContext())
+    parent = _MinimalContext()
+    if container is not None:
+        parent.get_service_container = lambda: container
+    return SubAgent(config, parent)
 
 
 def _request() -> ApprovalRequest:
@@ -107,6 +109,51 @@ async def test_wrapper_reject_propagates(monkeypatch) -> None:
     status, message, _ = await handler(_request())
     assert status is ApprovalStatus.REJECTED
     assert message == "no"
+
+
+async def test_member_uses_its_parent_approval_handler_not_the_global_one(monkeypatch) -> None:
+    async def unrelated_handler(_request):
+        pytest.fail("member approval was routed outside its parent session")
+
+    async def own_handler(_request):
+        return (ApprovalStatus.REJECTED, "within the parent session", "owner")
+
+    unrelated, parent = ServiceContainer(), ServiceContainer()
+    register_policy_approval_handler(unrelated_handler, container=unrelated)
+    register_policy_approval_handler(own_handler, container=parent)
+    monkeypatch.setattr("victor.core.get_container", lambda: unrelated)
+
+    handler = _make_member(container=parent)._build_member_approval_handler()
+    assert handler is not None
+    request = _request()
+    assert await handler(request) == (ApprovalStatus.REJECTED, "within the parent session", "owner")
+    assert request.context["member_id"] == "m1"
+
+
+def test_unhandled_parent_approval_does_not_bind_the_child_to_a_global_handler(monkeypatch) -> None:
+    from victor.agent.member_approval_context import (
+        MEMBER_APPROVAL_FALLBACK,
+        current_member_approval_handler,
+    )
+
+    parent, unrelated = ServiceContainer(), ServiceContainer()
+
+    async def foreign_handler(_request):
+        pytest.fail("member approval reached an unrelated handler")
+
+    register_policy_approval_handler(foreign_handler, container=unrelated)
+    monkeypatch.setattr("victor.core.get_container", lambda: unrelated)
+    member = _make_member(container=parent)
+    original_binding = current_member_approval_handler.get()
+
+    def create_child(**_kwargs):
+        assert current_member_approval_handler.get() is MEMBER_APPROVAL_FALLBACK
+        return MagicMock()
+
+    monkeypatch.setattr("victor.agent.orchestrator.AgentOrchestrator", create_child)
+    monkeypatch.setattr(member, "_configure_allowed_tools", lambda _: None)
+    member._create_constrained_orchestrator()
+    assert current_member_approval_handler.get() is original_binding
 
 
 def test_no_registered_handler_returns_none(monkeypatch) -> None:

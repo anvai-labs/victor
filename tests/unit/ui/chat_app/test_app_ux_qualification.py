@@ -318,35 +318,23 @@ class TestModeApplication:
     """UX-02 round-2 review: a config knob with no runtime reader is control
     theater — the panel's mode MUST reach the mode controller."""
 
-    def test_apply_agent_mode_switches_and_reverts(self, app_module):
-        from victor.core.mode_controller import AgentMode, get_mode_controller
+    @pytest.mark.parametrize("mode", ["build", "review", "delegate", "explore", "plan"])
+    def test_configured_mode_is_client_local(self, app_module, monkeypatch, mode):
+        from victor.core.mode_controller import get_mode_controller
 
-        module, _ = app_module
-        controller = get_mode_controller()
-        original = getattr(controller, "current_mode", AgentMode.BUILD)
-        try:
-            module._apply_agent_mode("plan")
-            assert controller.current_mode == AgentMode.PLAN
-            # Panel reverted to 'build' (config normalizes to None): the
-            # EFFECTIVE mode must switch the controller back, not no-op.
-            module._apply_agent_mode(None)
-            assert controller.current_mode == AgentMode.BUILD
-        finally:
-            controller.switch_mode(original)
-
-    def test_configured_client_applies_mode_embedded(self, app_module, monkeypatch):
         module, _ = app_module
         monkeypatch.delenv("VICTOR_UI_REMOTE_URL", raising=False)
-        from victor.core.mode_controller import AgentMode, get_mode_controller
+        original = get_mode_controller().current_mode
+        client = module._configured_client(module._session_config("default", mode=mode))
+        with client._mode_scope():
+            assert get_mode_controller().current_mode.value == mode
+        assert get_mode_controller().current_mode == original
 
-        controller = get_mode_controller()
-        original = getattr(controller, "current_mode", AgentMode.BUILD)
-        try:
-            config = module._session_config("default", mode="plan")
-            module._configured_client(config)
-            assert controller.current_mode == AgentMode.PLAN
-        finally:
-            controller.switch_mode(original)
+    def test_remote_rejects_unenforceable_mode(self, app_module, monkeypatch):
+        module, _ = app_module
+        monkeypatch.setenv("VICTOR_UI_REMOTE_URL", "http://localhost:1234")
+        with pytest.raises(ValueError, match="remote"):
+            module._configured_client(module._session_config("default", mode="plan"))
 
 
 class TestReasoningGate:

@@ -13,6 +13,10 @@ from victor.framework.session_config import SessionConfig
 class TestSessionConfigValidation:
     """SessionConfig: tool_budget, max_iterations, and threshold range validators."""
 
+    def test_invalid_mode_rejected_at_configuration(self):
+        with pytest.raises(ValueError, match="Unknown agent mode"):
+            SessionConfig(mode="misspelled")
+
     def test_default_config_passes_validation(self):
         """Default SessionConfig should pass all validators."""
         config = SessionConfig()

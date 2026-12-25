@@ -177,6 +177,12 @@ class StreamingChatContext:
     caller_runtime_context_overrides: Dict[str, Any] = field(default_factory=dict)
     caller_run_context: Dict[str, Any] = field(default_factory=dict)
     provider_kwargs: Dict[str, Any] = field(default_factory=dict)
+    # The app asked to see replies while they are written.
+    wants_live_replies: bool = False
+    # Set while this turn's reply is shown as it arrives (a LiveReply).
+    live_reply: Optional[Any] = None
+    # Why the provider ended the last reply.
+    last_stop_reason: Optional[str] = None
     topology_input: Optional[Dict[str, Any]] = None
     topology_decision: Optional[Dict[str, Any]] = None
     topology_plan: Optional[Dict[str, Any]] = None

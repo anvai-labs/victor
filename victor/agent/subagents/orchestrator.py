@@ -340,8 +340,11 @@ class SubAgentOrchestrator:
         reasoning_effort: Optional[str] = None,
         working_directory: Optional[str] = None,
         capture_usage: bool = False,
+        retry_chat: bool = True,
     ) -> SubAgentResult:
         """Spawn a sub-agent to execute a task.
+
+        Set ``retry_chat=False`` to prevent replay of effectful tasks after transient errors.
 
         Creates a sub-agent with the specified role and task, using sensible
         defaults for unspecified parameters based on the role.
@@ -376,19 +379,6 @@ class SubAgentOrchestrator:
             if result.success:
                 print(result.summary)
         """
-        # Activate constraints if provided
-        if constraints:
-            from victor.agent.constraint_activation_service import (
-                get_constraint_activator,
-            )
-
-            activator = get_constraint_activator()
-            result = activator.activate_constraints(constraints, self._vertical)
-            if not result.success:
-                logger.warning(f"SubAgent constraint activation failed: {result.error}")
-            else:
-                logger.debug(f"SubAgent constraints activated for role: {role.value}")
-
         # Apply role-specific defaults using the role provider (OCP-compliant)
         role_name = role.value if hasattr(role, "value") else str(role)
 
@@ -466,6 +456,7 @@ class SubAgentOrchestrator:
             reasoning_effort_override=reasoning_effort,
             working_directory=working_directory,
             capture_usage=capture_usage,
+            retry_chat=retry_chat,
         )
 
         # Create and execute sub-agent
@@ -474,7 +465,16 @@ class SubAgentOrchestrator:
 
         result: Optional[SubAgentResult] = None
         primary_error: BaseException | None = None
+        activator = None
         try:
+            # Admission refusals and configuration errors must not install a child grant.
+            if constraints:
+                from victor.agent.constraint_activation_service import get_constraint_activator
+
+                activator = get_constraint_activator()
+                activation = activator.activate_constraints(constraints, self._vertical)
+                if not activation.success:
+                    raise RuntimeError(f"SubAgent constraint activation failed: {activation.error}")
             result = await asyncio.wait_for(
                 subagent.execute(),
                 timeout=timeout_seconds,
@@ -502,12 +502,7 @@ class SubAgentOrchestrator:
             try:
                 self._release_subagent(subagent, result, primary_error)
             finally:
-                if constraints:
-                    from victor.agent.constraint_activation_service import (
-                        get_constraint_activator,
-                    )
-
-                    activator = get_constraint_activator()
+                if activator is not None:
                     activator.deactivate_constraints()
                     logger.debug(f"SubAgent constraints deactivated for role: {role.value}")
 

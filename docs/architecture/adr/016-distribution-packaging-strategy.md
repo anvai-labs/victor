@@ -1,5 +1,9 @@
 # ADR-016: Distribution & Packaging Strategy
 
+> **Amended 2026-12-22 by [FEP-0052](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0052-shared-rust-core.md).** Docker, uv and the frozen
+> Python binaries stay as described here for the full framework. A native binary without Python
+> becomes the primary artifact for laptops and handhelds.
+
 ## Metadata
 
 - **Status**: Proposed

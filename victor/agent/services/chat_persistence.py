@@ -9,6 +9,8 @@ import asyncio
 import logging
 from typing import Any, Dict, Optional
 
+from victor.providers.tool_call_reader import without_marks
+
 logger = logging.getLogger("victor.agent.services.chat_service")
 
 
@@ -27,6 +29,8 @@ class ChatPersistenceMixin:
         **fields: Any,
     ) -> None:
         """Publish one message with strict persistence preceding history mutation."""
+        if fields.get("tool_calls"):
+            fields["tool_calls"] = without_marks(fields["tool_calls"])
 
         def persist() -> None:
             cls.persist_message(

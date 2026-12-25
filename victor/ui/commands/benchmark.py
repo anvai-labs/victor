@@ -3298,9 +3298,16 @@ def evolve_prompts(
         from victor.framework.rl.coordinator import get_rl_coordinator
 
         coordinator = get_rl_coordinator()
-        learner = coordinator.get_learner("prompt_optimizer")
+        # An explicit request, like /prompt-optimize: automation being off by default
+        # must not hide the learner.
+        learner = coordinator.get_learner("prompt_optimizer", on_demand=True)
         if learner is None:
-            console.print("[yellow]Prompt optimizer not available[/]")
+            from victor.ui.prompt_optimizer_access import missing_prompt_optimizer_reason
+
+            console.print(
+                f"[yellow]Prompt optimizer not available:[/] "
+                f"{missing_prompt_optimizer_reason(coordinator)}"
+            )
             return
 
         # Which model rewrites the prompt is the single biggest determinant of

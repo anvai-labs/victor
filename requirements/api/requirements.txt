@@ -107,8 +107,6 @@ multidict==6.9.1
     #   yarl
 openai==3.24.0
     # via victor-ai (pyproject.toml)
-orjson==3.12.0
-    # via victor-ai (pyproject.toml)
 packaging==26.3
     # via
     #   strawberry-graphql
@@ -165,7 +163,7 @@ rpds-py==2026.6.3
     # via
     #   jsonschema
     #   referencing
-sandhi-gateway==0.27.0
+sandhi-gateway==0.28.2
     # via victor-ai (pyproject.toml)
 shellingham==1.5.4
     # via typer

@@ -22,6 +22,7 @@ binds the authenticated subject for the whole streamed turn.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from httpx import ASGITransport, AsyncClient
 
 from victor.core.context import get_auth_subject_id
 from victor.integrations.api import fastapi_server
+from victor.observability.request_correlation import get_request_correlation_id
 
 
 class _WireStubClient:
@@ -108,6 +110,24 @@ async def test_wire_stream_emits_wire_contract_and_binds_subject(monkeypatch, tm
     assert stub.subjects == ["carol"]
 
 
+@pytest.mark.parametrize("body", [{}, {"live_replies": False}, {"live_replies": True}])
+async def test_live_replies_are_sent_only_to_an_app_that_asks(monkeypatch, tmp_path, body):
+    asked = []
+
+    class Client:
+        async def stream(self, message: str, *, live_replies: bool = False):
+            asked.append(live_replies)
+            yield SimpleNamespace(event_type="content", content="hi")
+
+    server = _create_server(monkeypatch, tmp_path, Client())
+    async with AsyncClient(transport=ASGITransport(app=server.app), base_url="http://test") as http:
+        response = await http.post(
+            "/chat/wire-stream", json={"messages": [{"role": "user", "content": "hi"}], **body}
+        )
+    assert response.status_code == 200
+    assert asked == [body.get("live_replies", False)]
+
+
 @pytest.mark.asyncio
 async def test_wire_stream_requires_messages_and_auth(monkeypatch, tmp_path):
     stub = _WireStubClient()
@@ -128,3 +148,96 @@ async def test_wire_stream_requires_messages_and_auth(monkeypatch, tmp_path):
         )
         assert unauthenticated.status_code == 401
     assert stub.subjects == []
+
+
+@pytest.mark.parametrize("path", ["/chat/stream", "/chat/wire-stream"])
+@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+@pytest.mark.parametrize("stage", ["model_pull", "transport_send"])
+async def test_disconnect_drains_turn_before_asgi_returns(
+    monkeypatch, tmp_path, path, spec_version, stage
+):
+    entered = asyncio.Event()
+    disconnected = asyncio.Event()
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+    cleaned = asyncio.Event()
+    cleanup_identity = []
+    request_ids = []
+    terminal = []
+
+    class WaitingClient:
+        async def stream(self, _message):
+            try:
+                if stage == "model_pull":
+                    entered.set()
+                    await asyncio.Event().wait()
+                yield SimpleNamespace(event_type="content", content="fixture answer")
+            finally:
+                cleanup_started.set()
+                await release_cleanup.wait()
+                cleanup_identity.append((get_auth_subject_id(), get_request_correlation_id()))
+                cleaned.set()
+
+        stream_chat = stream
+
+    server = _create_server(monkeypatch, tmp_path, WaitingClient(), api_keys={"sk-carol": "carol"})
+    request_sent = False
+
+    async def receive():
+        nonlocal request_sent
+        if not request_sent:
+            request_sent = True
+            return {
+                "type": "http.request",
+                "body": b'{"messages":[{"role":"user","content":"hello"}]}',
+                "more_body": False,
+            }
+        if stage == "transport_send" and spec_version == "2.4":
+            # ASGI 2.4 permits the closed send to fail before receive reports a disconnect.
+            await asyncio.Event().wait()
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            request_ids.append(dict(message["headers"])[b"x-victor-request-id"].decode())
+        body = message.get("body", b"")
+        if b"stream_end" in body or b"[DONE]" in body:
+            terminal.append(body)
+        if b"fixture answer" in body:
+            entered.set()
+            await disconnected.wait()
+            if spec_version == "2.4":
+                raise BrokenPipeError("fixture peer closed")
+            await asyncio.Event().wait()
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": spec_version},
+        "http_version": "1.1",
+        "scheme": "http",
+        "method": "POST",
+        "path": path,
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json"), (b"authorization", b"Bearer sk-carol")],
+        "client": ("127.0.0.1", 12345),
+        "server": ("test", 80),
+    }
+    request = asyncio.create_task(server.app(scope, receive, send))
+    try:
+        async with asyncio.timeout(5):
+            await entered.wait()
+            disconnected.set()
+            await cleanup_started.wait()
+            assert not request.done(), "ASGI returned before the turn began draining"
+            release_cleanup.set()
+            await request
+        assert cleaned.is_set()
+        assert len(request_ids) == 1
+        assert cleanup_identity == [("carol", request_ids[0])]
+        assert not terminal, "disconnect must not synthesize successful completion"
+    finally:
+        release_cleanup.set()
+        if not request.done():
+            request.cancel()
+        await asyncio.gather(request, return_exceptions=True)

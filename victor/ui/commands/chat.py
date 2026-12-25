@@ -23,6 +23,7 @@ from rich.text import Text
 from victor.ui.console import get_console
 
 # ✅ PROPER: Import SessionConfig and framework-owned session runner
+from victor.framework.runtime_discovery import CANONICAL_AGENT_MODES
 from victor.framework.session_config import SessionConfig
 from victor.framework.session_runner import FrameworkSessionRunner
 from victor.config.settings import get_project_paths, load_settings
@@ -95,9 +96,11 @@ chat_app = typer.Typer(
 )
 console = get_console()
 
-DEFAULT_CODING_AGENT_MODES = ("build", "plan", "review", "delegate")
+ALL_CODING_AGENT_MODES = CANONICAL_AGENT_MODES
 ADVANCED_CODING_AGENT_MODES = ("explore",)
-ALL_CODING_AGENT_MODES = DEFAULT_CODING_AGENT_MODES + ADVANCED_CODING_AGENT_MODES
+DEFAULT_CODING_AGENT_MODES = tuple(
+    mode for mode in ALL_CODING_AGENT_MODES if mode not in ADVANCED_CODING_AGENT_MODES
+)
 
 
 def normalize_chat_mode(mode: Optional[str]) -> Optional[str]:
@@ -224,6 +227,7 @@ def _build_session_config(
     endpoint: Optional[str] = None,
     auth_mode: Optional[str] = None,
     coding_plan: bool = False,
+    lib_mode: bool = False,
     # Bayesian orchestration parameters
     enable_bayesian: bool = True,
     force_bayesian: bool = False,
@@ -261,6 +265,7 @@ def _build_session_config(
         endpoint=endpoint,
         auth_mode=auth_mode,
         coding_plan=coding_plan,
+        lib_mode=lib_mode,
         enable_bayesian=enable_bayesian,
         force_bayesian=force_bayesian,
         simple_threshold=simple_threshold,
@@ -918,7 +923,7 @@ def chat(
     enable_planning: Optional[bool] = typer.Option(
         None,
         "--planning/--no-planning",
-        help="Enable structured planning for complex multi-step tasks.",
+        help="Force structured planning on every turn, or disable it. Omit for automatic selection.",
         rich_help_panel="Advanced Agent Behavior",
     ),
     planning_model: Optional[str] = typer.Option(
@@ -1025,7 +1030,19 @@ def chat(
     coding_plan: bool = typer.Option(
         False,
         "--coding-plan",
-        help="Use coding plan endpoint (Z.AI). Routes to api.z.ai/api/coding/paas/v4/.",
+        help=(
+            "Use the Z.AI coding-plan endpoint (api.z.ai/api/coding/paas/v4/). A configured "
+            "gateway still routes the request; add --lib-mode to connect directly."
+        ),
+        rich_help_panel="Expert Auth & Compatibility",
+    ),
+    lib_mode: bool = typer.Option(
+        False,
+        "--lib-mode",
+        help=(
+            "Connect to the provider's own endpoint with its own credential, ignoring a "
+            "configured gateway, an inherited base URL or the provider-default account. Needs --provider."
+        ),
         rich_help_panel="Expert Auth & Compatibility",
     ),
     # Smart Routing options (Phase 11 - Intelligent Provider Selection)
@@ -1192,7 +1209,7 @@ Use `victor sessions` command instead for session management.
 Advanced debugging and compatibility options:
 - **Logging**: `--observability`, `--log-events`
 - **Output**: `--show-reasoning`, `--renderer`
-- **Auth**: `--endpoint`, `--auth-mode`, `--coding-plan`
+- **Auth**: `--endpoint`, `--auth-mode`, `--coding-plan`, `--lib-mode`
 
 ## Examples
 
@@ -1399,6 +1416,7 @@ victor chat --sessionid abc123            # Resume session
                 endpoint=endpoint,
                 auth_mode=auth_mode,
                 coding_plan=coding_plan,
+                lib_mode=lib_mode,
                 enable_bayesian=enable_bayesian,
                 force_bayesian=force_bayesian,
                 simple_threshold=simple_threshold,
@@ -3528,7 +3546,6 @@ async def _run_cli_repl(
             use_streaming = stream and not enable_planning
 
             if use_streaming:
-                from victor.agent.response_sanitizer import sanitize_response
                 from victor.ui.rendering import (
                     LiveDisplayRenderer,
                     FormatterRenderer,
@@ -3554,13 +3571,12 @@ async def _run_cli_repl(
                 # Update binding target so Ctrl+O always refers to the current renderer
                 renderer_holder["ref"] = renderer
 
-                content_buffer = await stream_response(
+                await stream_response(
                     agent,
                     user_input,
                     renderer,
                     suppress_thinking=not show_reasoning,
                 )
-                content_buffer = sanitize_response(content_buffer)
 
                 # Renderers own streamed output. Re-printing the returned buffer here
                 # duplicates the assistant response for FormatterRenderer.

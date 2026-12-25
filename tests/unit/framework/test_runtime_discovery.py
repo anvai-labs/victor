@@ -31,6 +31,11 @@ class _Settings:
 
 
 def test_runtime_modes_include_all_user_facing_modes() -> None:
+    from victor.core.mode_controller import AgentMode, MODE_CONFIGS
+
+    assert list_runtime_modes() == [
+        {"name": mode.value, "description": MODE_CONFIGS[mode].description} for mode in AgentMode
+    ]
     modes = [mode["name"] for mode in list_runtime_modes()]
 
     assert modes == list(CANONICAL_AGENT_MODES)

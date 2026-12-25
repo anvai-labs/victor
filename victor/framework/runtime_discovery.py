@@ -9,9 +9,10 @@ from typing import Any, Optional
 import yaml
 
 from victor.config.settings import Settings, get_project_paths
+from victor.core.mode_controller import AgentMode, MODE_CONFIGS
 from victor.framework.session_config import SessionConfig
 
-CANONICAL_AGENT_MODES = ("build", "plan", "review", "delegate", "explore")
+CANONICAL_AGENT_MODES = tuple(mode.value for mode in AgentMode)
 
 
 @dataclass(frozen=True)
@@ -64,15 +65,8 @@ def list_runtime_profiles(
 
 def list_runtime_modes() -> list[dict[str, str]]:
     """Return canonical agent modes shared by every user-facing surface."""
-    descriptions = {
-        "build": "Implement changes with normal tool access.",
-        "plan": "Analyze and produce a plan before changing files.",
-        "review": "Inspect for bugs, risks, regressions, and missing tests.",
-        "delegate": "Coordinate work that may be split across agents.",
-        "explore": "Read-only codebase exploration and discovery.",
-    }
     return [
-        {"name": mode, "description": descriptions.get(mode, "")} for mode in CANONICAL_AGENT_MODES
+        {"name": mode.value, "description": MODE_CONFIGS[mode].description} for mode in AgentMode
     ]
 
 

@@ -699,6 +699,72 @@ victor chat --provider replicate --model meta/llama-3.2-3b-instruct
 
 ## Provider Features
 
+### Provider route resolution
+
+Every session's provider binding has one **route**: `lib` (in-process Sandhi
+sends to the provider directly) or `gateway` (an external Sandhi process receives
+the request and its policy picks the upstream). Victor resolves it once per
+session from a fixed ladder. A higher rung overrides every rung below it, and
+`gateway: null` at any rung forces lib mode.
+
+| Rung | Source | Notes |
+|-------|--------|-------|
+| 0 | default | No gateway anywhere means lib mode. Environment variables never activate a gateway unless a config file references one as `${SANDHI_GATEWAY_URL}`. |
+| 1 | `~/.victor/profiles.d/*.yaml` | Written by `victor profiles pull`. |
+| 2 | `profiles.yaml` `providers:` | User settings win key by key over rung 1. |
+| 3 | Named profile extras | `gateway: null` in a profile is the documented way to say "connect directly". |
+| 4 | Session overrides | `--lib-mode` > `--endpoint` (local providers only) > `--coding-plan` > `--provider`/`--model`. |
+
+Rules that never bend: a gateway block with credentials but no URL is an error,
+never a silent fallback to direct mode; a gateway needs no upstream API key; the
+coding endpoint only exists in lib mode, so behind a gateway `--coding-plan` is
+ignored for routing. `--lib-mode` overrides every configured block, including an
+incomplete one that would otherwise be refused, and uses the provider's own endpoint
+and credential: it also ignores an inherited base URL and the provider-default account.
+A named account (`account:` in a profile) is an explicit choice and still applies.
+
+Each provider creation logs one line naming the route, its host and the rung
+that decided it. Keys never appear in it:
+
+```text
+route: gateway -> synthetic-gateway.example.test (provider=zai; decided by configuration)
+route: lib -> api.z.ai (provider=zai; decided by --lib-mode; configured gateway ignored)
+```
+
+A profile-less provider switch (`victor chat --provider openai ...`) still starts from
+the `default` profile for model-agnostic settings, but transport is **provider-bound**:
+the base profile's gateway, endpoint, coding-plan flag, auth mode, account and credential
+stay with the old provider, and a changed model no longer inherits the base profile's
+context window. An override that names a key re-supplies it. `--lib-mode` remains the
+explicit "connect directly" for the session.
+
+### Thinking and the reply budget
+
+GLM-5.x models on Z.AI reason by default, and reasoning tokens count against
+`max_tokens`. A small budget can therefore be exhausted before the model writes any
+visible answer. Two controls apply:
+
+- `max_tokens` on the profile is the session's budget and is honored on every path.
+- `disable_thinking: true` as a profile extra sends the API's explicit off switch:
+
+```yaml
+profiles:
+  zai-glm53-flash-direct:
+    provider: zai
+    model: glm-5.3-flash
+    max_tokens: 32768
+    disable_thinking: true
+```
+
+A request that enables thinking explicitly still wins over the profile default. Without
+either setting the API default applies.
+
+On the Sandhi transport the switch is sent only when the model's Sandhi descriptor
+declares configurable thinking; otherwise Victor warns once and the API default applies,
+because the binding rejects the intent for models it does not know that way. Models that
+reason by default but are not yet declared configurable in the Sandhi catalog therefore
+need a catalog update before `disable_thinking` takes effect on the runtime path.
+
 ### Provider Switching
 
 Switch models mid-conversation without losing context:

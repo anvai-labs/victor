@@ -42,6 +42,12 @@ known (importer module, imported module) pairs:
   regenerated with ``--update-baseline`` (the improvement is locked in, the
   same contract as the duplication ratchet).
 
+A second rule covers the modules in ``PURE_DECISIONS``: a decision that is
+pure computation and will move to the shared core. Each may import only the
+standard library, pydantic and the leaf modules listed for it. Any other
+import fails, downward ones included, because it would have to be ported
+with the decision.
+
 Usage::
 
     python scripts/ci/layering_ratchet.py                  # check
@@ -131,6 +137,23 @@ _ABSTRACT_BASES = {
     "TypedDict",
     "NamedTuple",
 }
+
+# Modules that make a shared decision by pure computation (FEP-0052 phase 1). They are what
+# moves to the Rust core, so each may import only the standard library, pydantic (which
+# validates its data types) and the leaf modules named for it here. Anything else would have
+# to be ported with the decision, or left behind. The keys are also the modules the guard
+# covers: a new decision module is added here first.
+PURE_DECISIONS: dict[str, frozenset[str]] = {
+    "victor.agent.turn_policy": frozenset(
+        {
+            "victor.agent.search_novelty",  # the search-novelty history and its thresholds
+            "victor.core.loop_thresholds",  # default blocked-loop thresholds: constants only
+            "victor.tools.tool_names",  # the tool alias table: a function over names
+        }
+    ),
+    "victor.agent.search_novelty": frozenset(),
+}
+PURE_DECISION_THIRD_PARTY = frozenset({"pydantic"})
 
 
 def layer_of(module: str) -> Optional[str]:
@@ -291,6 +314,68 @@ def write_baseline(pairs: set[str], path: Path = BASELINE_PATH) -> None:
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
+def iter_unpure_imports(
+    files: Optional[Iterable[Path]] = None,
+) -> Iterator[tuple[str, str]]:
+    """Yield (decision module, imported module) for each import a pure decision must not make.
+
+    A listed module that does not exist is reported too: a rename would otherwise switch the
+    rule off. The rule limits imports. It cannot see that a decision reads a clock or a file.
+    """
+    if files is None:
+        for module in sorted(PURE_DECISIONS):
+            if _module_file(module) is None:
+                yield module, "(no such module; update PURE_DECISIONS)"
+    for path in sorted(files if files is not None else PKG.rglob("*.py")):
+        importer = _module_name(path)
+        allowed = PURE_DECISIONS.get(importer)
+        if allowed is None:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        skip = _type_checking_lines(tree)
+        is_pkg = path.name == "__init__.py"
+        for node in ast.walk(tree):
+            if getattr(node, "lineno", None) in skip:
+                continue
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                resolved = _resolve(importer, is_pkg, node)
+                base = resolved or "." * node.level + (node.module or "")
+                # ``from package import module`` imports that module.
+                modules = [
+                    f"{base}.{alias.name}" if _module_file(f"{base}.{alias.name}") else base
+                    for alias in node.names
+                ]
+            else:
+                continue
+            for imported in modules:
+                root = imported.split(".")[0]
+                # importlib could bring in anything, unseen by this scan.
+                if root != "importlib" and (
+                    root in sys.stdlib_module_names
+                    or root in PURE_DECISION_THIRD_PARTY
+                    or imported == importer
+                    or imported in allowed
+                ):
+                    continue
+                yield importer, imported
+
+
+def check_pure_decisions(leaks: set[tuple[str, str]]) -> int:
+    if not leaks:
+        print(f"layering-ratchet: {len(PURE_DECISIONS)} pure decision modules import nothing else")
+        return 0
+    for importer, imported in sorted(leaks):
+        print(f"  PURE DECISION IMPORTS MORE: {importer} -> {imported}")
+    print(
+        "FAIL: a pure decision module imports something outside the standard library, "
+        "pydantic and the leaf modules listed for it in PURE_DECISIONS. It would have to "
+        "be ported to the shared core with the decision: pass the value in instead."
+    )
+    return 1
+
+
 def check(current: set[str], baseline: set[str]) -> int:
     new = sorted(current - baseline)
     fixed = sorted(baseline - current)
@@ -322,12 +407,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--update-baseline", action="store_true")
     args = parser.parse_args(argv)
+    pure = check_pure_decisions(set(iter_unpure_imports()))
     pairs = current_pairs()
     if args.update_baseline:
         write_baseline(pairs, BASELINE_PATH)
         print(f"baseline written: {len(pairs)} pairs -> {BASELINE_PATH}")
-        return 0
-    return check(pairs, load_baseline(BASELINE_PATH))
+        return pure
+    return check(pairs, load_baseline(BASELINE_PATH)) or pure
 
 
 if __name__ == "__main__":

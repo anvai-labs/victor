@@ -113,10 +113,28 @@ or `{{key}}` (team steps do not render it). Members may also set `id`, `name`,
 `supervisor`), `is_manager`, `can_delegate` and `delegation_targets` (ids of other
 members). `tools` is the member's tool allow-list (`allowed_tools` is accepted as an
 alias). A `hierarchical` team needs at least two members and exactly one supervisor.
+`total_tool_budget`, `max_iterations` and `timeout_seconds` are enforced as described
+in the [team guide](../guides/MULTI_AGENT_TEAMS.md#team-configuration): runs that would
+exceed them are refused and the team step fails.
 `merge_strategy` accepts `dict` (default) or `list`. The loader rejects unknown member
 keys, formations, roles, merge modes and strategies instead of ignoring them or
 falling back to a default. See `verticals/victor-coding/victor_coding/workflows/team_node_example.yaml`
 for a full example.
+
+### Python team snapshots are not workflow YAML
+
+The Python runtime supports more formations than the five listed above. A
+`TeamStep` snapshot preserves the runtime formation, reporting relationships
+and formation roles. Unknown formations and roles now fail instead of running
+sequentially or as an executor. This does not expand the YAML vocabulary.
+
+`TeamStep.from_dict(snapshot)` rejects non-default member routing, memory,
+delegation depth and execution settings rather than silently dropping them.
+For a snapshot created and protected by your application, restore those settings
+with `TeamStep.from_dict(snapshot, trusted_snapshot=True)`. Never derive this
+flag from the snapshot or a generated workflow. The decoder is not a sandbox:
+validate inputs before constructing Python teams. Runtime services such as a
+memory coordinator are not serialized.
 
 ## Execution limits
 

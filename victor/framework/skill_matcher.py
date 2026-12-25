@@ -14,6 +14,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -76,6 +77,7 @@ class SkillMatcher:
         self._use_edge_fallback = use_edge_fallback
         self._chain_margin = chain_margin
         self._initialized = False
+        self._warming: Optional["asyncio.Task[None]"] = None
 
     @property
     def initialized(self) -> bool:
@@ -109,7 +111,18 @@ class SkillMatcher:
 
         await self._collection.initialize(items)
         self._initialized = True
+        if self._collection.awaits_model:
+            self._warm_up_model()
         logger.info("SkillMatcher initialized with %d skills", len(skills))
+
+    def _warm_up_model(self) -> None:
+        """Load the embedding model in a worker thread.
+
+        With skills to match, the first message needs it, and matches synchronously on
+        the event loop. A message sent before this is done waits for the rest of it.
+        """
+        service = self._collection.embedding_service
+        self._warming = asyncio.create_task(asyncio.to_thread(service.warm_up))
 
     async def match(self, user_message: str) -> Optional[Tuple[SkillDefinition, float]]:
         """Find best matching skill for a user message.

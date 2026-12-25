@@ -33,6 +33,20 @@ class RecordingCoordinator:
         self.formation = formation
         return self
 
+    async def execute_team_config(self, config, *, members):
+        """Record the planner's config contract, then reuse subclass result hooks."""
+        assert sorted(m.id for m in members) == sorted(m.id for m in config.members)
+        self.config = config
+        self.formation = config.formation
+        self.members = []
+        declared = config.get_supervisor()
+        if declared is not None:
+            self.set_supervisor(next(m for m in members if m.id == declared.id))
+        for member in members:
+            if member not in self.members:
+                self.add_member(member)
+        return await self.execute_task(config.goal, dict(config.shared_context))
+
     async def execute_task(self, task, context):
         self.context = context
         return TeamResult(
@@ -806,6 +820,154 @@ def test_adapter_gives_step_tools_to_hierarchical_manager():
     ]
 
 
+@pytest.mark.parametrize("typed", [False, True])
+async def test_paused_manager_cannot_complete_plan_or_unlock_dependents(typed):
+    from victor.agent.services.planning_runtime import PlanningRuntimeService
+    from victor.teams.formation_outcome import apply_pause_status
+    from victor.teams.unified_coordinator import UnifiedTeamCoordinator
+
+    request = {"id": "fixture"}
+    calls = []
+
+    class PausingCoordinator(RecordingCoordinator):
+        async def execute_task(self, task, context):
+            calls.append(context["plan_step_id"])
+            assert self.manager.id == "plan_manager"
+            assert self.formation is TeamFormation.HIERARCHICAL
+            worker = self.members[1].id
+            result = {
+                "success": True,
+                "formation": self.formation.value,
+                "final_output": "partial",
+                "total_tool_calls": 1,
+                "member_results": {
+                    worker: MemberResult(
+                        member_id=worker,
+                        success=True,
+                        output="Verified src/lib.rs:12 and src/main.rs:45 for missing initialization.",
+                    ),
+                    "plan_manager": MemberResult(
+                        member_id="plan_manager", success=False, output=""
+                    ),
+                },
+            }
+            apply_pause_status(
+                result,
+                {
+                    "__awaiting_approval__": {
+                        "member_id": "plan_manager",
+                        "approval_request": request,
+                    }
+                },
+                "thread",
+            )
+            if typed:
+                return UnifiedTeamCoordinator()._dict_result_to_team_result(
+                    result, formation=self.formation
+                )
+            return result
+
+    parent = SimpleNamespace(active_session_id="session_root")
+    adapter = PlanningTeamExecutionAdapter(
+        parent, coordinator_factory=lambda _: PausingCoordinator()
+    )
+    plan = ReadableTaskPlan(
+        name="Approval",
+        complexity=TaskComplexity.COMPLEX,
+        desc="fixture",
+        steps=[
+            {"id": "1", "type": "analyze", "exec": "team", "desc": "Verify input"},
+            {"id": "2", "type": "analyze", "exec": "team", "desc": "Use input", "deps": ["1"]},
+        ],
+    )
+    outcome = await PlanningRuntimeService(parent)._execute_plan_via_team_adapter(plan, adapter)
+    first = outcome.step_results["1"]
+    assert not first.success
+    assert first.metadata["status"] == "awaiting_approval"
+    assert first.metadata["approval_request"] == request
+    assert first.metadata["thread_id"] == "thread"
+    assert first.metadata["paused_member_id"] == "plan_manager"
+    assert first.metadata["execution_mode"] == "team_node"
+    assert first.tool_calls_used == 1
+    assert not outcome.success
+    assert calls == ["1"]
+    assert outcome.metadata["plan_execution_state"]["blocked_step_ids"] == ["2"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"status": "cancelled"},
+        {"status": "denied"},
+        {"formation": "parallel"},
+        {"approval_request": {"id": "request"}},
+        {"paused_member_ids": ["plan_manager"], "awaiting_approvals": [{"id": "a"}]},
+    ],
+)
+def test_worker_output_cannot_overrule_explicit_team_outcome(fields):
+    result = {
+        "success": False,
+        "member_results": {
+            "plan_manager": {"success": False},
+            "worker": {"success": True, "output": "partial"},
+        },
+        **fields,
+    }
+    step = PlanningTeamExecutionAdapter._team_result_to_step_result(result)
+    assert not step.success
+    assert not step.metadata.get("used_successful_worker_fallback")
+    for key, value in fields.items():
+        assert step.metadata[key] == value
+
+
+def test_partial_success_cannot_override_pending_approval():
+    result = {
+        "success": True,
+        "status": "completed",
+        "final_output": "partial",
+        "approval_request": {"id": "fixture"},
+    }
+    step = PlanningTeamExecutionAdapter._team_result_to_step_result(result)
+    assert not step.success and not step.output
+    assert step.metadata["status"] == "awaiting_approval"
+
+
+def test_legacy_member_without_metadata_supports_hierarchical_synthesis_fallback():
+    result = {
+        "success": False,
+        "formation": "hierarchical",
+        "member_results": {
+            "plan_manager": SimpleNamespace(success=False),
+            "worker": SimpleNamespace(success=True, output="worker evidence"),
+        },
+    }
+    step = PlanningTeamExecutionAdapter._team_result_to_step_result(result)
+    assert step.success and step.output == "worker evidence"
+
+
+def test_member_pause_without_durable_hook_still_blocks_completion():
+    request = {"id": "fixture"}
+    result = TeamResult(
+        success=False,
+        final_output="partial",
+        formation=TeamFormation.HIERARCHICAL,
+        member_results={
+            "plan_manager": MemberResult(
+                member_id="plan_manager",
+                success=False,
+                output="",
+                metadata={"awaiting_approval": True, "approval_request": request},
+            ),
+            "worker": MemberResult(member_id="worker", success=True, output="worker output"),
+        },
+    )
+    step = PlanningTeamExecutionAdapter._team_result_to_step_result(result)
+    assert not step.success and not step.output
+    assert step.metadata["status"] == "awaiting_approval"
+    assert step.metadata["paused_member_id"] == "plan_manager"
+    assert step.metadata["approval_request"] == request
+
+
 def test_adapter_treats_successful_fallback_worker_as_step_success():
     result = TeamResult(
         success=False,
@@ -1507,8 +1669,9 @@ async def test_loop_node_no_early_stop_without_exit_criteria():
 
 
 @pytest.mark.asyncio
-async def test_approval_node_auto_approves_when_no_callback():
-    """Approval node succeeds immediately (auto-approve) when no callback is set."""
+@pytest.mark.parametrize("execution", ["approval", "compute", "tool"])
+async def test_approval_node_denies_when_no_callback(execution):
+    """Headless operation is not consent, even for a previously approved plan."""
     from victor.agent.planning.base import PlanStep, StepType
 
     adapter = PlanningTeamExecutionAdapter(orchestrator=SimpleNamespace())
@@ -1516,7 +1679,8 @@ async def test_approval_node_auto_approves_when_no_callback():
         id="A",
         description="Review findings before applying fixes",
         step_type=StepType.REVIEW,
-        execution="approval",
+        execution=execution,
+        context={"execution": "checkpoint"},
     )
     plan = ReadableTaskPlan(
         name="ap",
@@ -1526,11 +1690,30 @@ async def test_approval_node_auto_approves_when_no_callback():
     )
     ep = plan.to_execution_plan()
 
-    result = await adapter._execute_approval_node(step, {})
+    result = await adapter.execute_step(plan=plan, execution_plan=ep, step=step)
 
-    assert result.success is True
-    assert result.metadata["approved"] is True
-    assert result.metadata["auto_approved"] is True
+    assert result.success is False
+    assert result.metadata["approved"] is False
+    assert "unavailable" in result.error.lower()
+
+
+@pytest.mark.parametrize(
+    "decision",
+    [("false", ""), (1, ""), (True, None), [True, ""], None, RuntimeError("private-detail")],
+)
+async def test_checkpoint_rejects_invalid_or_failed_decisions(decision):
+    async def decide(step, context):
+        if isinstance(decision, Exception):
+            raise decision
+        return decision
+
+    adapter = PlanningTeamExecutionAdapter(SimpleNamespace(), approval_callback=decide)
+    step = PlanStep(id="g", description="Check", step_type=StepType.REVIEW, execution="checkpoint")
+    result = await adapter._execute_approval_node(step, {})
+    assert result.success is False
+    assert result.metadata["approved"] is False
+    assert not result.output
+    assert "private-detail" not in str(result)
 
 
 @pytest.mark.asyncio

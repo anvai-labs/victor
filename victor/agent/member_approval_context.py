@@ -37,6 +37,11 @@ from victor.agent.approval_pause import ApprovalPause
 if TYPE_CHECKING:
     from victor.agent.hitl import ApprovalRequest
 
+# The owning session has no registered handler. Keep normal policy/console fallback
+# without looking for an unrelated handler in the child's legacy container.
+MEMBER_APPROVAL_FALLBACK = object()
+
+
 #: The member-tagging ASK approval handler in effect while a member orchestrator is being
 #: constructed. ``None`` everywhere else (zero overhead on the top-level/single-agent path).
 current_member_approval_handler: "contextvars.ContextVar[Optional[Any]]" = contextvars.ContextVar(

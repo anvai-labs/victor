@@ -32,9 +32,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextlib import AbstractContextManager, aclosing
 from dataclasses import dataclass, field, replace
 from typing import Any, AsyncIterator, Dict, List, Optional, TYPE_CHECKING
 
+from victor.core.async_utils import aclosing_if_supported
 from victor.framework.message_execution import (
     execute_message,
     iter_runtime_stream_events,
@@ -54,9 +56,40 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Max seconds close() waits for in-flight stream() calls to drain before forcing
+# Max seconds close() waits for in-flight chat and stream calls to drain before forcing
 # shutdown. Module-level so tests can shorten it.
 _CLOSE_DRAIN_TIMEOUT_SECONDS = 10.0
+
+
+class _ClientContainerClaim:
+    """Marker for the single client that owns this mutable runtime container."""
+
+
+@dataclass
+class _Initialization:
+    task: asyncio.Task[Agent] = field(init=False)
+    waiters: int = 0
+    stopping: bool = False
+    cleaning_up: bool = False
+
+    async def cancel_and_drain(self) -> None:
+        if not self.task.done():
+            if not self.stopping:
+                self.stopping = True
+                if not self.cleaning_up:
+                    self.task.cancel()
+            # Unlike awaiting the task itself, a cancelled waiter cannot interrupt its cleanup.
+            await asyncio.wait((self.task,))
+
+
+def _claim_container(container: Optional["ServiceContainer"]) -> None:
+    from victor.core.container import ServiceAlreadyRegisteredError, ServiceContainer
+
+    if isinstance(container, ServiceContainer):
+        try:
+            container.register_instance(_ClientContainerClaim, _ClientContainerClaim())
+        except ServiceAlreadyRegisteredError:
+            raise ValueError("Service container is already owned by another VictorClient") from None
 
 
 class _StreamEvent:
@@ -159,6 +192,8 @@ def _to_stream_event(event: Any) -> _StreamEvent:
             content=event.content,
             metadata=getattr(event, "metadata", {}),
         )
+    if event.type in (EventType.REPLY_START, EventType.REPLY_END):
+        return _StreamEvent(event.type, content=event.content, metadata=event.metadata)
     if event.type == EventType.THINKING:
         return _StreamEvent(
             EventType.THINKING,
@@ -303,49 +338,102 @@ class VictorClient:
 
         Args:
             config: SessionConfig with CLI/runtime overrides (immutable)
-            container: Optional pre-built DI container. If None, one is
-                       bootstrapped lazily on first use.
+            container: Optional pre-built DI container transferred to this client. It must
+                       not be shared, since the client binds services to its agent and
+                       disposes the container on close. Otherwise one is created lazily.
         """
+        from victor.core.mode_controller import AgentMode, AgentModeController
+
         self._config = config
+        mode = getattr(config, "mode", None)
+        self._session_mode = AgentModeController(AgentMode(mode)) if isinstance(mode, str) else None
+        _claim_container(container)
         self._container = container
         self._agent: Optional["Agent"] = None
         self._context: Optional["RuntimeExecutionContext"] = None
         self._initialized = False
+        self._initialization: _Initialization | None = None
+        self._close_lock = asyncio.Lock()
         # Close-guard: keep close() from tearing down the agent/provider while a
         # stream() is still iterating. Without this, a UI on_chat_end firing on a
         # WebSocket disconnect mid-run closes the provider's httpx client and the
         # in-flight stream fails with "Cannot send a request, as the client has been
         # closed." close() drains active streams (bounded) before shutting down.
         self._active_streams = 0
+        self._active_chats = 0
         self._closing = False
-        # Per-session policy ASK approval handler. Stored here and registered into the
-        # session's DI container during _ensure_initialized — AFTER _bootstrap_container()
-        # (which swaps/disposes the global container) and BEFORE Agent.create() builds the
-        # policy middleware. Registering into the global container earlier (e.g. from a UI
-        # on_chat_start) is lost when bootstrap disposes that container, which made every
-        # ASK-gated tool hit ask_fallback (deny) in the chat UI.
+        # Install this approval handler into the owned container before Agent.create()
+        # builds the policy middleware; never register approvals into a global container.
         self._approval_handler: Optional[Any] = None
 
     # ─────────────────────────────────────────────────────────────────────────
     # Lifecycle
     # ─────────────────────────────────────────────────────────────────────────
 
-    async def _ensure_initialized(self) -> "Agent":
-        """Lazily initialize agent via Agent.create() with SessionConfig."""
-        if self._agent is not None:
-            return self._agent
+    def _mode_scope(self) -> AbstractContextManager[None]:
+        from victor.core.mode_controller import execution_mode_scope
 
+        return execution_mode_scope(self._session_mode)
+
+    def switch_mode(self, mode: str) -> None:
+        """Update only this client's controller, including existing agent sessions."""
+        from victor.core.mode_controller import AgentMode, AgentModeController
+
+        selected = AgentMode(mode)
+        if self._session_mode is None:
+            self._session_mode = AgentModeController(selected)
+            if self._agent is not None:
+                self._agent.mode_controller = self._session_mode
+        else:
+            self._session_mode.switch_mode(selected)
+
+    async def _ensure_initialized(self) -> "Agent":
+        """Share the cold attempt without making any one waiter own its cancellation."""
+        while True:
+            if self._closing:
+                raise RuntimeError("VictorClient is closing; cannot initialize")
+            if self._agent is not None:
+                return self._agent
+            flight = self._initialization
+            if flight is None:
+                flight = _Initialization()
+                flight.task = asyncio.create_task(self._build_agent(flight))
+                self._initialization = flight
+                flight.task.add_done_callback(self._initialization_finished)
+            if not flight.stopping:
+                break
+            # A previous cohort abandoned startup. Drain before admitting a new attempt.
+            await asyncio.wait((flight.task,))
+            self._initialization_finished(flight.task)
+
+        flight.waiters += 1
+        try:
+            agent = await asyncio.shield(flight.task)
+            if self._closing:
+                raise RuntimeError("VictorClient is closing; cannot initialize")
+            return agent
+        finally:
+            flight.waiters -= 1
+            if not flight.waiters:
+                await flight.cancel_and_drain()
+
+    def _initialization_finished(self, task: asyncio.Task[Agent]) -> None:
+        if self._initialization is not None and self._initialization.task is task:
+            self._initialization = None
+        if not task.cancelled():
+            task.exception()  # Retrieve failures even if all waiters have left.
+
+    async def _build_agent(self, flight: _Initialization) -> "Agent":
         from victor.framework.agent import Agent
         from victor.config.settings import load_settings
 
-        # Bootstrap DI container if not provided
+        settings = load_settings(fresh=True)
+        self._config.apply_to_settings(settings)
         if self._container is None:
-            self._container = self._bootstrap_container()
+            self._container = self._bootstrap_container(settings)
+            _claim_container(self._container)
 
-        # Register the per-session policy ASK approval handler into THIS container, after
-        # bootstrap (which may have swapped/disposed the previous global container) and
-        # before Agent.create() builds the policy middleware. This is the only point where
-        # the handler is guaranteed to land in the same container the middleware reads from.
+        # Register approval in the same owned container used to build agent middleware.
         if self._approval_handler is not None:
             try:
                 from victor.framework.policies import register_policy_approval_handler
@@ -353,13 +441,6 @@ class VictorClient:
                 register_policy_approval_handler(self._approval_handler, container=self._container)
             except Exception:  # approval is best-effort; chat still works without it
                 logger.debug("approval handler registration skipped", exc_info=True)
-
-        # Load base settings. fresh=True: mutated immediately below by
-        # SessionConfig.apply_to_settings — must not disturb the snapshot.
-        settings = load_settings(fresh=True)
-
-        # Apply SessionConfig overrides to settings (ONLY place where settings is mutated)
-        self._config.apply_to_settings(settings)
 
         provider_override = getattr(self._config, "provider_override", None)
         provider_name = None
@@ -376,21 +457,34 @@ class VictorClient:
             if model_name is None:
                 model_name = getattr(provider_settings, "default_model", None)
 
-        # Create agent with SessionConfig (including agent_profile if specified)
-        self._agent = await Agent.create(
-            profile=self._config.agent_profile,  # Pass agent_profile from SessionConfig
+        agent = await Agent.create(
+            profile=self._config.agent_profile,
             provider=provider_name,
             model=model_name,
-            session_config=self._config,  # Pass SessionConfig
+            session_config=self._config,
+            _container=self._container,
         )
-        execution_context = getattr(self._agent, "execution_context", None)
-        if execution_context is not None:
-            self._context = execution_context
-        elif hasattr(self._agent, "get_orchestrator"):
-            from victor.runtime.context import resolve_execution_context
+        try:
+            if self._session_mode is not None:
+                agent.mode_controller = self._session_mode
+            context = getattr(agent, "execution_context", None)
+            if context is None and hasattr(agent, "get_orchestrator"):
+                from victor.runtime.context import resolve_execution_context
 
-            orchestrator = self._agent.get_orchestrator()
-            self._context = resolve_execution_context(orchestrator)
+                context = resolve_execution_context(agent.get_orchestrator())
+            if self._closing:
+                raise RuntimeError("VictorClient is closing; cannot initialize")
+            if flight.stopping:
+                raise asyncio.CancelledError
+        except (Exception, asyncio.CancelledError):
+            flight.cleaning_up = True
+            try:
+                await agent.close()
+            except Exception:
+                logger.debug("Could not close unready agent", exc_info=True)
+            raise
+        self._context = context
+        self._agent = agent
         self._initialized = True
 
         logger.info(
@@ -399,11 +493,12 @@ class VictorClient:
             self._config.tool_budget,
             self._config.smart_routing.enabled,
         )
-        return self._agent
+        return agent
 
     async def initialize(self) -> "Agent":
         """Public initialization hook for UI surfaces."""
-        return await self._ensure_initialized()
+        with self._mode_scope():
+            return await self._ensure_initialized()
 
     def set_approval_handler(self, handler: Any) -> None:
         """Register a policy ASK approval handler for this session.
@@ -532,25 +627,11 @@ class VictorClient:
                 logger.debug("get_last_turn_cost failed", exc_info=True)
         return {}
 
-    def _bootstrap_container(self) -> "ServiceContainer":
-        """Bootstrap the DI container with core services."""
-        try:
-            # Bootstrap core services
-            try:
-                from victor.core.bootstrap import bootstrap_container
+    def _bootstrap_container(self, settings: Any) -> "ServiceContainer":
+        """Compose this client's services without replacing another runtime's container."""
+        from victor.core.bootstrap import bootstrap_container
 
-                return bootstrap_container()
-            except ImportError:
-                logger.debug("bootstrap_container not available, using minimal DI")
-
-            from victor.core.container import ServiceContainer
-
-            return ServiceContainer()
-        except Exception as e:
-            logger.warning(f"DI container bootstrap failed, continuing without: {e}")
-            from victor.core.container import ServiceContainer
-
-            return ServiceContainer()
+        return bootstrap_container(settings=settings, publish_global=False)
 
     # ─────────────────────────────────────────────────────────────────────────
     # Public API — the UI layer uses ONLY these methods
@@ -574,6 +655,14 @@ class VictorClient:
         Returns:
             TaskResult with response content, tool calls, and metadata
         """
+        self._active_chats += 1
+        try:
+            with self._mode_scope():
+                return await self._chat_in_mode(message, stream)
+        finally:
+            self._active_chats -= 1
+
+    async def _chat_in_mode(self, message: str, stream: bool) -> TaskResult:
         agent = await self._ensure_initialized()
 
         if hasattr(agent, "get_orchestrator"):
@@ -583,8 +672,11 @@ class VictorClient:
                 user_message=message,
                 stream=stream,
                 forward_stream_option=True,
+                use_planning=self._config.planning_enabled,
             )
         else:
+            if self._config.planning_enabled is not None:
+                raise RuntimeError("Legacy agent does not support explicit planning controls")
             result = await agent.run(message)
 
         return _enrich_task_result(result, self._config)
@@ -592,18 +684,37 @@ class VictorClient:
     async def stream(
         self,
         message: str,
+        *,
+        live_replies: bool = False,
     ) -> AsyncIterator[_StreamEvent]:
         """Send a message and yield streaming events.
 
         Uses the shared framework runtime-event iterator so chat services and
-        Agent wrappers present the same event contract to UI callers.
+        Agent wrappers present the same event contract to UI callers. If exiting
+        early, close the iterator (for example with ``contextlib.aclosing``) to
+        await local cleanup. Closing does not undo writes already committed.
 
         Args:
             message: User's message
+            live_replies: Show each reply while it is written (FEP-0053). Its text
+                then arrives between ``reply_start`` and ``reply_end`` events, and the
+                content of ``reply_end`` replaces what was shown. By default each
+                reply arrives whole, so joining ``content`` events gives the answer
 
         Yields:
             StreamEvent instances (content, thinking, tool_call, etc.)
         """
+        from victor.core.mode_controller import mode_scoped_events
+
+        async with aclosing(
+            mode_scoped_events(self._stream_in_mode(message, live_replies), self._session_mode)
+        ) as events:
+            async for event in events:
+                yield event
+
+    async def _stream_in_mode(
+        self, message: str, live_replies: bool = False
+    ) -> AsyncIterator[_StreamEvent]:
         if self._closing:
             raise RuntimeError("VictorClient is closing; cannot start a new stream")
 
@@ -611,70 +722,83 @@ class VictorClient:
         self._active_streams += 1
         try:
             if hasattr(agent, "get_orchestrator"):
-                async for event in stream_message_events(
+                source = stream_message_events(
                     orchestrator=agent.get_orchestrator(),
                     execution_context=self._context,
                     user_message=message,
-                ):
+                    use_planning=self._config.planning_enabled,
+                    live_replies=live_replies,
+                )
+            else:
+                if self._config.planning_enabled is not None:
+                    raise RuntimeError("Legacy agent does not support explicit planning controls")
+                source = iter_runtime_stream_events(agent, message)
+            async with aclosing_if_supported(source) as events:
+                async for event in events:
                     yield _to_stream_event(event)
-                return
-
-            async for event in iter_runtime_stream_events(agent, message):
-                yield _to_stream_event(event)
         finally:
             self._active_streams = max(0, self._active_streams - 1)
 
-    async def stream_chat(self, message: str) -> AsyncIterator[_RenderChunk]:
+    async def stream_chat(
+        self, message: str, *, live_replies: bool = False
+    ) -> AsyncIterator[_RenderChunk]:
         """Yield renderer-compatible chunks for legacy UI streaming helpers."""
         from victor.framework.events import EventType
 
-        async for event in self.stream(message):
-            metadata = dict(event.metadata or {})
+        async with aclosing(self.stream(message, live_replies=live_replies)) as events:
+            async for event in events:
+                metadata = dict(event.metadata or {})
 
-            if event.event_type == "thinking":
-                if event.content:
-                    metadata["reasoning_content"] = event.content
-                yield _RenderChunk(metadata=metadata)
-                continue
+                if event.event_type in ("reply_start", "reply_end"):
+                    yield _RenderChunk(metadata=metadata)
+                    continue
 
-            if event.event_type == "tool_call":
-                metadata["tool_start"] = {
-                    "name": event.tool_name or "unknown",
-                    "arguments": metadata.get("arguments", {}),
-                }
-                yield _RenderChunk(metadata=metadata)
-                continue
+                if event.event_type == "thinking":
+                    if event.content:
+                        metadata["reasoning_content"] = event.content
+                    yield _RenderChunk(metadata=metadata)
+                    continue
 
-            if event.event_type == "tool_result":
-                result_payload = event.result if isinstance(event.result, dict) else metadata
-                tool_result: Dict[str, Any] = {
-                    "name": event.tool_name or "unknown",
-                    "result": event.content or result_payload.get("result", ""),
-                    "success": result_payload.get("success", True),
-                    "arguments": result_payload.get("arguments", {}),
-                }
-                # Preserve the telemetry the Rich renderer expects rather than
-                # cherry-picking 4 keys — see StreamRenderer.on_tool_result.
-                for key in (
-                    "elapsed",
-                    "error",
-                    "follow_up_suggestions",
-                    "was_pruned",
-                    "original_result",
-                ):
-                    if key in result_payload:
-                        tool_result[key] = result_payload[key]
-                metadata["tool_result"] = tool_result
-                yield _RenderChunk(metadata=metadata)
-                continue
+                if event.event_type == "tool_call":
+                    metadata["tool_start"] = {
+                        "name": event.tool_name or "unknown",
+                        "arguments": metadata.get("arguments", {}),
+                    }
+                    yield _RenderChunk(metadata=metadata)
+                    continue
 
-            if event.event_type == EventType.ERROR:
-                error_message = event.content or metadata.get("error", "Unknown streaming error")
-                metadata["error"] = error_message
-                yield _RenderChunk(content=f"Error: {error_message}\n", metadata=metadata)
-                continue
+                if event.event_type == "tool_result":
+                    result_payload = event.result if isinstance(event.result, dict) else metadata
+                    tool_result: Dict[str, Any] = {
+                        "name": event.tool_name or "unknown",
+                        "result": event.content or result_payload.get("result", ""),
+                        "success": result_payload.get("success", True),
+                        "arguments": result_payload.get("arguments", {}),
+                    }
+                    # Preserve the telemetry the Rich renderer expects rather than
+                    # cherry-picking 4 keys — see StreamRenderer.on_tool_result.
+                    for key in (
+                        "elapsed",
+                        "error",
+                        "follow_up_suggestions",
+                        "was_pruned",
+                        "original_result",
+                    ):
+                        if key in result_payload:
+                            tool_result[key] = result_payload[key]
+                    metadata["tool_result"] = tool_result
+                    yield _RenderChunk(metadata=metadata)
+                    continue
 
-            yield _RenderChunk(content=event.content or "", metadata=metadata)
+                if event.event_type == EventType.ERROR:
+                    error_message = event.content or metadata.get(
+                        "error", "Unknown streaming error"
+                    )
+                    metadata["error"] = error_message
+                    yield _RenderChunk(content=f"Error: {error_message}\n", metadata=metadata)
+                    continue
+
+                yield _RenderChunk(content=event.content or "", metadata=metadata)
 
     async def create_session(
         self,
@@ -725,8 +849,9 @@ class VictorClient:
         Returns:
             Workflow execution result
         """
-        agent = await self._ensure_initialized()
-        return await agent.run_workflow(workflow_name, inputs=inputs or {})
+        with self._mode_scope():
+            agent = await self._ensure_initialized()
+            return await agent.run_workflow(workflow_name, inputs=inputs or {})
 
     def get_available_workflows(self) -> List[str]:
         """List available workflow names."""
@@ -975,12 +1100,13 @@ class VictorClient:
         if orchestrator is None:
             raise RuntimeError("No orchestrator available to resume the paused run")
 
-        outcome = await resume_paused_run(
-            orchestrator,
-            paused,
-            decision,
-            **({"action_store": store} if durable_actions else {}),
-        )
+        with self._mode_scope():
+            outcome = await resume_paused_run(
+                orchestrator,
+                paused,
+                decision,
+                **({"action_store": store} if durable_actions else {}),
+            )
         metadata = {
             "resumed_run_id": run_id,
             "approved": outcome.approved,
@@ -1019,12 +1145,13 @@ class VictorClient:
         from victor.agent.action_observation import reconcile_action_receipt
         from victor.agent.paused_run_store import get_paused_run_store
 
-        return await reconcile_action_receipt(
-            get_paused_run_store(),
-            run_id,
-            getattr(self._agent, "_orchestrator", None),
-            timeout_seconds=timeout_seconds,
-        )
+        with self._mode_scope():
+            return await reconcile_action_receipt(
+                get_paused_run_store(),
+                run_id,
+                getattr(self._agent, "_orchestrator", None),
+                timeout_seconds=timeout_seconds,
+            )
 
     def get_action_status(self, run_id: str) -> Dict[str, Any]:
         """Read action observations for a paused run in the restored original session.
@@ -1065,21 +1192,27 @@ class VictorClient:
     async def close(self) -> None:
         """Clean up agent and container resources.
 
-        Waits (bounded) for any in-flight ``stream()`` to finish before tearing down
-        the agent/provider, so a close() racing an active stream (e.g. a UI on_chat_end
-        on a mid-run WebSocket disconnect) does not close the provider out from under it.
+        Waits (bounded) for in-flight ``chat()`` and ``stream()`` to finish before
+        tearing down the agent/provider, then forces teardown if the deadline expires.
         """
         self._closing = True
+        async with self._close_lock:
+            await self._close_owned_runtime()
 
-        if self._active_streams > 0:
+    async def _close_owned_runtime(self) -> None:
+        initializing = self._initialization
+        if initializing is not None:
+            await initializing.cancel_and_drain()
+
+        if self._active_chats or self._active_streams:
             deadline = time.monotonic() + _CLOSE_DRAIN_TIMEOUT_SECONDS
-            while self._active_streams > 0 and time.monotonic() < deadline:
+            while (self._active_chats or self._active_streams) and time.monotonic() < deadline:
                 await asyncio.sleep(0.1)
-            if self._active_streams > 0:
+            if self._active_chats or self._active_streams:
                 logger.warning(
-                    "VictorClient.close(): %d stream(s) still active after drain timeout; "
+                    "VictorClient.close(): %d chat/stream call(s) still active after drain timeout; "
                     "proceeding with shutdown",
-                    self._active_streams,
+                    self._active_chats + self._active_streams,
                 )
 
         if self._agent is not None:

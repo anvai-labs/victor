@@ -75,9 +75,7 @@ def test_canonical_gateway_qualification_tracks_current_floor():
     document = (ROOT / "docs/architecture/sandhi-subscription-gateway.md").read_text(
         encoding="utf-8"
     )
-    assert (
-        "Victor 0.35.1 source requires the published `sandhi-gateway>=0.26.0` wheel."
-    ) in document
+    assert ("Victor's source requires the published `sandhi-gateway>=0.26.0` wheel.") in document
 
 
 def test_installed_binding_satisfies_source_floor():

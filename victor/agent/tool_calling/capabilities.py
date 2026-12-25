@@ -35,9 +35,9 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import yaml
 
 from victor.agent.tool_calling.base import ToolCallingCapabilities, ToolCallFormat
+from victor.core.yaml_utils import safe_load as yaml_safe_load
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +162,7 @@ class ModelCapabilityLoader:
 
         try:
             with open(config_path) as f:
-                self._config = yaml.safe_load(f) or {}
+                self._config = yaml_safe_load(f) or {}
             logger.debug(f"Loaded model capabilities from {config_path}")
         except Exception as e:
             logger.error(f"Failed to load model capabilities: {e}")

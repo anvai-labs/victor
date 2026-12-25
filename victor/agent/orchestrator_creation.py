@@ -6,11 +6,12 @@ Extracted from AgentOrchestrator.from_settings() to reduce orchestrator LOC.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from victor.agent.orchestrator import AgentOrchestrator
     from victor.config.settings import Settings
+    from victor.core.container import ServiceContainer
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,8 @@ async def create_orchestrator_from_settings(
     settings: "Settings",
     profile_name: str = "default",
     thinking: bool = False,
+    *,
+    container: Optional["ServiceContainer"] = None,
 ) -> "AgentOrchestrator":
     """Create orchestrator from settings.
 
@@ -55,21 +58,9 @@ async def create_orchestrator_from_settings(
             )
         raise ValueError(error_msg)
 
-    # Get provider-level settings.
-    # Thread the profile's credential-identity account through resolution so the
-    # profile's own key/endpoint are used (not the provider default). getattr covers
-    # both the first-class ProfileConfig.account field and any residual pydantic-extra.
-    profile_extras = profile.__pydantic_extra__ if hasattr(profile, "__pydantic_extra__") else {}
-    account_name = getattr(profile, "account", None) or profile_extras.get("account")
-    provider_settings = settings.get_provider_settings(
-        profile.provider, profile_extras, account_name=account_name
-    )
+    from victor.config.profile_settings import resolve_profile_settings
 
-    if profile_extras:
-        logger.debug(
-            f"Profile '{profile_name}' extras passed to provider config: "
-            f"{list(profile_extras.keys())}"
-        )
+    provider_settings = resolve_profile_settings(settings, profile)
 
     # Apply timeout multiplier from model capabilities
     from victor.agent.tool_calling.capabilities import ModelCapabilityLoader
@@ -99,6 +90,7 @@ async def create_orchestrator_from_settings(
         thinking=thinking,
         provider_name=profile.provider,
         profile_name=profile_name,
+        **({"container": container} if container is not None else {}),
     )
 
     # Setup JSONL exporter if enabled

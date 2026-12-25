@@ -106,6 +106,7 @@ from victor.framework.rl.learners.gepa_strategy import (
 from victor.framework.rl.learners.candidate_repository import (
     CandidateRepository,
     candidate_key,
+    write_as_one_unit,
 )
 from victor.framework.rl.learners.trace_collection import (
     TraceCollector,
@@ -222,6 +223,16 @@ def get_registered_evolvable_sections() -> List[str]:
     return list(_DEFAULT_EVOLVABLE_SECTIONS)
 
 
+def _frontier_state(candidate: PromptCandidate) -> tuple:
+    """The fields :meth:`PromptOptimizerLearner._sync_pareto_state` derives from the frontier."""
+    return (
+        candidate.instance_scores,
+        candidate.coverage_count,
+        candidate.is_on_frontier,
+        candidate.char_length,
+    )
+
+
 class PromptOptimizerLearner(BaseLearner):
     """Evolves system prompt sections using GEPA-inspired trace analysis.
 
@@ -247,7 +258,9 @@ class PromptOptimizerLearner(BaseLearner):
         strategy: Optional[PromptOptimizationStrategy] = None,
         use_pareto: bool = False,
         max_prompt_chars: int = 1500,
+        on_demand: bool = False,
     ):
+        self._on_demand = on_demand
         self._strategy: PromptOptimizationStrategy = strategy or GEPAStrategy()
         self._extra_strategies: Dict[str, List["PromptOptimizationStrategy"]] = {}
         # Section-specific strategy overrides (e.g., FEW_SHOT_EXAMPLES → MIPROv2)
@@ -314,6 +327,12 @@ class PromptOptimizerLearner(BaseLearner):
             po_settings = self._load_prompt_optimization_settings()
             if po_settings is None:
                 po_settings = PromptOptimizationSettings(enabled=True)
+            elif self._on_demand and not po_settings.enabled:
+                # The master switch turns off automation: hooks reach a learner
+                # only through the coordinator, which lends an on-demand learner
+                # without registering it. An explicit evolve() still applies the
+                # configured strategies.
+                po_settings = po_settings.model_copy(update={"enabled": True})
 
             self._extra_strategies = {}
             for section_name in self.get_evolvable_sections():
@@ -1058,7 +1077,11 @@ class PromptOptimizerLearner(BaseLearner):
             pruned = section_candidates[MAX_CANDIDATES_PER_SECTION:]
             self._candidates[key] = section_candidates[:MAX_CANDIDATES_PER_SECTION]
             # Remove pruned from DB
-            self._candidate_repo.delete_many([p_candidate.text_hash for p_candidate in pruned])
+            self._candidate_repo.delete_many(
+                [p_candidate.text_hash for p_candidate in pruned],
+                section_name=section_name,
+                provider=provider,
+            )
             logger.info(
                 "Pruned %d candidates from %s (kept top %d)",
                 len(pruned),
@@ -1690,6 +1713,7 @@ class PromptOptimizerLearner(BaseLearner):
         frontier_hashes = set(entry_by_hash)
 
         for candidate in candidates:
+            stored = _frontier_state(candidate)
             entry = entry_by_hash.get(candidate.text_hash)
             if entry is not None:
                 candidate.instance_scores = dict(entry.instance_scores)
@@ -1700,37 +1724,55 @@ class PromptOptimizerLearner(BaseLearner):
                 candidate.coverage_count = 0
                 candidate.is_on_frontier = candidate.text_hash in frontier_hashes
                 candidate.char_length = candidate.char_length or len(candidate.text)
-            self._save_candidate(candidate)
+            # Only a candidate whose frontier state moved needs its row written
+            # again. A start re-derives all of them, and writing each would take
+            # the write lock for nothing on every start.
+            if _frontier_state(candidate) != stored:
+                self._save_candidate(candidate)
 
         section_name, provider = key.split("::", 1)
-        try:
-            self.db.execute(
-                f"DELETE FROM {Tables.AGENT_PROMPT_PARETO_INSTANCE} "
-                f"WHERE section_name = ? AND provider = ?",
-                (section_name, provider),
-            )
-            for instance_id, (
+        by_hash = {candidate.text_hash: candidate for candidate in candidates}
+        wanted = {
+            instance_id: (
                 best_hash,
                 best_score,
-            ) in frontier.get_instance_winners().items():
-                winner = next((c for c in candidates if c.text_hash == best_hash), None)
-                sample_count = winner.sample_count if winner is not None else 0
-                self.db.execute(
-                    f"INSERT OR REPLACE INTO {Tables.AGENT_PROMPT_PARETO_INSTANCE} "
-                    f"(section_name, provider, instance_id, best_candidate_hash, best_score, sample_count) "
-                    f"VALUES (?, ?, ?, ?, ?, ?)",
-                    (
-                        section_name,
-                        provider,
-                        instance_id,
-                        best_hash,
-                        best_score,
-                        sample_count,
-                    ),
+                by_hash[best_hash].sample_count if best_hash in by_hash else 0,
+            )
+            for instance_id, (best_hash, best_score) in frontier.get_instance_winners().items()
+        }
+        table = Tables.AGENT_PROMPT_PARETO_INSTANCE
+        # For the same reason as the candidates above: only recorded winners
+        # that differ are written.
+        try:
+            stored = {
+                row[0]: (row[1], row[2], row[3])
+                for row in self.db.execute(
+                    f"SELECT instance_id, best_candidate_hash, best_score, sample_count "
+                    f"FROM {table} WHERE section_name = ? AND provider = ?",
+                    (section_name, provider),
                 )
-            self.db.commit()
-        except Exception as e:
-            logger.debug("Failed to persist Pareto instance state for %s: %s", key, e)
+            }
+        except Exception as error:
+            # A start reads these before it writes them; a failed read is not a failed start.
+            logger.debug("Could not read Pareto instance state for %s: %s", key, error)
+            return
+        if stored == wanted:
+            return
+
+        def statements() -> None:
+            self.db.execute(
+                f"DELETE FROM {table} WHERE section_name = ? AND provider = ?",
+                (section_name, provider),
+            )
+            for instance_id, (best_hash, best_score, sample_count) in wanted.items():
+                self.db.execute(
+                    f"INSERT OR REPLACE INTO {table} "
+                    "(section_name, provider, instance_id, best_candidate_hash, "
+                    "best_score, sample_count) VALUES (?, ?, ?, ?, ?, ?)",
+                    (section_name, provider, instance_id, best_hash, best_score, sample_count),
+                )
+
+        write_as_one_unit(self.db, statements, f"instance winners for {key}")
 
     def _attempt_pareto_merge_candidate(
         self,
@@ -1784,7 +1826,10 @@ class PromptOptimizerLearner(BaseLearner):
             requires_benchmark=self._requires_benchmark_for_candidate(strategies),
         )
 
+        # Stored here: it already carries its frontier scores, so the sync below
+        # would find nothing changed and never write it.
         self._candidates.setdefault(key, []).append(candidate)
+        self._save_candidate(candidate)
         frontier.add_candidate(
             text_hash=merged_entry.text_hash,
             text=merged_entry.text,
@@ -2232,8 +2277,9 @@ class PromptOptimizerLearner(BaseLearner):
     ) -> List[ExecutionTrace]:
         """Merge multiple trace lists, deduplicating by session_id.
 
-        When the same session_id appears in multiple sources, the
-        version with more tool_call_details wins (richer data).
+        When the same session_id appears in multiple sources, the version with
+        more tool_call_details wins (richer data) and carries the larger token
+        usage.
         """
         return merge_traces(*trace_lists)
 

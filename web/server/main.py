@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import inspect
 import logging
 import asyncio
 import uuid
@@ -9,7 +10,8 @@ import tempfile
 import time
 import os
 from datetime import datetime, timezone
-from typing import AsyncIterator, Callable, Dict, Any, Optional, Tuple
+from typing import AsyncIterator, Callable, Coroutine, Dict, Any, Optional, Tuple
+from anyio import CancelScope
 from pydantic import BaseModel
 from fastapi import (
     Depends,
@@ -25,13 +27,20 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from victor.config.settings import load_settings
+from victor.core.async_utils import aclosing_if_supported
 from victor.framework.client import VictorClient
 from victor.framework.session_config import SessionConfig
+from victor.integrations.api.chat_sse_response import ChatSSEResponse
 from web.server.session_store import (
     InMemorySessionStore,
+    PrincipalSessionLimitReached,
     SessionLimitReached,
+    SessionReservation,
+    SessionReservationInvalid,
+    SessionScope,
     SessionStore,
     WebSession,
+    legacy_web_scope,
     set_session_store,
 )
 
@@ -111,7 +120,7 @@ CLEANUP_INTERVAL = 300  # 5 minutes
 MESSAGE_TIMEOUT = 300  # 5 minutes for receive timeout
 
 # Track background tasks for graceful shutdown
-_background_tasks = []
+_background_tasks: list[asyncio.Task[None]] = []
 
 
 def _get_bearer_token(raw_header: Optional[str]) -> Optional[str]:
@@ -368,27 +377,52 @@ async def render_d2(
     return Response(content=svg, media_type="image/svg+xml")
 
 
+async def _finish_session_cleanup(cleanup: Coroutine[Any, Any, None]) -> None:
+    """Drain accepted session cleanup without forwarding requester cancellation."""
+    with CancelScope(shield=True):
+        task = asyncio.create_task(cleanup)
+        cancelled = None
+        while not task.done():
+            try:
+                await asyncio.wait((task,))
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        task.result()
+        if cancelled is not None:
+            raise cancelled
+
+
 async def _shutdown_session_agent(session: WebSession) -> None:
-    """Best-effort agent/provider teardown for a removed session."""
+    """Close the runtime through its public owner; keep the legacy adapter fallback."""
     try:
         agent = session.agent
+        close = getattr(agent, "close", None)
+        if inspect.iscoroutinefunction(close):
+            await close()
+            return
         if hasattr(agent, "shutdown"):
             await agent.shutdown()
         if hasattr(agent, "provider"):
             await agent.provider.close()
-    except Exception as e:
-        logger.warning(f"Error shutting down agent for session {session.session_id}: {e}")
+    except Exception:
+        logger.warning("Failed to close removed web session %s", session.session_id, exc_info=True)
 
 
-async def heartbeat_loop(websocket: WebSocket, session_id: str) -> None:
+async def _close_removed_sessions(sessions: list[WebSession]) -> None:
+    for session in sessions:
+        await _shutdown_session_agent(session)
+
+
+async def heartbeat_loop(websocket: WebSocket, store: SessionStore, scope: SessionScope) -> None:
     """Send periodic ping messages to keep connection alive and detect dead connections."""
+    session_id = scope.session_id
     try:
         while True:
             await asyncio.sleep(HEARTBEAT_INTERVAL)
             try:
                 await websocket.send_text("[ping]")
                 # Update last activity on successful ping
-                await SESSION_STORE.touch(session_id)
+                await store.touch_scoped(scope)
             except Exception as e:
                 logger.warning(f"Heartbeat failed for session {session_id}: {e}")
                 break
@@ -399,6 +433,7 @@ async def heartbeat_loop(websocket: WebSocket, session_id: str) -> None:
 async def cleanup_idle_sessions() -> None:
     """Background task to clean up idle sessions to prevent memory leaks."""
     logger.info("Starting idle session cleanup task")
+    store = SESSION_STORE
     try:
         while True:
             try:
@@ -407,13 +442,11 @@ async def cleanup_idle_sessions() -> None:
                 # Removal (with token revocation) is atomic in the store; agent
                 # shutdown happens out here so a slow shutdown can't block
                 # connects/heartbeats the way the old inline lock did.
-                expired = await SESSION_STORE.pop_idle(SESSION_IDLE_TIMEOUT)
-                for session in expired:
-                    logger.info(f"Cleaning up idle session: {session.session_id}")
-                    await _shutdown_session_agent(session)
-
+                expired = await store.pop_idle(SESSION_IDLE_TIMEOUT)
                 if expired:
-                    logger.info(f"Cleaned up {len(expired)} idle sessions")
+                    # Once removed, only this batch owns the clients. Shutdown
+                    # must let the batch finish even if it cancels the sweeper.
+                    await _finish_session_cleanup(_close_removed_sessions(expired))
 
             except Exception as e:
                 logger.error(f"Error in cleanup task: {e}", exc_info=True)
@@ -432,26 +465,20 @@ async def startup_event() -> None:
     logger.info("Server started successfully with background tasks tracked")
 
 
+async def _stop_web_sessions(store: SessionStore) -> None:
+    tasks = tuple(_background_tasks)
+    _background_tasks.clear()
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    await _close_removed_sessions(await store.pop_all())
+
+
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
-    """Clean up background tasks and sessions on server shutdown."""
-    logger.info("Shutting down background tasks...")
-
-    # Cancel all background tasks gracefully
-    for task in _background_tasks:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-    # Clean up all active sessions (state cleared atomically; agents shut down
-    # outside the store's critical section).
-    for session in await SESSION_STORE.pop_all():
-        await _shutdown_session_agent(session)
-        logger.info(f"Closed session {session.session_id} during shutdown")
-
-    logger.info("Shutdown complete - all tasks and sessions cleaned up")
+    """Stop sweeping, drain removed sessions, then retire the remaining clients."""
+    await _finish_session_cleanup(_stop_web_sessions(SESSION_STORE))
 
 
 @app.get("/health")
@@ -459,7 +486,7 @@ async def health_check(_: None = Depends(_require_api_key)) -> dict[str, Any]:
     """Health check endpoint."""
     return {
         "status": "healthy",
-        "active_sessions": await SESSION_STORE.count(),
+        "active_sessions": await SESSION_STORE.active_count(),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -469,23 +496,63 @@ async def issue_session_token(
     payload: SessionTokenRequest, _: None = Depends(_require_api_key)
 ) -> Dict[str, str]:
     """Issue a signed session token for WebSocket reuse."""
-    # Enforce session cap early (advisory; add() is the authoritative gate)
-    if not payload.session_id and not await SESSION_STORE.has_capacity():
-        raise HTTPException(status_code=429, detail="Session limit reached")
-
-    # Re-issue token for an existing session
-    if payload.session_id:
-        if not await SESSION_STORE.contains(payload.session_id):
+    store = SESSION_STORE
+    session_id = payload.session_id
+    if session_id:
+        if not await store.contains_scoped(legacy_web_scope(session_id)):
             raise HTTPException(status_code=404, detail="Session not found")
-        token = _issue_session_token(payload.session_id)
-        await SESSION_STORE.bind_token(token, payload.session_id)
-        return {"session_token": token, "session_id": payload.session_id}
+    else:
+        # Advisory only: a provisional token does not reserve a slot or start a client.
+        if not await store.has_capacity():
+            raise HTTPException(status_code=429, detail="Session limit reached")
+        session_id = str(uuid.uuid4())
+    # Legacy tokens are validated by their wire envelope at reconnect, not by
+    # a bare-ID index. Only an exact stored scope can authorize session reuse.
+    return {"session_token": _issue_session_token(session_id), "session_id": session_id}
 
-    # New logical session (agent will be created on first WS connect)
-    session_id = str(uuid.uuid4())
-    token = _issue_session_token(session_id)
-    await SESSION_STORE.bind_token(token, session_id)
-    return {"session_token": token, "session_id": session_id}
+
+async def _send_session_token(websocket: WebSocket, token: str) -> None:
+    # Both forms are part of the legacy WebSocket handshake.
+    await websocket.send_text(f"[session] {token}")
+    await websocket.send_json({"type": "session", "token": token})
+
+
+async def _discard_unadmitted_client(
+    store: SessionStore, reservation: SessionReservation, agent: Optional[VictorClient]
+) -> None:
+    try:
+        if agent is not None:
+            await agent.close()
+    except Exception:
+        logger.warning("Failed to close an unadmitted chat client", exc_info=True)
+    finally:
+        await store.discard_reservation(reservation)
+
+
+async def _open_web_session(
+    store: SessionStore, websocket: Optional[WebSocket] = None
+) -> WebSession:
+    reservation = await store.reserve_legacy_session()
+    agent = None
+    adopted = False
+    try:
+        token = None
+        if websocket is not None:
+            token = _issue_session_token(reservation.scope.session_id)
+            await _send_session_token(websocket, token)
+        agent = VictorClient(SessionConfig())
+        await agent.initialize()
+        if websocket is not None:
+            await agent.start_embedding_preload()
+        session = await store.complete_initialization(
+            reservation, agent, connect=True, session_token=token
+        )
+        adopted = True
+        return session
+    finally:
+        if not adopted:
+            # Keep the capacity slot through close, including on request cancellation.
+            await _finish_session_cleanup(_discard_unadmitted_client(store, reservation, agent))
 
 
 class ChatStreamRequest(BaseModel):
@@ -508,43 +575,34 @@ async def chat_stream(
     """
     from victor.framework.wire_events import stream_sse
 
-    session = None
+    store = SESSION_STORE
     if payload.session_id:
-        session = await SESSION_STORE.acquire_connection(payload.session_id)
+        session = await store.acquire_scoped_connection(legacy_web_scope(payload.session_id))
         if session is None:
             raise HTTPException(status_code=404, detail="Session not found")
-        agent = session.agent
-        session_id = payload.session_id
     else:
-        if not await SESSION_STORE.has_capacity():
-            raise HTTPException(status_code=429, detail="Session limit reached")
-        agent = VictorClient(SessionConfig())
-        await agent.initialize()
-        session_id = str(uuid.uuid4())
         try:
-            session, created = await SESSION_STORE.add(
-                WebSession(session_id=session_id, agent=agent, connection_count=1)
-            )
-            if not created:
-                await _shutdown_session_agent(WebSession(session_id=session_id, agent=agent))
-                agent = session.agent
-                await SESSION_STORE.acquire_connection(session_id)
-        except SessionLimitReached as exc:
-            await _shutdown_session_agent(WebSession(session_id=session_id, agent=agent))
+            session = await _open_web_session(store)
+        except (SessionLimitReached, PrincipalSessionLimitReached) as exc:
             raise HTTPException(status_code=429, detail="Session limit reached") from exc
+        except SessionReservationInvalid as exc:
+            raise HTTPException(status_code=503, detail="Session no longer available") from exc
+    agent = session.agent
+    scope = legacy_web_scope(session.session_id)
 
     async def event_source() -> AsyncIterator[str]:
-        try:
-            async for frame in stream_sse(agent, payload.message):
+        async with aclosing_if_supported(stream_sse(agent, payload.message)) as frames:
+            async for frame in frames:
                 yield frame
-            await SESSION_STORE.touch(session_id)
-        finally:
-            await SESSION_STORE.release_connection(session_id)
+        await store.touch_scoped(scope)
 
-    return StreamingResponse(
+    async def release_connection() -> None:
+        await store.release_scoped_connection(scope)
+
+    return ChatSSEResponse(
         event_source(),
-        media_type="text/event-stream",
-        headers={"X-Session-Id": session_id, "Cache-Control": "no-cache"},
+        headers={"X-Session-Id": scope.session_id, "Cache-Control": "no-cache"},
+        on_close=release_connection,
     )
 
 
@@ -570,7 +628,7 @@ async def get_session_metrics(
     metrics without touching the websocket. Reads the framework telemetry
     port (``VictorClient.get_session_metrics``) — never agent internals.
     """
-    session = await SESSION_STORE.get(session_id)
+    session = await SESSION_STORE.get_scoped(legacy_web_scope(session_id))
     if session is None:
         raise HTTPException(status_code=404, detail="Session not found")
 
@@ -622,13 +680,101 @@ async def rl_stats(_: None = Depends(_require_api_key)) -> Dict[str, Any]:
     return {"success": True, "stats": {}}
 
 
+async def _stream_websocket_turn(
+    websocket: WebSocket, agent: VictorClient, message: str, read_ahead: asyncio.Task[str]
+) -> None:
+    """Own the turn until close; a pending receive can signal a quiet disconnect.
+
+    A received message remains in read_ahead for the next loop iteration.
+    Endpoint cancellation or disconnect during a pull cancels that pull once;
+    the iterator owns any internal unwinding in __anext__().
+    """
+
+    closing_iterator = False
+    abandoning = False
+
+    def require_connected_peer() -> None:
+        if read_ahead.done() and not read_ahead.cancelled():
+            # A queued message or another receive error belongs to the next turn.
+            error = read_ahead.exception()
+            if isinstance(error, WebSocketDisconnect):
+                raise error
+
+    async def send_text(text: str) -> None:
+        # The reader may have completed before the supervising task is rescheduled.
+        require_connected_peer()
+        try:
+            await websocket.send_text(text)
+        except OSError as exc:
+            # Some ASGI stacks report the dead peer directly as a send error.
+            raise WebSocketDisconnect(code=1006) from exc
+
+    async def send_turn() -> None:
+        nonlocal closing_iterator
+        disconnected = None
+        try:
+            async with aclosing_if_supported(agent.stream_chat(message)) as chunks:
+                try:
+                    async for chunk in chunks:
+                        if abandoning:
+                            break
+                        if chunk.content:
+                            try:
+                                await send_text(chunk.content)
+                            except WebSocketDisconnect as exc:
+                                disconnected = exc
+                                break
+                finally:
+                    # Announce the explicit close before the first await in aclose().
+                    closing_iterator = True
+        except Exception:
+            if disconnected is None:
+                raise
+            logger.exception("WebSocket iterator cleanup failed after peer disconnect")
+        finally:
+            closing_iterator = False
+        if disconnected is not None:
+            raise disconnected
+
+    # As with SSE, give the sender a single cancellation outside AnyIO level
+    # cancellation so pending model work and iterator finalizers can unwind.
+    sender = asyncio.create_task(send_turn())
+    try:
+        done, _ = await asyncio.wait((sender, read_ahead), return_when=asyncio.FIRST_COMPLETED)
+        require_connected_peer()
+        if sender not in done:
+            await asyncio.wait((sender,))
+    except (asyncio.CancelledError, WebSocketDisconnect):
+        abandoning = True
+        if not sender.done() and not closing_iterator:
+            sender.cancel()
+        with CancelScope(shield=True):
+            while not sender.done():
+                try:
+                    await asyncio.wait((sender,))
+                except asyncio.CancelledError:
+                    # Repeated host cancellation cannot interrupt the owned drain.
+                    continue
+        if not sender.cancelled():
+            try:
+                sender.result()
+            except WebSocketDisconnect:
+                pass
+            except Exception:
+                logger.exception("WebSocket turn failed during cancellation cleanup")
+        raise
+    sender.result()
+    # The endpoint must observe completion without cancellation before sending EOF.
+    await send_text("")
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
     """Enhanced WebSocket endpoint with heartbeat, timeout, and error handling."""
-    session_id = None
-    session_token: Optional[str] = None
+    scope = None
     heartbeat_task = None
-    session_initialized = False  # Track if we successfully initialized session
+    read_ahead: asyncio.Task[str] | None = None
+    store = SESSION_STORE
 
     try:
         # API key validation (FastAPI deps not available for websockets)
@@ -647,91 +793,44 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         incoming_token = websocket.query_params.get("session_token")
         parsed = _parse_session_token(incoming_token) if incoming_token else None
 
-        if parsed:
-            candidate_session_id, _issued = parsed
-            if await SESSION_STORE.contains(candidate_session_id):
-                session_id = candidate_session_id
-                session_token = incoming_token
-
-        if not session_id:
-            # Enforce max sessions before creating a new one (advisory pre-check;
-            # SESSION_STORE.add() enforces the cap atomically below)
-            if not await SESSION_STORE.has_capacity():
+        requested_scope = legacy_web_scope(parsed[0]) if parsed else None
+        session = (
+            await store.acquire_scoped_connection(requested_scope) if requested_scope else None
+        )
+        if session is not None:
+            scope = requested_scope
+            if incoming_token:
+                await _send_session_token(websocket, incoming_token)
+        else:
+            try:
+                session = await _open_web_session(store, websocket)
+                scope = legacy_web_scope(session.session_id)
+            except (SessionLimitReached, PrincipalSessionLimitReached):
                 await websocket.send_text("[error] Session limit reached, try later.")
                 await websocket.close(code=1013, reason="Session limit reached")
                 return
-            session_id = str(uuid.uuid4())
-            session_token = _issue_session_token(session_id)
-
-        try:
-            # Send session token as both legacy text and JSON for client compatibility
-            if session_token:
-                await websocket.send_text(f"[session] {session_token}")
-                await websocket.send_json({"type": "session", "token": session_token})
-        except WebSocketDisconnect:
-            logger.info("WebSocket disconnected before session handshake.")
-            return
-
-        # Create or retrieve the session. Agent construction happens OUTSIDE
-        # the store's critical section — a cold VictorClient.initialize() must
-        # never block other connects or heartbeats (the old inline lock did).
-        session = await SESSION_STORE.acquire_connection(session_id)
-        if session is not None:
-            agent = session.agent
-            session_token = session.session_token or session_token
-            logger.info(
-                f"Reusing existing agent for session {session_id} "
-                f"(connection #{session.connection_count})"
-            )
-            session_initialized = True
-        else:
-            try:
-                agent = VictorClient(SessionConfig())
-                await agent.initialize()
-
-                # Trigger background embedding preload so first user turn
-                # does not pay the warm-up cost.
-                await agent.start_embedding_preload()
-
-                session, created = await SESSION_STORE.add(
-                    WebSession(
-                        session_id=session_id,
-                        agent=agent,
-                        session_token=session_token,
-                        connection_count=1,
-                    )
-                )
-                if not created:
-                    # A concurrent connect for the same session won the race —
-                    # use its agent and discard our duplicate.
-                    await _shutdown_session_agent(WebSession(session_id=session_id, agent=agent))
-                    agent = session.agent
-                    await SESSION_STORE.acquire_connection(session_id)
-                logger.info(
-                    f"Created new VictorClient for session {session_id} with preload started."
-                )
-                session_initialized = True
-            except SessionLimitReached:
-                await _shutdown_session_agent(WebSession(session_id=session_id, agent=agent))
-                await websocket.send_text("[error] Session limit reached, try later.")
-                await websocket.close(code=1013, reason="Session limit reached")
+            except WebSocketDisconnect:
                 return
             except Exception as e:
                 logger.error(f"Failed to create VictorClient: {e}", exc_info=True)
                 await websocket.send_text(f"[error] Could not initialize agent: {str(e)}")
                 await websocket.close(code=1011, reason="Agent initialization failed")
                 return
+        agent = session.agent
+        assert scope is not None
+        session_id = scope.session_id
 
         # Start heartbeat loop
-        heartbeat_task = asyncio.create_task(heartbeat_loop(websocket, session_id))
+        heartbeat_task = asyncio.create_task(heartbeat_loop(websocket, store, scope))
 
         # Main message loop with timeout
         while True:
             try:
                 # Receive message with timeout to prevent hanging
-                user_message = await asyncio.wait_for(
-                    websocket.receive_text(), timeout=MESSAGE_TIMEOUT
-                )
+                if read_ahead is None:
+                    read_ahead = asyncio.create_task(websocket.receive_text())
+                user_message = await asyncio.wait_for(read_ahead, timeout=MESSAGE_TIMEOUT)
+                read_ahead = None
 
                 logger.info(f"Session {session_id}: Received message")
 
@@ -743,7 +842,7 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     continue
 
                 # Update last activity
-                await SESSION_STORE.touch(session_id)
+                await store.touch_scoped(scope)
 
                 # Handle special commands
                 if user_message.strip() == "__reset_session__":
@@ -752,15 +851,13 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                     logger.info(f"Session {session_id}: Conversation reset")
                     continue
 
-                # Stream the agent's response back to the client
+                # Read one message ahead, but never dispatch it until this turn
+                # completes. No second receive starts while the slot is full.
+                read_ahead = asyncio.create_task(websocket.receive_text())
                 try:
-                    async for chunk in agent.stream_chat(user_message):
-                        if chunk.content:
-                            await websocket.send_text(chunk.content)
-
-                    # Send final empty chunk to signal completion
-                    await websocket.send_text("")
-
+                    await _stream_websocket_turn(websocket, agent, user_message, read_ahead)
+                except WebSocketDisconnect:
+                    raise
                 except Exception as e:
                     logger.error(
                         f"Session {session_id}: Error during agent response: {e}",
@@ -780,25 +877,26 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
                 break
 
     except WebSocketDisconnect:
-        logger.info(f"Session {session_id}: WebSocket connection disconnected.")
+        logger.info("WebSocket connection disconnected.")
     except Exception as e:
-        logger.error(f"Session {session_id}: Unexpected error in WebSocket: {e}", exc_info=True)
+        logger.exception("Unexpected error in WebSocket")
         try:
             await websocket.send_text(f"[error] Server error: {str(e)}")
         except (WebSocketDisconnect, RuntimeError) as send_error:
             logger.debug(f"Failed to send error message to client: {send_error}")
     finally:
-        # Cancel heartbeat task
-        if heartbeat_task and not heartbeat_task.done():
-            heartbeat_task.cancel()
-            try:
-                await heartbeat_task
-            except asyncio.CancelledError:
-                pass
+        background = tuple(task for task in (read_ahead, heartbeat_task) if task is not None)
+        try:
+            with CancelScope(shield=True):
+                for task in background:
+                    if not task.done():
+                        task.cancel()
+                if background:
+                    await asyncio.gather(*background, return_exceptions=True)
+        finally:
+            if scope is not None:
+                with CancelScope(shield=True):
+                    await store.release_scoped_connection(scope)
+                logger.debug(f"Session {scope.session_id}: Connection released")
 
-        # Update connection count (only if we successfully initialized)
-        if session_id and session_initialized:
-            await SESSION_STORE.release_connection(session_id)
-            logger.debug(f"Session {session_id}: Connection released")
-
-        logger.info(f"Session {session_id}: WebSocket connection closed and cleaned up.")
+        logger.info("WebSocket connection closed and cleaned up.")

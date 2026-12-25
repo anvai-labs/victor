@@ -1,5 +1,9 @@
 # Native Acceleration Strategy
 
+> **Exception, 2026-12-22.** [FEP-0052](https://github.com/anvai-labs/victor/blob/develop/feps/fep-0052-shared-rust-core.md) exempts the `victor-core` crate from the speed
+> thresholds and the permanent Python reference in this document. It is judged on matching behaviour
+> and footprint. All other native code follows the rules below.
+
 **Status:** Adopted engineering guidance; implementation investigations remain incremental
 
 **Last verified:** 2026-11-19 (FOU-C3 parity inventory; CCG identity, graph semantics and wheel matrix)

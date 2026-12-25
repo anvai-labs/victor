@@ -27,10 +27,12 @@ import asyncio
 import hashlib
 import logging
 import os
+import sys
 import threading
 import time
 from collections import OrderedDict
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional
 
 if TYPE_CHECKING:
     import numpy as np
@@ -83,6 +85,26 @@ except ImportError:
 # - Excellent for code search (trained on code-related tasks)
 # - CPU-optimized for consumer-grade hardware
 DEFAULT_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+
+
+@contextmanager
+def _no_progress_bars() -> Iterator[None]:
+    """Load weights without the progress bar transformers writes to stderr.
+
+    ``sys.stderr`` itself is left alone. It belongs to the whole process, and a load
+    in a worker thread runs beside a UI that swaps it as well: the two would restore
+    each other's stream, and what is written to stderr later would be lost.
+    """
+    # Imported by sentence-transformers; not worth an import of its own.
+    hub_logging = sys.modules.get("transformers.utils.logging")
+    if hub_logging is None or not hub_logging.is_progress_bar_enabled():
+        yield
+        return
+    hub_logging.disable_progress_bar()
+    try:
+        yield
+    finally:
+        hub_logging.enable_progress_bar()
 
 
 class EmbeddingService:
@@ -239,8 +261,6 @@ class EmbeddingService:
 
             import warnings
             import logging
-            from contextlib import redirect_stderr
-            from io import StringIO
 
             try:
                 from sentence_transformers import SentenceTransformer
@@ -278,9 +298,7 @@ class EmbeddingService:
                         f"[EmbeddingService] Loading model: {self.model_name} "
                         f"(device={self.device or 'auto'}, attempt={attempt + 1})"
                     )
-                    # Suppress stderr to hide the BERT LOAD REPORT (C++ library).
-                    stderr_capture = StringIO()
-                    with redirect_stderr(stderr_capture):
+                    with _no_progress_bars():
                         model = SentenceTransformer(
                             self.model_name,
                             device=self.device,
@@ -413,6 +431,27 @@ class EmbeddingService:
         """
         self._ensure_model_loaded()
         return self._dimension or 384
+
+    @property
+    def known_dimension(self) -> Optional[int]:
+        """The width of the model's vectors, when the model is loaded in this process.
+
+        Unlike :attr:`dimension`, this loads nothing. Loading the model takes seconds,
+        so a start that only checks what it remembers against the model asks this
+        instead and leaves the load to :meth:`warm_up` or to the first text embedded.
+        """
+        return self._dimension
+
+    def warm_up(self) -> None:
+        """Load the model ahead of the first text. Call it from a worker thread.
+
+        A synchronous search loads the model on its caller's thread, which in a chat
+        is the event loop's. A failure is left for that search to meet and report.
+        """
+        try:
+            self._ensure_model_loaded()
+        except Exception as exc:
+            logger.debug("[EmbeddingService] Loading the model ahead of use failed: %s", exc)
 
     @property
     def is_loaded(self) -> bool:

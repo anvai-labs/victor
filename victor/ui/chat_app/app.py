@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import aclosing
+from dataclasses import replace
 import logging
 import os
 
@@ -35,6 +36,7 @@ import chainlit as cl
 from chainlit.input_widget import Select, Switch, TextInput
 
 from victor.framework.client import VictorClient
+from victor.framework.runtime_discovery import CANONICAL_AGENT_MODES
 from victor.framework.session_config import SessionConfig
 from victor.ui.chat_app.approval import chainlit_approval_handler
 from victor.ui.chat_app.event_mapping import (
@@ -45,6 +47,7 @@ from victor.ui.chat_app.event_mapping import (
     provider_switch_hint,
 )
 from victor.ui.chat_app.remote_client import RemoteChatClient
+from victor.ui.rendering.live_replies import live_reply_options, same_text
 from victor.ui.rendering.markdown_presenters import (
     image_artifact_placeholder,
     tool_call_summary,
@@ -130,14 +133,11 @@ def _session_config(
 
     Tool approval gating is coupled to the toggle: when off, ``ask_on_tools`` is emptied so no
     tool prompts fire. Empty provider/model/profile fall back to the active defaults.
-    ``mode`` selects agent behavior ('build' | 'plan' | 'explore') and is applied to
-    the runtime by :func:`_apply_agent_mode` when the client is built; UX-02
+    ``mode`` selects agent behavior and is bound by the embedded VictorClient; UX-02
     explicit mode controls. ``show_reasoning`` defaults ON to preserve the
     always-render reasoning behavior and gates the THINKING render in
-    :func:`_run_turn`. (A "structured planning" switch is deliberately absent:
-    ``SessionConfig.planning_enabled`` has no consumer on the streaming chat
-    path — the CLI session runner owns it — and a config knob nobody reads is
-    control theater.)
+    :func:`_run_turn`. Agent mode controls tool permissions independently of
+    the structured planner; this UI leaves planner selection at its default.
     """
     if not isinstance(approval, bool):
         raise ValueError("Tool approval must be a boolean")
@@ -145,7 +145,7 @@ def _session_config(
         # Remote mode has no mid-stream approval channel yet; never half-arm it.
         approval = False
     normalized_mode = (mode or "").strip().lower() or None
-    if normalized_mode not in (None, "build", "plan", "explore"):
+    if normalized_mode is not None and normalized_mode not in CANONICAL_AGENT_MODES:
         raise ValueError(f"Unknown mode: {mode!r}")
     if normalized_mode == "build":
         # 'build' IS the default behavior: an explicit 'build' from the panel
@@ -181,47 +181,21 @@ def _current_config() -> SessionConfig:
     return config
 
 
-def _apply_agent_mode(mode: str | None) -> None:
-    """Switch the process agent mode to match the panel selection.
-
-    UX-02 mode controls: ``SessionConfig.mode`` has no runtime reader — the
-    canonical seam is the mode-controller switch the CLI session runner drives
-    (``FrameworkSessionRunner.apply_agent_mode``). 'build' normalizes to None
-    inside the config (equality round-trip), so switch on the EFFECTIVE mode:
-    reverting the panel to 'build' must switch the controller back. A switch
-    failure degrades loudly to the log, never aborts client construction
-    (mirrors the CLI's warn-and-continue). Like the CLI, the controller is
-    process-global: concurrent browser sessions in one process would share it
-    (accepted for the single-user loopback deployment UX-02 qualifies).
-    """
-    effective = (mode or "build").strip().lower()
-    try:
-        from victor.core.mode_controller import AgentMode, get_mode_controller
-
-        controller = get_mode_controller()
-        if getattr(controller, "current_mode", None) == effective:
-            return
-        controller.switch_mode(AgentMode(effective))
-    except Exception:
-        logger.warning("agent mode switch to %r failed; staying in current mode", effective)
-
-
 def _configured_client(config: SessionConfig) -> VictorClient | RemoteChatClient:
     """Apply the same approval handler to initial and replacement clients.
 
     Remote mode (``VICTOR_UI_REMOTE_URL``) builds the HTTP transport instead and
     cannot host in-process approval prompts, so risky-tool approval is disabled for
     the session (VAS-14 "remote mode uses API"; the durable FEP-0029 flow is the
-    follow-up that restores approvals remotely). Mode is applied only on the
-    embedded branch — remote mode has no server-side mode channel yet, the same
-    accepted no-op class as the approval toggle there.
+    follow-up that restores approvals remotely). Reject remote restrictions that
+    the transport cannot currently enforce.
     """
     remote_url = (os.environ.get("VICTOR_UI_REMOTE_URL") or "").strip()
     if remote_url:
-        client = RemoteChatClient(remote_url, os.environ.get("VICTOR_UI_REMOTE_API_KEY") or None)
-        return client
-    _apply_agent_mode(config.mode)
-    client = VictorClient(config)
+        if config.mode not in (None, "build"):
+            raise ValueError("The remote transport does not enforce agent modes")
+        return RemoteChatClient(remote_url, os.environ.get("VICTOR_UI_REMOTE_API_KEY") or None)
+    client = VictorClient(config if config.mode else replace(config, mode="build"))
     client.set_approval_handler(chainlit_approval_handler)
     return client
 
@@ -240,23 +214,32 @@ def _require_open_session() -> None:
         raise RuntimeError("Chat session is closed. Start a new conversation.")
 
 
+async def _cancel_and_drain_turn(task: asyncio.Task[None]) -> None:
+    """Request cancellation once and await cleanup without forwarding waiter cancellation."""
+    if not task.done():
+        if not task.cancelling():
+            task.cancel()
+        await asyncio.wait((task,))
+    if not task.cancelled():
+        try:
+            task.result()
+        except Exception:
+            logger.debug("active turn failed while draining", exc_info=True)
+
+
+def _retire_turn(task: asyncio.Task[None]) -> None:
+    if task.done() and cl.user_session.get(_TASK_KEY) is task:
+        cl.user_session.set(_TASK_KEY, None)
+
+
 async def _drain_active_turn() -> None:
     """Close the active turn before replacing or disposing its client."""
     task = cl.user_session.get(_TASK_KEY)
-    if task is None or task.done():
-        return
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        caller = asyncio.current_task()
-        if caller is not None and caller.cancelling():
-            raise
-    except Exception:
-        logger.debug("active turn failed while draining", exc_info=True)
-    finally:
-        if cl.user_session.get(_TASK_KEY) is task:
-            cl.user_session.set(_TASK_KEY, None)
+    if task is not None:
+        try:
+            await _cancel_and_drain_turn(task)
+        finally:
+            _retire_turn(task)
 
 
 def _profile_names() -> list[str]:
@@ -324,7 +307,11 @@ async def _send_settings(client: VictorClient) -> None:
             Select(
                 id="mode",
                 label="Agent mode",
-                values=["build", "plan", "explore"],
+                values=(
+                    ["build"]
+                    if os.environ.get("VICTOR_UI_REMOTE_URL", "").strip()
+                    else list(CANONICAL_AGENT_MODES)
+                ),
                 initial_value=config.mode or "build",
             ),
             Switch(
@@ -498,9 +485,9 @@ async def on_message(message: cl.Message) -> None:
 async def _start_turn(content: str) -> None:
     """Run one turn owned by Chainlit's native cancellable message task.
 
-    Chainlit's native Stop cancels this message task and its child turn. The UI closes
-    its client iterator in the owning task; downstream runtime/provider cancellation
-    is a separate lifecycle contract.
+    Chainlit's native Stop cancels this message task. Stop and disconnect share
+    explicit cancellation of the child so neither interrupts its stream cleanup.
+    Downstream provider cancellation is a separate lifecycle contract.
     """
     async with _session_lock():
         _require_open_session()
@@ -514,27 +501,15 @@ async def _start_turn(content: str) -> None:
         task = asyncio.create_task(_run_turn(client, content))
         cl.user_session.set(_TASK_KEY, task)
     try:
-        await task
+        await asyncio.shield(task)
     except asyncio.CancelledError:
-        # Today the child is this task's _fut_waiter, so cancellation reaches
-        # it via await — pinned by test_native_stop_cancels_and_drains_the_turn.
-        # Cancel explicitly anyway: if a future Chainlit cancels a surrounding
-        # context instead of this task, a detached _run_turn would keep
-        # streaming while the session slot clears and a second turn could
-        # interleave in the same transcript.
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            logger.debug("turn task failed while being cancelled", exc_info=True)
-        await cl.Message(content="⏹ _Turn stopped._").send()
+        await _cancel_and_drain_turn(task)
+        if cl.user_session.get(_TASK_KEY) is task and not cl.user_session.get(_CLOSED_KEY, False):
+            await cl.Message(content="⏹ _Turn stopped._").send()
     except Exception:  # _run_turn renders its own recovery card; this is a backstop
         logger.debug("turn task raised after handling", exc_info=True)
     finally:
-        if cl.user_session.get(_TASK_KEY) is task:
-            cl.user_session.set(_TASK_KEY, None)
+        _retire_turn(task)
 
 
 @cl.action_callback("retry_turn")
@@ -605,6 +580,7 @@ async def _run_turn(client: VictorClient, content: str) -> None:
     reasoning_step: cl.Step | None = None
     reasoning_text = ""
     last_error_text: str | None = None
+    live_text = ""  # what is on screen of a reply that is still being written
 
     async def _finalize_text() -> None:
         nonlocal current_msg
@@ -613,6 +589,22 @@ async def _run_turn(client: VictorClient, content: str) -> None:
                 await current_msg.update()
             except Exception:
                 logger.debug("text segment finalize failed", exc_info=True)
+            current_msg = None
+
+    async def _finish_live_reply(shown: str, final: str) -> None:
+        """Put the finished reply in the place of what was shown of it."""
+        nonlocal current_msg
+        if same_text(shown, final):
+            return
+        if not shown or current_msg is None:
+            await _clear_thinking()
+            await _emit_text(final)
+            return
+        current_msg.content = current_msg.content.removesuffix(shown) + final
+        if current_msg.content:
+            await current_msg.update()
+        else:
+            await current_msg.remove()
             current_msg = None
 
     async def _close_tool_group() -> None:
@@ -646,13 +638,22 @@ async def _run_turn(client: VictorClient, content: str) -> None:
     # Both feed the same RenderAction contract, so every branch below is shared.
     mapper = map_wire_event if getattr(client, "is_remote", False) else map_event
     try:
-        async with aclosing(client.stream(content)) as stream:
+        options = live_reply_options(client.stream)
+        async with aclosing(client.stream(content, **options)) as stream:
             async for event in stream:
                 action = mapper(event)
 
                 if action.kind is RenderKind.TOKEN:
                     await _clear_thinking()
                     await _emit_text(action.text)
+                    live_text += action.text
+
+                elif action.kind is RenderKind.REPLY_START:
+                    live_text = ""
+
+                elif action.kind is RenderKind.REPLY_END:
+                    await _finish_live_reply(live_text, action.text)
+                    live_text = ""
 
                 elif action.kind is RenderKind.THINKING:
                     await _clear_thinking()

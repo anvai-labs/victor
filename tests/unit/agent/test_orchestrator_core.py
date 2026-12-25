@@ -186,31 +186,33 @@ class TestEmbeddingPreload:
 
     @pytest.mark.asyncio
     async def test_preload_embeddings_success(self, orchestrator):
-        """Test _preload_embeddings initializes embeddings (covers lines 342-347)."""
-        mock_selector = MagicMock()
-        mock_selector.initialize_tool_embeddings = AsyncMock()
-        orchestrator.semantic_selector = mock_selector
-        orchestrator.tool_selector = MagicMock()
-        orchestrator.tool_selector._embeddings_initialized = False
+        """The real tool selector owns whether the index initialized successfully."""
+        from victor.agent.tool_selection.selector import ToolSelector
+
+        semantic = MagicMock(embedding_provider="fixture")
+        semantic.initialize_tool_embeddings = AsyncMock()
+        orchestrator.semantic_selector = semantic
+        orchestrator.tool_selector = ToolSelector(orchestrator.tools, semantic_selector=semantic)
 
         await orchestrator._preload_embeddings()
 
-        mock_selector.initialize_tool_embeddings.assert_called_once()
+        semantic.initialize_tool_embeddings.assert_awaited_once_with(orchestrator.tools)
         assert orchestrator.tool_selector._embeddings_initialized is True
 
     @pytest.mark.asyncio
     async def test_preload_embeddings_failure(self, orchestrator):
-        """Test _preload_embeddings handles exception (covers lines 348-352)."""
-        mock_selector = MagicMock()
-        mock_selector.initialize_tool_embeddings = AsyncMock(
-            side_effect=Exception("Embedding error")
-        )
-        orchestrator.semantic_selector = mock_selector
-        orchestrator.tool_selector = MagicMock()
-        orchestrator.tool_selector._embeddings_initialized = False
+        """A failed build does not raise or mark the retained selector initialized."""
+        from victor.agent.tool_selection.selector import ToolSelector
 
-        # Should not raise
+        semantic = MagicMock(embedding_provider="fixture")
+        semantic.initialize_tool_embeddings = AsyncMock(side_effect=RuntimeError("Embedding error"))
+        orchestrator.semantic_selector = semantic
+        orchestrator.tool_selector = ToolSelector(orchestrator.tools, semantic_selector=semantic)
+
         await orchestrator._preload_embeddings()
+
+        semantic.initialize_tool_embeddings.assert_awaited_once_with(orchestrator.tools)
+        assert orchestrator.tool_selector._embeddings_initialized is False
 
     def test_start_embedding_preload_no_semantic(self, orchestrator):
         """Test start_embedding_preload does nothing when semantic not enabled (covers line 361)."""
@@ -664,6 +666,24 @@ class TestCancellationSupport:
 
 class TestShutdown:
     """Tests for shutdown functionality."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("application_bus", [True, False], ids=["borrowed", "explicit"])
+    async def test_shutdown_disconnects_only_a_runtime_event_bus(
+        self, orchestrator, monkeypatch, application_bus
+    ):
+        from victor.observability import integration
+
+        bus = SimpleNamespace(disconnect=AsyncMock())
+        monkeypatch.setattr(integration, "get_observability_bus", lambda: bus)
+        orchestrator.set_observability(
+            integration.ObservabilityIntegration(event_bus=None if application_bus else bus)
+        )
+        await orchestrator.shutdown()
+        if application_bus:
+            bus.disconnect.assert_not_awaited()
+        else:
+            bus.disconnect.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_shutdown_basic(self, orchestrator):

@@ -81,7 +81,10 @@ from victor.core.provider_messages import CompletionResponse
 if TYPE_CHECKING:
     from victor.agent.services.protocols.chat_runtime import PlanningContextProtocol
     from victor.agent.planning.base import ExecutionPlan, PlanResult
-    from victor.agent.planning.team_execution import PlanningTeamExecutionAdapter
+    from victor.agent.planning.team_execution import (
+        CheckpointCallback,
+        PlanningTeamExecutionAdapter,
+    )
     from victor.ui.rendering.protocol import StreamRenderer
 
 logger = logging.getLogger(__name__)
@@ -550,7 +553,8 @@ class PlanningRuntimeService:
         config: Optional[PlanningConfig] = None,
         renderer: Optional["StreamRenderer"] = None,  # NEW: Inject renderer for consistent UI
         *,
-        direct_chat: Optional[Callable[[str], Awaitable[CompletionResponse]]] = None,
+        direct_chat: Optional[Callable[..., Awaitable[CompletionResponse]]] = None,
+        checkpoint_callback: Optional["CheckpointCallback"] = None,
     ):
         """Initialize the planning coordinator.
 
@@ -560,9 +564,12 @@ class PlanningRuntimeService:
             renderer: Optional renderer for consistent plan display (falls back to Rich console)
             direct_chat: Already-owned turn operation when composed by ChatService.
                 Standalone callers omit it to acquire the public chat boundary.
+            checkpoint_callback: Trusted decision source for plan checkpoints.
+                Without one the checkpoint fails closed, regardless of auto_approve.
         """
         self.orchestrator = orchestrator
         self._direct_chat_handler = direct_chat
+        self._checkpoint_callback = checkpoint_callback
         self.config = config or PlanningConfig()
         self.renderer = renderer  # NEW: Store renderer for consistent plan display
         self.active_plan: Optional[ReadableTaskPlan] = None
@@ -583,7 +590,7 @@ class PlanningRuntimeService:
         self,
         user_message: str,
         task_analysis: Optional[TaskAnalysis] = None,
-        mode: PlanningMode = PlanningMode.AUTO,
+        mode: PlanningMode | None = None,
     ) -> CompletionResponse:
         """Chat with automatic planning for complex tasks.
 
@@ -599,12 +606,10 @@ class PlanningRuntimeService:
         Returns:
             CompletionResponse from the model
         """
-        self._planning_mode = mode
-
-        # Step 1: Analyze if planning is needed
-        should_plan = self._should_use_planning(user_message, task_analysis)
-
-        if not should_plan or mode == PlanningMode.NEVER:
+        # A turn override must not change the cached coordinator's default.
+        mode = self._planning_mode if mode is None else PlanningMode(mode)
+        self.active_plan = None
+        if not self._should_use_planning(user_message, task_analysis, mode):
             logger.info("Using direct chat mode")
             return await self._direct_chat(user_message)
 
@@ -617,20 +622,27 @@ class PlanningRuntimeService:
             self.active_plan = plan
         except Exception as e:
             logger.error(f"Plan generation failed: {e}")
-            if self.config.fallback_on_planning_failure:
+            if mode is PlanningMode.AUTO and self.config.fallback_on_planning_failure:
                 logger.info("Falling back to direct chat")
                 return await self._direct_chat(user_message)
             raise
 
         # Step 3: Show plan and potentially wait for approval
-        user_approved = True
-        if self.config.show_plan_before_execution:
+        # Hiding the preview must never grant authority to execute.
+        user_approved = self.config.auto_approve
+        if self.config.show_plan_before_execution or not self.config.auto_approve:
             approval = await self._show_plan_to_user(plan)
             if not approval.proceed:
                 # User rejected the plan
                 logger.info("Plan rejected by user")
                 # Return a response explaining the plan was rejected
-                return await self._generate_plan_rejected_response(plan)
+                response = await self._generate_plan_rejected_response(plan)
+                response.metadata = {
+                    **(response.metadata or {}),
+                    "agentic_loop_success": False,
+                    "agentic_loop_error": "Plan execution was not approved.",
+                }
+                return response
             user_approved = approval.user_approved_execution
 
         # Step 4: Execute plan (only if approved)
@@ -672,6 +684,7 @@ class PlanningRuntimeService:
         self,
         user_message: str,
         task_analysis: Optional[TaskAnalysis] = None,
+        mode: PlanningMode | None = None,
     ) -> bool:
         """Determine if planning should be used for this task.
 
@@ -687,10 +700,10 @@ class PlanningRuntimeService:
         Returns:
             True if planning should be used
         """
-        if self._planning_mode == PlanningMode.ALWAYS:
+        mode = self._planning_mode if mode is None else mode
+        if mode is PlanningMode.ALWAYS:
             return True
-
-        if self._planning_mode == PlanningMode.NEVER:
+        if mode is PlanningMode.NEVER:
             return False
 
         from victor.agent.planning.intent import is_explicit_planning_request
@@ -920,109 +933,25 @@ class PlanningRuntimeService:
         Returns:
             Plan approval decision.
         """
-        # CRITICAL FIX: Use injected renderer for consistent display
-        if self.renderer:
-            return await self._show_plan_with_renderer(plan)
-        else:
+        renderer = self.renderer
+        if renderer is None:
             return await self._show_plan_with_console(plan)
-
-    async def _show_plan_with_renderer(self, plan: ReadableTaskPlan) -> PlanApprovalDecision:
-        """Display plan using injected renderer (consistent UI).
-
-        Args:
-            plan: Plan to display
-
-        Returns:
-            Plan approval decision.
-        """
-        from rich.table import Table
-
-        # Pause renderer to show plan
-        self.renderer.pause()
-
+        renderer.pause()
         try:
-            # Build plan table
-            table = Table(
-                title=f"\U0001f4cb {plan.name} ({plan.complexity.value})",
-                show_lines=False,
-            )
-            table.add_column("#", style="dim", width=3)
-            table.add_column("Type", style="cyan", width=12)
-            table.add_column("Description")
-            table.add_column("Tools", style="dim")
-
-            enriched_steps = plan._enrich_step_dicts(plan.steps)
-            for step in enriched_steps:
-                step_id, step_type, step_desc, step_tools_raw = self._unpack_step(step)
-                exec_type = str(step.get("exec", "") if isinstance(step, dict) else "")
-                if exec_type and exec_type not in step_type:
-                    step_type = f"{step_type}[{exec_type[:4]}.]"
-                step_tools = str(step_tools_raw) if step_tools_raw else ""
-                table.add_row(step_id, step_type, step_desc, step_tools)
-
-            # Get console from renderer (if available)
-            console = getattr(self.renderer, "console", None)
-            if console:
-                console.print(table)
-                if plan.duration:
-                    console.print(f"[dim]Estimated: {plan.duration}[/]")
-
-            # Save plan to disk
-            self._save_plan_to_disk(plan, console)
-
-            if not self._plan_requires_execution_approval(plan):
-                if console:
-                    console.print(
-                        "[dim green]Read-only exploration plan: continuing without approval.[/]"
-                    )
-                logger.info("Plan auto-continued without approval: read-only exploration")
-                return PlanApprovalDecision(
-                    proceed=True,
-                    user_approved_execution=False,
-                    reason="read_only_exploration",
-                    approval_state=ApprovalState.NOT_REQUIRED,
-                )
-
-            if self.config.auto_approve:
-                if console:
-                    console.print(
-                        "[dim green]Executing plan without a separate approval prompt.[/]"
-                    )
-                logger.info("Plan auto-approved for execution")
-                return PlanApprovalDecision(
-                    proceed=True,
-                    user_approved_execution=True,
-                    reason="config_auto_approve",
-                    approval_state=ApprovalState.APPROVED,
-                )
-
-            # Request approval only when explicitly configured.
-            if not self.config.auto_approve:
-                approved = await self._request_plan_approval(plan, console)
-                return PlanApprovalDecision(
-                    proceed=approved,
-                    user_approved_execution=approved,
-                    reason="user_prompt",
-                    approval_state=(ApprovalState.APPROVED if approved else ApprovalState.REJECTED),
-                )
-
+            return await self._show_plan_with_console(plan, getattr(renderer, "console", None))
         finally:
-            # Always resume renderer
-            self.renderer.resume()
+            renderer.resume()
 
-    async def _show_plan_with_console(self, plan: ReadableTaskPlan) -> PlanApprovalDecision:
-        """Fallback: Display plan using separate Rich console.
-
-        Args:
-            plan: Plan to display
-
-        Returns:
-            Plan approval decision.
-        """
+    async def _show_plan_with_console(
+        self, plan: ReadableTaskPlan, console: Any = None
+    ) -> PlanApprovalDecision:
+        """Use the same preview, persistence and decision path for every renderer."""
         from rich.console import Console
         from rich.table import Table
 
-        console = Console()
+        if console is None:
+            # Keep a console-less renderer's output channel free of Rich markup.
+            console = Console(stderr=self.renderer is not None)
 
         table = Table(
             title=f"\U0001f4cb {plan.name} ({plan.complexity.value})",
@@ -1047,9 +976,13 @@ class PlanningRuntimeService:
         if plan.duration:
             console.print(f"[dim]Estimated: {plan.duration}[/]")
 
-        # Save plan to disk
         self._save_plan_to_disk(plan, console)
+        return await self._decide_plan_approval(plan, console)
 
+    async def _decide_plan_approval(
+        self, plan: ReadableTaskPlan, console: Any
+    ) -> PlanApprovalDecision:
+        """Authorize the displayed plan independently of how it was presented."""
         if not self._plan_requires_execution_approval(plan):
             console.print("[dim green]Read-only exploration plan: continuing without approval.[/]")
             logger.info("Plan auto-continued without approval: read-only exploration")
@@ -1070,15 +1003,13 @@ class PlanningRuntimeService:
                 approval_state=ApprovalState.APPROVED,
             )
 
-        # Request approval only when explicitly configured.
-        if not self.config.auto_approve:
-            approved = await self._request_plan_approval(plan, console)
-            return PlanApprovalDecision(
-                proceed=approved,
-                user_approved_execution=approved,
-                reason="user_prompt",
-                approval_state=(ApprovalState.APPROVED if approved else ApprovalState.REJECTED),
-            )
+        approved = await self._request_plan_approval(plan, console)
+        return PlanApprovalDecision(
+            proceed=approved,
+            user_approved_execution=approved,
+            reason="user_prompt",
+            approval_state=ApprovalState.APPROVED if approved else ApprovalState.REJECTED,
+        )
 
     def _plan_requires_execution_approval(self, plan: ReadableTaskPlan) -> bool:
         """Return True when a displayed plan includes effectful execution."""
@@ -1228,8 +1159,8 @@ class PlanningRuntimeService:
         Default answer is YES so that pressing Enter (the natural "looks good,
         proceed" gesture) executes the plan rather than silently rejecting it.
 
-        Falls back to auto-approve when stdin is non-interactive (e.g. pipes,
-        EOF on Ctrl-D) so the agent never hangs in headless mode.
+        Explicit approval requires a live decision. Headless callers must
+        configure auto-approval separately; EOF is not consent.
 
         Args:
             plan: Plan to approve
@@ -1242,13 +1173,11 @@ class PlanningRuntimeService:
 
         console.print()
 
-        # Non-interactive stdin (pipe / redirect / headless): auto-approve and proceed.
-        if not sys.stdin.isatty():
-            console.print("[dim yellow]Non-interactive stdin: auto-approving plan[/]")
-            logger.info("Plan auto-approved (non-interactive stdin)")
-            return True
-
         try:
+            if not sys.stdin or not sys.stdin.isatty():
+                console.print("[yellow]Plan requires approval; no interactive stdin.[/]")
+                return False
+
             # Off-load blocking stdin read to a thread pool so the event loop
             # can continue processing (e.g. CLI keep-alive tasks, signal handlers).
             console.print(
@@ -1265,14 +1194,9 @@ class PlanningRuntimeService:
                 default=True,  # Enter = yes; matches user intent when asking to "plan then implement"
                 console=console,
             )
-        except EOFError:
-            # Ctrl-D or stdin closed: treat as implicit approval to avoid silent failure.
-            console.print("[dim yellow]stdin closed: auto-approving plan[/]")
-            logger.info("Plan auto-approved (stdin EOF)")
-            approved = True
         except Exception as exc:
-            logger.warning("Plan approval prompt failed (%s): auto-approving", exc)
-            approved = True
+            logger.warning("Plan approval unavailable (%s); refusing execution", exc)
+            return False
 
         if approved:
             console.print("[green]✓ Plan approved. Executing...[/]")
@@ -1353,17 +1277,31 @@ class PlanningRuntimeService:
         from victor.agent.planning.autonomous import AutonomousPlanner
         from victor.agent.planning.team_execution import PlanningTeamExecutionAdapter
 
-        team_adapter = PlanningTeamExecutionAdapter(self.orchestrator)
-        if team_adapter.should_use_team(plan):
-            return await self._execute_plan_via_team_adapter(plan, team_adapter)
+        team_adapter = PlanningTeamExecutionAdapter(
+            self.orchestrator,
+            approval_callback=self._checkpoint_callback,
+            member_concurrency_limit=self._effective_team_plan_concurrency(),
+        )
+        # Conversion may infer a checkpoint absent from the model's raw annotations.
+        # Reject invalid declarations outside the generation/direct-chat fallback path.
+        try:
+            execution_plan = plan.to_execution_plan()
+        except (TypeError, ValueError):
+            from victor.agent.planning.base import PlanResult
 
-        planner = AutonomousPlanner(self.orchestrator)
+            return PlanResult(
+                plan_id="",
+                success=False,
+                total_steps=len(plan.steps),
+                final_output="Invalid structured plan; no steps executed.",
+            )
+        if team_adapter.should_use_team(plan, execution_plan=execution_plan):
+            return await self._execute_plan_via_team_adapter(plan, team_adapter, execution_plan)
 
-        # Convert to execution plan
-        execution_plan = plan.to_execution_plan()
+        planner = AutonomousPlanner(self.orchestrator, step_chat=self._direct_chat_handler)
 
-        # If user explicitly approved the plan, auto-approve all steps
-        # Otherwise, use config setting (which defaults to False for safety)
+        # An approved plan skips duplicate step prompts in AutonomousPlanner.
+        # Tool-level policy checks remain the responsibility of the turn executor.
         auto_approve = user_approved or self.config.auto_approve
 
         progress_display = self._create_plan_progress_display(plan, execution_plan)
@@ -1439,6 +1377,7 @@ class PlanningRuntimeService:
         self,
         plan: ReadableTaskPlan,
         team_adapter: "PlanningTeamExecutionAdapter",
+        execution_plan: Optional["ExecutionPlan"] = None,
     ) -> "PlanResult":
         """Execute complex planned work through reusable team formations.
 
@@ -1450,7 +1389,8 @@ class PlanningRuntimeService:
         """
         from victor.agent.planning.base import PlanResult, StepStatus
 
-        execution_plan = plan.to_execution_plan()
+        if execution_plan is None:
+            execution_plan = plan.to_execution_plan()
         progress_display = self._create_plan_progress_display(plan, execution_plan)
         max_concurrent = self._effective_team_plan_concurrency()
         root_session_id = (
@@ -1503,6 +1443,12 @@ class PlanningRuntimeService:
                     break
 
                 batch = ready_steps[:max_concurrent]
+                # A formation owns its worker concurrency. In particular, never overlap
+                # a pipeline's implementation and review with another plan step.
+                for index, candidate in enumerate(batch):
+                    if candidate.execution == "team" and "formation" in candidate.context:
+                        batch = batch[: max(1, index)]
+                        break
                 for step in batch:
                     step.status = StepStatus.IN_PROGRESS
                 progress_display.update()
@@ -1535,13 +1481,21 @@ class PlanningRuntimeService:
                     ],
                     return_exceptions=True,
                 )
-                if isinstance(progress_display, _PlanProgressDisplay):
+                # Await checkpoints and teams directly so cancellation drains the
+                # handler or child tasks before the turn releases its resources.
+                if (
+                    isinstance(progress_display, _PlanProgressDisplay)
+                    and not batch[0].is_checkpoint
+                    and batch[0].execution != "team"
+                ):
                     step_results = await progress_display.tick_until(batch_work)
                 else:
                     step_results = await batch_work
 
                 failed_step_ids: list[str] = []
                 for step, step_result in zip(batch, step_results):
+                    if isinstance(step_result, asyncio.CancelledError):
+                        raise step_result
                     if isinstance(step_result, Exception):
                         from victor.agent.planning.base import StepResult
 
@@ -1909,7 +1863,7 @@ class PlanningRuntimeService:
         if not produces_key or not cls._requires_nonempty_produces(step, produces_key):
             return False
         execution = str(getattr(step, "execution", "") or context.get("execution", "") or "")
-        if execution in {"compute", "approval", "checkpoint", "conditional"}:
+        if execution in {"compute", "approval", "checkpoint", "conditional", "team"}:
             return False
         empty_required = metadata.get("empty_required_produces") or {}
         if empty_required:
@@ -3014,7 +2968,7 @@ class PlanningRuntimeService:
 
         skip_set = {str(s) for s in step_ids}
         for step in execution_plan.steps:
-            if step.id in skip_set and step.status == StepStatus.PENDING:
+            if step.id in skip_set and step.status == StepStatus.PENDING and not step.is_checkpoint:
                 step.status = StepStatus.SKIPPED
 
     @staticmethod
@@ -3382,8 +3336,8 @@ Keep your response concise and helpful.
         Args:
             mode: Planning mode to use
         """
-        self._planning_mode = mode
-        logger.info(f"Planning mode set to: {mode.value}")
+        self._planning_mode = PlanningMode(mode)
+        logger.info("Planning mode set to: %s", self._planning_mode.value)
 
     def get_active_plan(self) -> Optional[ReadableTaskPlan]:
         """Get the currently active plan.

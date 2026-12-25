@@ -16,6 +16,7 @@
 
 import asyncio
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -64,6 +65,51 @@ class TestInMemorySessionStore:
         with pytest.raises(SessionLimitReached):
             await store.add(_session("s3"))
         assert await store.count() == 2
+
+    async def test_request_owned_reservation_shares_cap_and_survives_scoped_lease_time(self):
+        now = [0.0]
+        store = InMemorySessionStore(
+            max_sessions=1, reservation_lease_seconds=1, clock=lambda: now[0]
+        )
+        reservation = await store.reserve_legacy_session()
+        session_id = reservation.scope.session_id
+        now[0] += 2
+        assert await store.active_count() == 0
+        assert await store.count() == 1
+        assert not await store.has_capacity()
+        assert await store.acquire_connection(session_id) is None
+        with pytest.raises(SessionLimitReached):
+            await store.reserve_scope("another", "workspace")
+        with pytest.raises(SessionLimitReached):
+            await store.add(_session("another"))
+        with pytest.raises(SessionReservationInvalid):
+            await store.add(_session(session_id))
+
+        agent = object()
+        session = await store.complete_initialization(
+            reservation, agent, connect=True, session_token="token"
+        )
+        await store.discard_reservation(reservation)
+        assert await store.get(session_id) is session
+        assert session.connection_count == 1 and session.agent is agent
+        assert await store.count() == await store.active_count() == 1
+        assert store._tokens == {"token": session_id}
+
+    @pytest.mark.parametrize("pop_all", [False, True])
+    async def test_discarded_request_cannot_publish_late(self, pop_all):
+        store = InMemorySessionStore(max_sessions=1)
+        reservation = await store.reserve_legacy_session()
+        if pop_all:
+            assert await store.pop_all() == []
+        else:
+            await store.discard_reservation(reservation)
+        successor = await store.reserve_legacy_session()
+        await store.discard_reservation(reservation)
+        with pytest.raises(SessionReservationInvalid):
+            await store.complete_initialization(reservation, object())
+        assert not await store.has_capacity()
+        await store.discard_reservation(successor)
+        assert await store.count() == 0
 
     async def test_duplicate_add_returns_existing_not_created(self):
         store = InMemorySessionStore(max_sessions=5)
@@ -116,6 +162,42 @@ class TestInMemorySessionStore:
         assert await store.contains("fresh")
         assert "t-stale" not in store._tokens
         assert "t-fresh" in store._tokens
+
+    @pytest.mark.parametrize("owner", ["legacy-connection", "scoped-connection", "turn"])
+    async def test_idle_window_starts_after_last_owner_releases(self, owner, monkeypatch):
+        store = InMemorySessionStore(max_sessions=1)
+        session, _ = await store.add(_session("busy", token="fixture-token"))
+        now = [100.0]
+        monkeypatch.setattr(store_module, "time", SimpleNamespace(time=lambda: now[0]))
+        session.last_activity = now[0]
+        if owner == "legacy-connection":
+            await store.acquire_connection("busy")
+        elif owner == "scoped-connection":
+            await store.acquire_scoped_connection(session.scope)
+        else:
+            await store.acquire_turn(session.scope, "held")
+
+        now[0] += 100
+        assert await store.pop_idle(60) == []
+        assert await store.get_scoped(session.scope) is session
+        assert not await store.has_capacity()
+        if owner == "legacy-connection":
+            await store.release_connection("busy")
+        elif owner == "scoped-connection":
+            await store.release_scoped_connection(session.scope)
+        else:
+            await store.release_turn(session.scope, "held")
+
+        assert await store.pop_idle(60) == []
+        now[0] += 61
+        # Duplicate/foreign release must not refresh an unowned session.
+        await store.release_connection("busy")
+        await store.release_scoped_connection(session.scope)
+        await store.release_turn(session.scope, "held")
+        assert await store.pop_idle(60) == [session]
+        assert not await store.contains_scoped(session.scope)
+        assert "fixture-token" not in store._tokens
+        assert await store.has_capacity()
 
     async def test_pop_all_clears_sessions_and_tokens(self):
         store = InMemorySessionStore(max_sessions=5)
@@ -413,7 +495,8 @@ class TestScopedSessionAdmission:
         assert await store.pop_scope(active.scope) is active
         assert await store.pop_scope(active.scope) is None
 
-    async def test_scope_removal_revokes_its_turn_and_scoped_tokens(self):
+    @pytest.mark.parametrize("shutdown", [False, True])
+    async def test_scope_removal_revokes_its_turn_and_scoped_tokens(self, shutdown):
         now = 1000.0
         store = InMemorySessionStore(max_sessions=1, clock=lambda: now)
         active = await store.complete_initialization(
@@ -436,7 +519,11 @@ class TestScopedSessionAdmission:
             expires_at=now + 60,
         )
 
-        await store.pop_scope(active.scope)
+        if shutdown:
+            assert await store.pop_all() == [active]
+        else:
+            assert await store.pop_scope(active.scope) is active
+        await store.release_turn(active.scope, turn.turn_id)
 
         assert await store.get_scoped(active.scope) is None
         assert await store.count() == 0

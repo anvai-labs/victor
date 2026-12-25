@@ -561,6 +561,7 @@ RELATED_TESTS = {
     ),
     # Graph primitives: Send/edge dataclasses and the typed fan-out budget
     # error are pinned by the graph execution owners (no primitives mirror).
+    "victor/framework/graph_static.py": ("tests/unit/framework/test_static_workflow_order.py",),
     "victor/framework/graph_primitives.py": (
         "tests/unit/framework/test_graph.py",
         "tests/unit/framework/test_graph_execution.py",
@@ -1116,6 +1117,7 @@ RELATED_TESTS = {
     ),
     "victor/framework/agentic_graph/executor.py": (
         "tests/unit/framework/agentic_graph/test_builder.py",
+        "tests/unit/framework/agentic_graph/test_streaming_act.py",
         "tests/unit/agent/services/test_turn_execution_runtime.py",
         "tests/unit/providers/test_gateway_policy_resilience.py",
     ),
@@ -1273,6 +1275,7 @@ RELATED_TESTS = {
         "tests/unit/integrations/api/test_server_effective_posture.py",
         "tests/unit/integrations/api/test_principal_attribution.py",
         "tests/unit/integrations/api/test_fastapi_chat_attribution.py",
+        "tests/unit/architecture/test_api_chat_runtime_resolution.py",
     ),
     # Server settings group: WebSocket delivery knobs are validated positive
     # by the WS delivery bounds suite; the effective-posture suite pins the
@@ -1452,6 +1455,7 @@ RELATED_TESTS = {
     "victor/framework/graph_runtime.py": (
         "tests/unit/framework/test_graph_interrupt_resume.py",
         "tests/unit/framework/test_graph.py",
+        "tests/unit/framework/test_graph_sequential_fanout.py",
         "tests/unit/providers/test_gateway_policy_resilience.py",
     ),
     "victor/providers/gateway_boundary.py": (
@@ -1470,7 +1474,11 @@ RELATED_TESTS = {
     "victor/agent/strategies/provider_strategies.py": (
         "tests/unit/providers/test_provider_components.py",
     ),
-    "victor/agent/tool_selection/selector.py": ("tests/unit/tools/test_tool_selection.py",),
+    "victor/agent/services/tool_service.py": ("tests/unit/core/test_budget_observability.py",),
+    "victor/agent/tool_selection/selector.py": (
+        "tests/unit/tools/test_tool_selection.py",
+        "tests/unit/classification/test_goal_inference.py",
+    ),
     "victor/agent/unified_task_tracker.py": (
         "tests/unit/classification/test_tracker_classifier_integration.py",
     ),

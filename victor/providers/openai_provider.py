@@ -22,7 +22,6 @@ import time
 from typing import Any, AsyncIterator, Dict, List, Optional
 from urllib.parse import urlsplit
 
-from openai import AsyncOpenAI
 from victor.core.identity.protocols import TokenCredential
 
 from victor.providers.base import (
@@ -244,6 +243,11 @@ class OpenAIProvider(BaseProvider):
                 "User-Agent": f"victor/{__version__} ({platform.system()})",
             }
             self._wire_headers = dict(default_headers)
+
+        # Imported here rather than at module level. The SDK takes about a quarter of
+        # a second to load, the transport that other providers build on imports this
+        # module, and only a client that talks to OpenAI needs it.
+        from openai import AsyncOpenAI
 
         self.client = AsyncOpenAI(
             api_key=self._api_key,

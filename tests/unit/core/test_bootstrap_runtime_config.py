@@ -15,6 +15,29 @@ from victor.core.bootstrap import (
 from victor.core.container import EmbeddingServiceProtocol, ServiceContainer
 
 
+def test_index_warning_only_for_registered_coding_capability(monkeypatch, caplog):
+    from victor.core import bootstrap
+    from victor.core.plugins.registry import PluginRegistry
+    from victor.core.capability_registry import CapabilityRegistry
+
+    plugins = MagicMock()
+    plugins.get_vertical_classes.return_value = {}
+    plugins.get_plugin.return_value = None
+    caps = MagicMock()
+    caps.is_enhanced.return_value = False
+    monkeypatch.setattr(bootstrap, "_codebase_index_unenhanced_warned", False)
+    with (
+        patch.object(PluginRegistry, "get_instance", return_value=plugins),
+        patch.object(CapabilityRegistry, "get_instance", return_value=caps),
+    ):
+        bootstrap._discover_plugin_capabilities(None)
+        assert "still not enhanced" not in caplog.text
+        plugins.get_vertical_classes.return_value = {"coding": object}
+        bootstrap._discover_plugin_capabilities(None)
+        bootstrap._discover_plugin_capabilities(None)
+        assert caplog.text.count("still not enhanced") == 1
+
+
 class TestBootstrapRuntimeConfig:
     """Tests for bootstrap-time extension-loader runtime settings application."""
 

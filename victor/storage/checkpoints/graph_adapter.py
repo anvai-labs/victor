@@ -40,7 +40,6 @@ import math
 import sqlite3
 import sys
 import threading
-import weakref
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -266,7 +265,7 @@ class GraphSQLiteCheckpointer(CheckpointerProtocol):
         # checkpoints through shared nested dicts (MemoryCheckpointer lesson).
         # FOU-D5f: strip runtime handles (context["_execution_context"]) from
         # the persisted state — they carry futures/tasks that defeat both
-        # orjson serialization and pickle, and are not checkpoint data.
+        # JSON serialization and pickle, and are not checkpoint data.
         from victor.framework.graph_checkpoint import tolerant_deepcopy
 
         state_data = tolerant_deepcopy(state_data)
@@ -351,7 +350,8 @@ class ProjectDatabaseGraphCheckpointer(CheckpointerProtocol):
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="victor-workflow-checkpoint"
         )
-        weakref.finalize(self, self._executor.shutdown)
+        # No finalizer: the pool ends its worker once collected. A waiting shutdown ran
+        # from garbage collection and deadlocked if that happened as a thread started.
 
     def _connect(self) -> sqlite3.Connection:
         if self._connection is None:

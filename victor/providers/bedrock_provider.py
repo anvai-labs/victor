@@ -35,8 +35,6 @@ References:
 - https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html
 """
 
-from victor.core.json_utils import json_loads
-from json import JSONDecodeError
 import logging
 import os
 from typing import Any, AsyncIterator, Dict, List, Optional
@@ -51,6 +49,7 @@ from victor.providers.base import (
     ToolDefinition,
 )
 from victor.providers.logging import ProviderLogger
+from victor.providers.tool_call_reader import finish_tool_calls, refuse_tool_calls
 
 logger = logging.getLogger(__name__)
 
@@ -550,7 +549,7 @@ class BedrockProvider(BaseProvider):
         return CompletionResponse(
             content=text_content,
             role="assistant",
-            tool_calls=tool_calls if tool_calls else None,
+            tool_calls=finish_tool_calls(tool_calls, response.get("stopReason", "").lower()),
             stop_reason=response.get("stopReason", "").lower(),
             usage=usage,
             model=model,
@@ -623,6 +622,7 @@ class BedrockProvider(BaseProvider):
                             "name": tu.get("name", ""),
                             "arguments": "",
                         }
+                        accumulated_tool_calls.append(current_tool_use)
 
                 elif "contentBlockDelta" in event:
                     delta = event["contentBlockDelta"]["delta"]
@@ -635,27 +635,17 @@ class BedrockProvider(BaseProvider):
                         current_tool_use["arguments"] += delta["toolUse"].get("input", "")
 
                 elif "contentBlockStop" in event:
-                    if current_tool_use and current_tool_use.get("name"):
-                        # Parse accumulated JSON arguments
-                        args = current_tool_use.get("arguments", "{}")
-                        try:
-                            args = json_loads(args) if isinstance(args, str) else args
-                        except JSONDecodeError:
-                            args = {}
-                        accumulated_tool_calls.append(
-                            {
-                                "id": current_tool_use["id"],
-                                "name": current_tool_use["name"],
-                                "arguments": args,
-                            }
-                        )
-                        current_tool_use = None
+                    current_tool_use = None
 
                 elif "messageStop" in event:
+                    stop_reason = event["messageStop"].get("stopReason", "stop").lower()
+                    tool_calls = finish_tool_calls(accumulated_tool_calls, stop_reason)
+                    if current_tool_use is not None:
+                        refuse_tool_calls(tool_calls, "The reply ended inside a tool call.")
                     yield StreamChunk(
                         content="",
-                        tool_calls=(accumulated_tool_calls if accumulated_tool_calls else None),
-                        stop_reason=event["messageStop"].get("stopReason", "stop").lower(),
+                        tool_calls=tool_calls,
+                        stop_reason=stop_reason,
                         is_final=True,
                     )
 

@@ -26,6 +26,11 @@ Wire shape (``v`` is the contract version; additive-only within a version):
     {"v": 1, "event": "tool_result", "tool": "read", "success": true, "result": "...",
              "call_id": "...", "elapsed_ms": 120, "truncated": true}  # last 3 optional
     {"v": 1, "event": "content",     "content": "..."}
+    {"v": 1, "event": "reply_start", "reply_id": "...", "replaces": "..."}  # replaces optional
+    {"v": 1, "event": "reply_end",   "reply_id": "...", "outcome": "completed", "content": "..."}
+                              # FEP-0053, only for a consumer that asked for live replies;
+                              # content/thinking then carry reply_id, and reply_end's content
+                              # replaces them
     {"v": 1, "event": "error",       "message": "..."}
     {"v": 1, "event": "stream_end"}
     {"v": 1, "event": "stream_end", "error": "...", "success": false}   # UX-02: failure keys,
@@ -57,7 +62,11 @@ Design notes:
 from __future__ import annotations
 
 import json
+from contextlib import aclosing
 from typing import Any, AsyncIterator, Dict, Optional
+
+from victor.core.async_utils import aclosing_if_supported
+from victor.core.provider_messages import REPLY_METADATA_KEY
 
 WIRE_VERSION = 1
 
@@ -73,6 +82,8 @@ WIRE_EVENT_TYPES = frozenset(
         "stream_end",
         "progress",
         "milestone",
+        "reply_start",
+        "reply_end",
     }
 )
 
@@ -118,6 +129,12 @@ def _json_safe(value: Any, *, max_chars: int = MAX_RESULT_CHARS) -> Any:
     return value
 
 
+def _reply_details(event: Any) -> Dict[str, Any]:
+    """Which live reply an event belongs to, if any."""
+    details = (getattr(event, "metadata", None) or {}).get(REPLY_METADATA_KEY)
+    return details if isinstance(details, dict) else {}
+
+
 def to_wire_event(event: Any) -> Optional[Dict[str, Any]]:
     """Serialize a client stream event to the versioned wire shape.
 
@@ -131,7 +148,20 @@ def to_wire_event(event: Any) -> Optional[Dict[str, Any]]:
         content = getattr(event, "content", None)
         if not content:
             return None
-        return {"v": WIRE_VERSION, "event": event_type, "content": content}
+        wire_text = {"v": WIRE_VERSION, "event": event_type, "content": content}
+        reply = _reply_details(event)
+        if reply.get("id"):
+            wire_text["reply_id"] = reply["id"]
+        return wire_text
+
+    if event_type in ("reply_start", "reply_end"):
+        reply = _reply_details(event)
+        wire_reply = {"v": WIRE_VERSION, "event": event_type, "reply_id": reply.get("id")}
+        # An end without content (a failed attempt) voids what was shown of it.
+        for key in ("replaces",) if event_type == "reply_start" else ("outcome", "content"):
+            if reply.get(key) is not None:
+                wire_reply[key] = reply[key]
+        return wire_reply
 
     if event_type == "tool_call":
         wire: Dict[str, Any] = {
@@ -337,31 +367,41 @@ def encode_sse(wire_event: Dict[str, Any]) -> str:
     return f"data: {json.dumps(wire_event, ensure_ascii=False)}\n\n"
 
 
-async def stream_wire_events(client: Any, message: str) -> AsyncIterator[Dict[str, Any]]:
+async def stream_wire_events(
+    client: Any, message: str, *, live_replies: bool = False
+) -> AsyncIterator[Dict[str, Any]]:
     """Drive ``client.stream(message)`` and yield v1 wire events.
 
-    Guarantees: every stream terminates with exactly one ``stream_end``, and
-    an in-stream exception surfaces as an ``error`` event before it — a wire
-    consumer never sees a silently truncated stream.
+    While consumed, the stream terminates with exactly one ``stream_end``;
+    an in-stream exception surfaces as an ``error`` event. An early close or
+    cancellation instead drains the source without synthesizing completion.
+
+    ``live_replies`` shows each reply while it is written, for a consumer that handles
+    ``reply_start`` and ``reply_end``.
     """
     ended = False
+    options = {"live_replies": True} if live_replies else {}
     try:
-        async for event in client.stream(message):
-            wire = to_wire_event(event)
-            if wire is None:
-                continue
-            if wire["event"] == "stream_end":
-                if ended:
+        async with aclosing_if_supported(client.stream(message, **options)) as events:
+            async for event in events:
+                wire = to_wire_event(event)
+                if wire is None:
                     continue
-                ended = True
-            yield wire
+                if wire["event"] == "stream_end":
+                    if ended:
+                        continue
+                    ended = True
+                yield wire
     except Exception as exc:  # surface, then terminate — never truncate silently
         yield {"v": WIRE_VERSION, "event": "error", "message": str(exc)}
     if not ended:
         yield {"v": WIRE_VERSION, "event": "stream_end"}
 
 
-async def stream_sse(client: Any, message: str) -> AsyncIterator[str]:
+async def stream_sse(
+    client: Any, message: str, *, live_replies: bool = False
+) -> AsyncIterator[str]:
     """SSE-framed variant of :func:`stream_wire_events` for HTTP surfaces."""
-    async for wire in stream_wire_events(client, message):
-        yield encode_sse(wire)
+    async with aclosing(stream_wire_events(client, message, live_replies=live_replies)) as events:
+        async for wire in events:
+            yield encode_sse(wire)

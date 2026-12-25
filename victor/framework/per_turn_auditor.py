@@ -40,6 +40,9 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, Mapping, Optional, Protocol, runtime_checkable
 
+from pydantic import BaseModel, ConfigDict
+
+from victor.agent.search_novelty import Count
 from victor.framework.evaluation_nodes import EvaluationDecision, EvaluationResult
 
 logger = logging.getLogger(__name__)
@@ -89,6 +92,15 @@ class PerTurnAuditorConfig:
     max_alarms: int = 2
 
 
+class PerTurnAuditorHistory(BaseModel):
+    """What :class:`PerTurnAuditor` remembers between turns: plain, serialisable data."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    alarms: Count = 0
+    turn_index: Count = 0
+
+
 def resolve_per_turn_auditor_enabled(settings: Any) -> bool:
     """Resolve the EVR-6 auditor flag: env → AgentSettings → default off.
 
@@ -125,6 +137,16 @@ class PerTurnAuditor:
         """Reset per-run counters (call at the start of each loop run, like the effect gate)."""
         self._alarms = 0
         self._turn_index = 0
+
+    def snapshot(self) -> PerTurnAuditorHistory:
+        """Copy what the auditor remembers, as plain data."""
+        return PerTurnAuditorHistory(alarms=self._alarms, turn_index=self._turn_index)
+
+    def restore(self, history: PerTurnAuditorHistory) -> None:
+        """Forget the current run and remember ``history`` instead."""
+        remembered = PerTurnAuditorHistory.model_validate(history)
+        self._alarms = remembered.alarms
+        self._turn_index = remembered.turn_index
 
     def audit_turn(self, action_result: Any, state: Optional[Dict[str, Any]] = None) -> AuditSignal:
         """Return the continue/alarm signal for one turn's ``TurnResult``-shaped result.

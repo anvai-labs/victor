@@ -56,14 +56,16 @@ docstring-parser==0.18.0
     # via
     #   anthropic
     #   victor-ai (pyproject.toml)
-filelock==4.2.1
+filelock==4.3.0
     # via
     #   huggingface-hub
     #   torch
-    # Security floor (CVE-2026-112940, HIGH): 4.0.0 had arbitrary file
-    # overwrite via insecure database file reopening; fixed in 4.2.1. This
-    # lock is what the release Docker image installs, so the Trivy image
-    # scan gates publication on this pin.
+    # Security floor. 4.0.0 allowed arbitrary file overwrite through insecure
+    # database file reopening (CVE-2026-112940, HIGH), fixed in 4.2.1. The 4.2.x
+    # releases then drew 29 further advisories (5 medium, 24 low: lock timeouts,
+    # overlapping holders and strict-lock bypasses), all patched in 4.3.0. This
+    # lock is what the release Docker image installs, so the Trivy image scan
+    # gates publication on this pin.
 frozenlist==1.8.0
     # via
     #   aiohttp
@@ -77,22 +79,22 @@ h11==0.16.0
     # via
     #   httpcore
     #   httpcore2
-hf-xet==1.6.0
+hf-xet==1.8.2
     # via huggingface-hub
 httpcore==1.0.9
     # via httpx
 httpcore2==2.13.0
     # via httpx2
 httpx==0.28.1
-    # via
-    #   huggingface-hub
-    #   victor-ai (pyproject.toml)
+    # via victor-ai (pyproject.toml)
 httpx2==2.13.0
     # via
     #   anthropic
+    #   huggingface-hub
     #   openai
-huggingface-hub==1.31.0
+huggingface-hub==2.8.0
     # via
+    #   kernels
     #   sentence-transformers
     #   tokenizers
     #   transformers
@@ -115,6 +117,8 @@ jsonschema==4.26.0
     # via victor-ai (pyproject.toml)
 jsonschema-specifications==2025.9.1
     # via jsonschema
+kernels==0.19.3
+    # via transformers
 lance-namespace==0.13.0
     # via lancedb
 lance-namespace-urllib3-client==0.13.0
@@ -150,12 +154,11 @@ numpy==2.4.6
     #   victor-ai (pyproject.toml)
 openai==3.14.1
     # via victor-ai (pyproject.toml)
-orjson==3.12.0
-    # via victor-ai (pyproject.toml)
 packaging==26.3
     # via
     #   deprecation
     #   huggingface-hub
+    #   kernels
     #   lancedb
     #   transformers
     #   victor-ai (pyproject.toml)
@@ -196,6 +199,7 @@ python-dotenv==1.2.3
 pyyaml==6.0.3
     # via
     #   huggingface-hub
+    #   kernels
     #   transformers
     #   victor-ai (pyproject.toml)
 referencing==0.37.0
@@ -221,7 +225,7 @@ rpds-py==2026.6.3
     #   referencing
 safetensors==0.8.0
     # via transformers
-sandhi-gateway==0.27.0
+sandhi-gateway==0.28.2
     # via victor-ai (pyproject.toml)
 scikit-learn==1.9.1
     # via sentence-transformers
@@ -229,7 +233,7 @@ scipy==1.18.1
     # via
     #   scikit-learn
     #   sentence-transformers
-sentence-transformers==6.0.1
+sentence-transformers==6.3.0
     # via victor-ai (pyproject.toml)
 shellingham==1.5.4
     # via typer
@@ -250,10 +254,12 @@ threadpoolctl==3.7.0
     # via scikit-learn
 tiktoken==0.14.0
     # via victor-ai (pyproject.toml)
-tokenizers==0.23.2
+tokenizers==0.23.3
     # via
     #   sentence-transformers
     #   transformers
+tomlkit==0.15.3
+    # via kernels
 torch==2.14.0+cpu
     # via
     #   sentence-transformers
@@ -264,8 +270,9 @@ tqdm==4.70.1
     #   lancedb
     #   sentence-transformers
     #   transformers
-transformers==5.17.0
+transformers==5.25.0
     # via sentence-transformers
+    # Security floor (CVE-2026-145808, HIGH), fixed in 5.25.0.
 tree-sitter==0.26.0
     # via victor-ai (pyproject.toml)
 truststore==0.10.4

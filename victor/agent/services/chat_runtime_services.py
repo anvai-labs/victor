@@ -125,6 +125,19 @@ class ChatGovernance:
             return None
         return self._require_result(await self.gate.gate_response(content), "response")
 
+    def holds_response(self) -> bool:
+        """Whether a reply must be complete and checked before any of it is shown.
+
+        Only a gate that positively reports no reply policy releases the hold. A gate
+        that cannot answer, fails or answers with anything but ``False`` keeps it.
+        """
+        if self.gate is None:
+            return False
+        try:
+            return self.gate.inspects_response() is not False
+        except Exception:
+            return True
+
     async def govern_response(self, text: str) -> str:
         """Apply RESPONSE policy once before persisting or publishing a candidate.
 

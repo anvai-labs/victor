@@ -31,7 +31,6 @@ import json
 from collections import deque
 from dataclasses import dataclass
 from victor import __version__
-from functools import partial
 import logging
 import os
 import secrets
@@ -39,7 +38,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Dict, List, Optional
 
 from fastapi import (
     APIRouter,
@@ -234,6 +233,13 @@ class ChatRequest(BaseModel):
     """Chat request payload."""
 
     messages: List[ChatMessage]
+    live_replies: bool = Field(
+        default=False,
+        description=(
+            "Only for /chat/wire-stream: send each reply while it is written, between "
+            "reply_start and reply_end events. The content of reply_end is the final text."
+        ),
+    )
 
 
 class ChatResponse(BaseModel):
@@ -675,21 +681,21 @@ class VictorFastAPIServer:
 
         from victor.core.bootstrap import ensure_bootstrapped
         from victor.framework.session_config import SessionConfig
-        from victor.framework.session_runner import (
-            FrameworkSessionRunner,
-            create_victor_client,
-        )
+        from victor.framework.session_runner import FrameworkSessionRunner
 
         self._session_config = session_config or SessionConfig()
         self._container = ensure_bootstrapped(self._settings)
         self._session_runner = FrameworkSessionRunner(
             self._settings,
             self._session_config,
-            client_factory=partial(create_victor_client, container=self._container),
+            client_factory=self._create_runtime_client,
         )
 
         self._orchestrator = None
         self._victor_client = None
+        self._runtime_replacement: asyncio.Task[None] | None = None
+        self._runtime_failed = False
+        self._runtime_stopping = False
         self._ws_clients: List[WebSocket] = []
         # Bounded per-client delivery (VAS-06/10, TD-03): every /ws socket
         # registered by the route gets a bounded outbound queue drained by
@@ -1135,15 +1141,25 @@ class VictorFastAPIServer:
         await self._workflow_event_bridge.start()
         logger.info("WorkflowEventBridge started for workflow visualization")
 
-        yield
+        self._runtime_stopping = False
+        try:
+            yield
+        finally:
+            self._runtime_stopping = True
+            await self._finish_lifespan()
 
-        # Cleanup
+    async def _finish_lifespan(self) -> None:
+        if self._runtime_replacement is not None:
+            await asyncio.wait((self._runtime_replacement,))
+        if not self._runtime_failed:
+            try:
+                await self._retire_runtime()
+            except Exception:
+                logger.debug("Failed to close API runtime during shutdown", exc_info=True)
         if self._event_bridge:
             await self._event_bridge.async_stop()
         if self._workflow_event_bridge:
             await self._workflow_event_bridge.stop()
-        if self._orchestrator:
-            await self._orchestrator.graceful_shutdown()
         # Close WebSocket connections (and drop their bounded delivery state)
         for ws in self._ws_clients + self._event_clients:
             try:
@@ -1274,11 +1290,41 @@ class VictorFastAPIServer:
     # Helper Methods
     # =========================================================================
 
+    def _create_runtime_client(self, config: "SessionConfig") -> Any:
+        from victor.core.bootstrap import bootstrap_container
+        from victor.core.events import ObservabilityBus
+        from victor.framework.session_runner import create_victor_client
+
+        # The client disposes its own container, not the API's application services.
+        # Keep audit events on the bus already used by the API bridges.
+        settings = self._settings.model_copy(deep=True)
+        config.apply_to_settings(settings)
+        container = bootstrap_container(
+            settings=settings,
+            publish_global=False,
+            override_services={ObservabilityBus: get_observability_bus()},
+        )
+        return create_victor_client(config, container=container)
+
+    def _require_runtime(self) -> None:
+        if self._runtime_stopping:
+            raise HTTPException(status_code=503, detail="API runtime is stopping")
+        if self._runtime_failed:
+            raise HTTPException(status_code=503, detail="API runtime unavailable; restart required")
+        if self._runtime_replacement is not None and not self._runtime_replacement.done():
+            raise HTTPException(status_code=503, detail="API runtime configuration is changing")
+
+    def _require_current_client(self, client: Any) -> None:
+        self._require_runtime()
+        if self._victor_client is not client:
+            raise HTTPException(status_code=503, detail="API runtime configuration changed")
+
     async def _get_orchestrator(self) -> Any:
         """Get or create the orchestrator."""
+        self._require_runtime()
         if self._orchestrator is None:
             client = await self._get_victor_client()
-            agent = await client.initialize()
+            agent = await self._ready_agent(client, client.initialize())
             if hasattr(agent, "get_orchestrator"):
                 self._orchestrator = agent.get_orchestrator()
             else:
@@ -1287,44 +1333,76 @@ class VictorFastAPIServer:
         return self._orchestrator
 
     async def _get_victor_client(self) -> Any:
-        """Get or create the framework-managed client for API conversation access."""
-        if self._victor_client is None:
-            if self._orchestrator is not None:
-                self._victor_client = _LegacyOrchestratorClientAdapter(self._orchestrator)
-            else:
-                self._victor_client = self._session_runner.create_client(self._session_config)
-                await self._session_runner.initialize_client(self._victor_client)
+        """Get the ready client for API conversation access."""
+        from victor.framework.session_runner import is_victor_client
 
-        return self._victor_client
+        self._require_runtime()
+        client = self._victor_client
+        if client is None:
+            if self._orchestrator is not None:
+                client = self._victor_client = _LegacyOrchestratorClientAdapter(self._orchestrator)
+            else:
+                client = self._victor_client = self._session_runner.create_client(
+                    self._session_config
+                )
+                await self._ready_agent(client, self._session_runner.initialize_client(client))
+        elif is_victor_client(client):
+            await self._ready_agent(client, client.initialize())
+        return client
+
+    async def _ready_agent(self, client: Any, initialize: Awaitable[Any]) -> Any:
+        try:
+            agent = await initialize
+        except asyncio.CancelledError:
+            task = asyncio.current_task()
+            if task is not None and not task.cancelling():
+                self._require_current_client(client)
+            raise
+        except Exception:
+            self._require_current_client(client)
+            raise
+        self._require_current_client(client)
+        return agent
+
+    async def _retire_runtime(self) -> None:
+        if self._victor_client is not None:
+            await self._victor_client.close()
+        elif self._orchestrator is not None:
+            await self._orchestrator.graceful_shutdown()
+        self._victor_client = self._orchestrator = None
+
+    async def _replace_runtime(self, config: "SessionConfig", runner: Any) -> None:
+        try:
+            await self._retire_runtime()
+        except asyncio.CancelledError:
+            self._runtime_failed = True
+            raise
+        except Exception as exc:
+            self._runtime_failed = True
+            logger.debug("Failed to retire API runtime during configuration change", exc_info=True)
+            raise HTTPException(
+                status_code=503, detail="API runtime unavailable; restart required"
+            ) from exc
+        # The sticky operator claim covers shared stores as well as this runtime.
+        # Replacing a model/profile/mode cannot transfer ownership of those stores.
+        self._session_config, self._session_runner = config, runner
+
+    def _observe_replacement(self, task: asyncio.Task[None]) -> None:
+        if self._runtime_replacement is task:
+            self._runtime_replacement = None
+        if not task.cancelled():
+            task.exception()  # A disconnected HTTP caller may no longer observe failure.
 
     async def update_session_config(self, session_config: "SessionConfig") -> None:
-        """Replace runtime session config and reset cached runtime owners."""
-        from victor.framework.session_runner import create_victor_client
-
-        self._session_config = session_config
-        # A config switch drops the runtime owners — the sticky shared-state
-        # claim binds to the replaced client/store and must not carry over.
-        self._shared_state_principal = None
-        self._session_runner = type(self._session_runner)(
-            self._settings,
-            self._session_config,
-            client_factory=partial(create_victor_client, container=self._container),
+        """Retire once and publish the configuration only after the old runtime closes."""
+        self._require_runtime()
+        runner = type(self._session_runner)(
+            self._settings, session_config, client_factory=self._create_runtime_client
         )
-        if self._victor_client is not None:
-            try:
-                await self._victor_client.close()
-            except Exception:
-                logger.debug("Failed to close VictorClient during config switch", exc_info=True)
-            self._victor_client = None
-        if self._orchestrator is not None:
-            try:
-                await self._orchestrator.graceful_shutdown()
-            except Exception:
-                logger.debug(
-                    "Failed to shutdown orchestrator during config switch",
-                    exc_info=True,
-                )
-            self._orchestrator = None
+        task = asyncio.create_task(self._replace_runtime(session_config, runner))
+        self._runtime_replacement = task
+        task.add_done_callback(self._observe_replacement)
+        await asyncio.shield(task)
 
     async def reset_conversation(self) -> None:
         """Reset conversation history using VictorClient (service layer)."""
@@ -1352,6 +1430,7 @@ class VictorFastAPIServer:
             return
 
         try:
+            self._require_runtime()
             from victor.framework.rl.base import RLOutcome
             from victor.framework.rl.coordinator import get_rl_coordinator
 

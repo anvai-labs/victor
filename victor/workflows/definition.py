@@ -280,7 +280,8 @@ class TeamStepWorkflow(WorkflowNode):
         merge_strategy: How to merge team state ("dict", "list", "custom")
         merge_mode: Conflict resolution mode ("team_wins", "graph_wins", etc.)
         output_key: Key to store team result
-        continue_on_error: Whether to continue if team fails
+        continue_on_error: Whether to continue if team fails. Ignored when the
+            workflow sets all_predecessors, which stops on any failure.
         shared_context: Initial context for team
         max_iterations: Maximum team iterations
         total_tool_budget: Total tool calls across all members
@@ -297,6 +298,12 @@ class TeamStepWorkflow(WorkflowNode):
     shared_context: Dict[str, Any] = field(default_factory=dict)
     max_iterations: int = 50
     total_tool_budget: int = 100
+
+    @staticmethod
+    def runtime_role(role: str) -> str:
+        """Resolve workflow-only aliases for both member IDs and runtime dispatch."""
+        name = role.lower()
+        return {"writer": "executor", "analyst": "researcher"}.get(name, name)
 
     @property
     def node_type(self) -> WorkflowNodeType:
@@ -600,6 +607,7 @@ class WorkflowDefinition:
         default_node_timeout_seconds: Default timeout for nodes (None = no default)
         max_iterations: Maximum workflow iterations/cycles (default: 25)
         max_retries: Maximum retries for the entire workflow (default: 0)
+        all_predecessors: Require every declared parent to succeed before dispatch.
     """
 
     name: str
@@ -611,6 +619,7 @@ class WorkflowDefinition:
     default_node_timeout_seconds: Optional[float] = None
     max_iterations: int = 25
     max_retries: int = 0
+    all_predecessors: bool = False
 
     def __post_init__(self):
         """Validate workflow structure."""
@@ -644,6 +653,13 @@ class WorkflowDefinition:
             errors.append("Workflow must have a start node")
         elif self.start_node not in self.nodes:
             errors.append(f"Start node '{self.start_node}' not found")
+
+        if self.all_predecessors:
+            for key, node in self.nodes.items():
+                if key != node.id:
+                    errors.append(f"Static node ID {node.id!r} does not match key {key!r}")
+                if isinstance(node, ParallelNode):
+                    errors.append("Static workflows cannot include parallel groups")
 
         # Check for unreachable nodes
         reachable = self._find_reachable_nodes()
@@ -714,6 +730,7 @@ class WorkflowDefinition:
             "default_node_timeout_seconds": self.default_node_timeout_seconds,
             "max_iterations": self.max_iterations,
             "max_retries": self.max_retries,
+            **({"all_predecessors": True} if self.all_predecessors else {}),
         }
 
     def get_agent_count(self) -> int:

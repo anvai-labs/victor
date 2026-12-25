@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
     Any,
+    Awaitable,
     Callable,
     Dict,
     List,
@@ -72,6 +73,7 @@ from victor.teams.types import (
     TeamFormation,
     TeamParticipant,
     TeamResult,
+    normalize_member_execution_result,
     normalize_supervisor_context,
 )
 from victor.teams.workspace_isolation import (
@@ -79,7 +81,12 @@ from victor.teams.workspace_isolation import (
     WorkspaceMaterializationOutcome,
 )
 from victor.teams import delegate_contracts
-from victor.teams.formation_outcome import aggregate_member_results, apply_pause_status
+from victor.teams.run_limits import TeamRunLimits, capped_budget
+from victor.teams.formation_outcome import (
+    aggregate_member_results,
+    apply_pause_status,
+    team_result_from_mapping,
+)
 from victor.teams.worktree_runtime import (
     WorktreeExecutionPlan,
     WorktreeMaterializationSession,
@@ -158,6 +165,8 @@ class _CoordinatorExecutionState:
     shared_context: Dict[str, Any]
     team_goal: str = ""
     message_history: List[AgentMessage] = field(default_factory=list)
+    # TeamConfig limits for this run (execute_team_config only).
+    limits: Optional[TeamRunLimits] = None
 
 
 # =============================================================================
@@ -188,16 +197,24 @@ class _MemberContextAgent:
     expect (``execute(str, context) -> str``), normalizing str/mapping output.
     """
 
-    def __init__(self, member: "ITeamMember") -> None:
+    def __init__(
+        self,
+        member: "ITeamMember",
+        executor: Optional[Callable[[Any, Dict[str, Any]], Awaitable[Any]]] = None,
+    ) -> None:
         self._member = member
+        # The run's TeamConfig limit guard, when present; context agents bypass participants.
+        self._executor = executor or member.execute_task
         self.id = getattr(member, "id", "context_agent")
 
     async def execute(self, prompt: str, context: Optional[Dict[str, Any]] = None) -> str:
-        raw = await self._member.execute_task(prompt, context or {})
-        if isinstance(raw, Mapping):
-            value = raw.get("output") or raw.get("final_output") or raw.get("content") or ""
-            return str(value)
-        return "" if raw is None else str(raw)
+        raw = await self._executor(prompt, context or {})
+        success, output, error = normalize_member_execution_result(raw)[:3]
+        if not success:
+            # A failed run is not a candidate or a critique; let the formation's
+            # failure handling see it instead of its (possibly partial) output.
+            raise RuntimeError(error or f"Member {self.id} reported failure")
+        return output
 
 
 def _member_formation_role(member: Any) -> Optional[str]:
@@ -862,7 +879,7 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
                 worktree_session=worktree_session,
             )
 
-            success, final_output, total_tool_calls = aggregate_member_results(
+            success, final_output, total_tool_calls, error = aggregate_member_results(
                 active_formation, member_results_list, effective_context
             )
 
@@ -871,6 +888,7 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
                 "success": success,
                 "member_results": member_results,
                 "final_output": final_output,
+                **({"error": error} if error else {}),
                 "formation": active_formation.value,
                 "total_tool_calls": total_tool_calls,
                 "communication_log": list(self._active_message_history()),
@@ -1054,10 +1072,12 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
         if parallel_isolation and (worktree_session is None or not worktree_session.materialized):
             logger.warning("PARALLEL workspace isolation could not be materialized")
             raise ValueError("PARALLEL workspace isolation requires materialized git worktrees")
+        run_state = self._current_execution_state()
+        limits = run_state.limits if run_state is not None else None
         participants = [
             TeamParticipant(
                 member=m,
-                executor=m.execute_task,
+                executor=limits.guard(m, m.execute_task) if limits else m.execute_task,
                 message_handler=m.receive_message,
                 base_context=effective_context,
                 context_overrides=member_context_overrides.get(m.id, {}),
@@ -1068,7 +1088,7 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
         # Context-driven formations (e.g. reflection) read role-named agents
         # ("generator"/"critic") from context rather than the agents list. Bind
         # them generically — no-op for the other formations.
-        context_agents = self._populate_context_agents(strategy, execution_members)
+        context_agents = self._populate_context_agents(strategy, execution_members, limits=limits)
         if context_agents:
             shared_state_with_supervisor.update(context_agents)
 
@@ -1631,6 +1651,7 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
         members: List["ITeamMember"],
         supervisor: Optional["ITeamMember"] = None,
         persist_execution_state: bool = False,
+        limits: Optional[TeamRunLimits] = None,
     ) -> Dict[str, Any]:
         """Execute a team run with per-call members/formation overrides.
 
@@ -1662,6 +1683,7 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
             supervisor=supervisor,
             shared_context=copy.deepcopy(dict(effective_context)),
             team_goal=(task or "").strip(),
+            limits=limits,
         )
         token = self._execution_state.set(execution_state)
         try:
@@ -1764,7 +1786,11 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
             self._execution_state.reset(token)
 
     def _populate_context_agents(
-        self, strategy: "BaseFormationStrategy", members: List["ITeamMember"]
+        self,
+        strategy: "BaseFormationStrategy",
+        members: List["ITeamMember"],
+        *,
+        limits: Optional[TeamRunLimits] = None,
     ) -> Dict[str, "ContextAgent"]:
         """Bind members to the role-named agents a context-driven formation needs.
 
@@ -1780,6 +1806,10 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
         if not roles:
             return {}
 
+        def _bind(member: "ITeamMember") -> "_MemberContextAgent":
+            executor = limits.guard(member, member.execute_task) if limits else None
+            return _MemberContextAgent(member, executor)
+
         agents: Dict[str, "ContextAgent"] = {}
         remaining = list(members)
 
@@ -1787,7 +1817,7 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
         for role in roles:
             for idx, member in enumerate(remaining):
                 if _member_formation_role(member) == role:
-                    agents[role] = _MemberContextAgent(member)
+                    agents[role] = _bind(member)
                     remaining.pop(idx)
                     break
 
@@ -1795,7 +1825,7 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
         for role in roles:
             if role in agents or not remaining:
                 continue
-            agents[role] = _MemberContextAgent(remaining.pop(0))
+            agents[role] = _bind(remaining.pop(0))
 
         return agents
 
@@ -1874,7 +1904,7 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
                 spawn_result = await sub_orchestrator.spawn(
                     role=team_member.role,
                     task=effective_task,
-                    tool_budget=team_member.tool_budget,
+                    tool_budget=capped_budget(team_member.tool_budget, context),
                     allowed_tools=team_member.allowed_tools,
                     provider=getattr(team_member, "provider", None),
                     model=getattr(team_member, "model", None),
@@ -1928,32 +1958,7 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
         formation: TeamFormation,
     ) -> TeamResult:
         """Convert ``execute_task``'s dict result into a ``TeamResult``."""
-        raw_formation = result.get("formation")
-        try:
-            effective_formation = (
-                raw_formation
-                if isinstance(raw_formation, TeamFormation)
-                else TeamFormation(str(raw_formation))
-            )
-        except (TypeError, ValueError):
-            effective_formation = formation
-        return TeamResult(
-            success=bool(result.get("success", False)),
-            final_output=str(result.get("final_output", "")),
-            member_results=dict(result.get("member_results", {})),
-            formation=effective_formation,
-            total_tool_calls=int(result.get("total_tool_calls", 0)),
-            total_duration=float(result.get("total_duration", 0.0)),
-            communication_log=list(result.get("communication_log", [])),
-            shared_context=dict(result.get("shared_context", {})),
-            consensus_achieved=result.get("consensus_achieved"),
-            consensus_rounds=result.get("consensus_rounds"),
-            error=result.get("error"),
-            status=result.get("status"),
-            paused_member_id=result.get("paused_member_id"),
-            approval_request=result.get("approval_request"),
-            thread_id=result.get("thread_id"),
-        )
+        return team_result_from_mapping(result, formation=formation)
 
     async def execute_team_config(
         self,
@@ -1973,20 +1978,66 @@ class UnifiedTeamCoordinator(ObservabilityMixin, RLMixin):
             members: Optional pre-built ``ITeamMember`` instances. If
                 omitted, the coordinator builds adapters from
                 ``config.members`` using its orchestrator (raises
-                ``ValueError`` if no orchestrator is configured).
+                ``ValueError`` if no orchestrator is configured). Their IDs
+                must match ``config.members`` exactly (``ValueError`` before
+                dispatch otherwise).
+
+        For HIERARCHICAL configs the validated ``config.get_supervisor()``
+        leads, matching ``execute_task`` after ``set_supervisor``; member
+        capability heuristics cannot override it.
 
         Returns:
             A ``TeamResult`` matching the formation in the config.
         """
         if members is None:
             members = self._adapt_team_members(list(config.members))
+        if sorted(m.id for m in members) != sorted(m.id for m in config.members):
+            # Validation, budgets and supervision are decided on config.members;
+            # a different prebuilt roster would bypass them.
+            raise ValueError("Prebuilt members must match the TeamConfig roster")
 
-        result = await self._execute_with(
-            task=config.goal,
-            context=dict(config.shared_context or {}),
-            formation=config.formation,
-            members=members,
-        )
+        supervisor = None
+        declared = config.get_supervisor()
+        if config.formation == TeamFormation.HIERARCHICAL and declared is not None:
+            # Honor the validated declaration, as execute_task does, rather than
+            # re-detecting a supervisor from member capability heuristics.
+            supervisor = next(m for m in members if m.id == declared.id)
+            members = [supervisor, *(m for m in members if m is not supervisor)]
+
+        limits = TeamRunLimits.from_config(config)
+        deadline = asyncio.timeout(limits.timeout_seconds)
+        result: Optional[Dict[str, Any]] = None
+        try:
+            async with deadline:
+                result = await self._execute_with(
+                    task=config.goal,
+                    context=dict(config.shared_context or {}),
+                    formation=config.formation,
+                    members=members,
+                    supervisor=supervisor,
+                    limits=limits,
+                )
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+        # Decided once: the timeout result and limit precedence must agree.
+        timed_out = result is None or deadline.expired()
+        if timed_out:
+            # Also covers a member that swallowed cancellation and returned late.
+            # Partial output after the deadline is not a completed team result.
+            result = {
+                "success": False,
+                "error": f"Team timed out after {limits.timeout_seconds:g}s",
+                "member_results": {},
+                "final_output": "",
+                "formation": config.formation.value,
+                "total_tool_calls": limits.tool_calls,
+            }
+        if limits.violation and not timed_out:
+            # A refused or over-budget member run means the team did not complete its work
+            # within its declared limits, even when a formation tolerates partial success.
+            # The declared limit is the root cause, so it outranks any other error.
+            result = {**result, "success": False, "error": limits.violation}
         return self._dict_result_to_team_result(result, formation=config.formation)
 
     # =========================================================================

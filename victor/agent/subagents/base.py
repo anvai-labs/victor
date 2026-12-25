@@ -136,6 +136,8 @@ class SubAgentConfig:
     model_override: Optional[str] = None
     temperature_override: Optional[float] = None
     reasoning_effort_override: Optional[str] = None
+    # A whole-chat retry can repeat a tool effect after a lost provider response.
+    retry_chat: bool = True
 
     def resolve_member_session_id(self, parent_session_id: Optional[str] = None) -> str:
         """Resolve THE session id for this member's run.
@@ -384,12 +386,18 @@ class SubAgent(IAgent):  # type: ignore[misc]
         """
         return None
 
-    def _build_member_approval_handler(self) -> Optional["ApprovalHandler"]:
-        """Wrap the session's policy ASK approval handler to tag this member (ADR-023).
+    def _member_approval_container(self) -> Any:
+        """Return the parent runtime's container, if this parent exposes one."""
+        from victor.core.container import ServiceContainer
 
-        Team members share the session's DI container (the global container the client
-        registers the terminal approval handler into), so a member's ASK-gated tool already
-        resolves that handler. This wrapper stamps the member's identity onto each
+        accessor = getattr(self.parent, "get_service_container", None)
+        container = accessor() if callable(accessor) else None
+        return container if isinstance(container, ServiceContainer) else None
+
+    def _build_member_approval_handler(self) -> Optional["ApprovalHandler"]:
+        """Wrap the owning session's policy ASK approval handler (ADR-023).
+
+        This wrapper stamps the member's identity onto each
         :class:`ApprovalRequest` (``context["member_id"]`` / ``["member_role"]``) so the
         shared terminal modal can show *which* member is asking (surfaces read the context;
         the framework policy site stays member-agnostic).
@@ -408,7 +416,10 @@ class SubAgent(IAgent):  # type: ignore[misc]
             from victor.core import get_container
             from victor.agent.policies import PolicyApprovalHandler
 
-            holder = get_container().get_optional(PolicyApprovalHandler)
+            container = self._member_approval_container()
+            holder = (container if container is not None else get_container()).get_optional(
+                PolicyApprovalHandler
+            )
         except Exception:  # pragma: no cover - defensive; approval is best-effort
             holder = None
         inner = getattr(holder, "handler", None) if holder is not None else None
@@ -462,10 +473,9 @@ class SubAgent(IAgent):  # type: ignore[misc]
         provider = self.config.provider_override or self._context.provider
         model = self.config.model_override or self._context.model
         if self.config.provider_override is not None:
+            # Its own name decides how the member's calls and replies are read.
             provider_name = getattr(
-                self.config.provider_override,
-                "provider_name",
-                self._context.provider_name,
+                self.config.provider_override, "name", self._context.provider_name
             )
         else:
             provider_name = self._context.provider_name
@@ -488,9 +498,18 @@ class SubAgent(IAgent):  # type: ignore[misc]
         # middleware (built synchronously in __init__) resolves it — tagging the shared
         # terminal modal with member_id — without threading a constructor param through the
         # decomposed orchestrator hotspot. Reset immediately: the middleware has captured it.
-        from victor.agent.member_approval_context import current_member_approval_handler
+        from victor.agent.member_approval_context import (
+            MEMBER_APPROVAL_FALLBACK,
+            current_member_approval_handler,
+        )
 
-        _approval_token = current_member_approval_handler.set(self._build_member_approval_handler())
+        handler = self._build_member_approval_handler()
+        approval_binding = (
+            MEMBER_APPROVAL_FALLBACK
+            if handler is None and self._member_approval_container() is not None
+            else handler
+        )
+        _approval_token = current_member_approval_handler.set(approval_binding)
         try:
             orchestrator = AgentOrchestrator(
                 settings=settings,
@@ -633,7 +652,7 @@ class SubAgent(IAgent):  # type: ignore[misc]
             ProviderTimeoutError,
         )
 
-        max_attempts = 3
+        max_attempts = 3 if self.config.retry_chat else 1
         base_delay = 1.0  # Start with 1 second
         max_delay = 60.0  # Cap at 60 seconds
 
@@ -653,7 +672,11 @@ class SubAgent(IAgent):  # type: ignore[misc]
                     logger.debug(f"   {refresh_icon} Retry attempt {attempt}/{max_attempts}...")
 
                 # Try to execute the chat
-                response = await self.orchestrator.chat(self.config.task)
+                response = await self.orchestrator.chat(
+                    self.config.task,
+                    # Plan steps such as "read Cargo.toml" need only the tool result.
+                    runtime_context_overrides={"deterministic_fast_path": True},
+                )
 
                 if attempt > 1:
                     logger.debug(

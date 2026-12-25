@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 import yaml
+from victor.core.yaml_utils import safe_load as yaml_safe_load
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +163,7 @@ def _load_config() -> Dict[str, Any]:
     if bundled_path.exists():
         try:
             with open(bundled_path, "r") as f:
-                config = yaml.safe_load(f) or {}
+                config = yaml_safe_load(f) or {}
             logger.debug(f"Loaded bundled metrics config from {bundled_path}")
         except Exception as e:
             logger.warning(f"Failed to load bundled metrics config: {e}")

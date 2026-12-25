@@ -447,7 +447,7 @@ _cache_enabled: bool = False  # Disabled - OS page cache handles this better
 # ============================================================================
 # SANDBOX PATH ENFORCEMENT (P4 - Explore/Plan Mode Restrictions)
 # ============================================================================
-# In EXPLORE and PLAN modes, file writes are restricted to the sandbox directory
+# In non-BUILD modes, file writes are restricted to the sandbox directory
 # (.victor/sandbox/) to prevent accidental modifications to the main codebase.
 
 
@@ -456,27 +456,25 @@ def get_sandbox_path() -> Optional[Path]:
 
     Returns:
         Path to sandbox directory if in restricted mode, None if unrestricted.
+
+    Raises:
+        PermissionError: The current mode has no safe writable location.
     """
-    try:
-        from victor.core.mode_controller import get_mode_controller
+    from victor.core.mode_controller import get_mode_controller
 
-        controller = get_mode_controller()
-        config = controller.config
-
-        if config.sandbox_dir and config.allow_sandbox_edits:
-            # Sandbox is enabled for this mode
-            return Path.cwd() / config.sandbox_dir
-        elif not config.allow_all_tools and (
-            "write_file" in config.disallowed_tools or "edit_files" in config.disallowed_tools
-        ):
-            # Writing is disallowed in this mode (no sandbox exception)
-            return None
-
-        # Unrestricted mode (BUILD) - no sandbox enforcement
-        return None
-    except Exception:
-        # If mode controller not available, default to unrestricted
-        return None
+    controller = get_mode_controller()
+    config = controller.config
+    if not controller.is_tool_allowed("write"):
+        raise PermissionError("The active mode does not permit file writes")
+    if config.sandbox_dir and config.allow_sandbox_edits:
+        root = Path.cwd().resolve()
+        sandbox = root / config.sandbox_dir
+        if sandbox.resolve() != sandbox or not sandbox.is_relative_to(root) or sandbox == root:
+            raise PermissionError("Mode sandbox must be an unredirected project subdirectory")
+        return sandbox
+    if not config.allow_all_tools:
+        raise PermissionError("Restricted mode has no writable sandbox")
+    return None
 
 
 def enforce_sandbox_path(file_path: Path) -> None:
@@ -491,31 +489,18 @@ def enforce_sandbox_path(file_path: Path) -> None:
     from victor.tools.write_path_policy import get_active_write_policy
 
     policy = get_active_write_policy()
-    if policy is not None:
-        if not policy.allows(file_path):
-            try:
-                from victor.core.mode_controller import get_mode_controller
+    if policy is not None and not policy.allows(file_path):
+        raise PermissionError(f"Active task policy does not permit writing to '{file_path}'.")
 
-                mode = get_mode_controller().current_mode.value.upper()
-            except Exception:
-                mode = "RESTRICTED"
-            raise PermissionError(
-                f"[{mode} MODE] Cannot write to '{file_path}'.\n"
-                f"Analysis-safe paths: .victor/analysis/, ./tmp/, ./docs/*.md, "
-                f"./ANALYSIS-*.md, ./CHECKPOINT-*.md, /tmp/**"
-            )
-        return  # Policy satisfied — skip legacy sandbox check
-
-    # Legacy sandbox path (no policy set — unchanged behavior)
+    # Task and mode grants intersect: neither can widen the other.
     sandbox = get_sandbox_path()
 
     if sandbox is None:
         return
 
-    sandbox.mkdir(parents=True, exist_ok=True)
-
     try:
-        file_path.resolve().relative_to(sandbox.resolve())
+        file_path.resolve().relative_to(sandbox)
+        sandbox.mkdir(parents=True, exist_ok=True)
     except ValueError:
         try:
             from victor.core.mode_controller import get_mode_controller

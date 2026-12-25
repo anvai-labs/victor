@@ -3,6 +3,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import pytest
 
 from victor.agent.services.planning_chat_runtime import PlanningChatRuntime
+from victor.agent.services.planning_runtime import PlanningMode
 from victor.providers.base import CompletionResponse
 
 
@@ -20,7 +21,7 @@ async def test_planning_chat_runtime_caches_planning_service_on_runtime_host():
         planning_cls.return_value = planning_instance
 
         runtime = PlanningChatRuntime(runtime_host)
-        result = await runtime.run("plan this")
+        result = await runtime.run("plan this", force=True)
 
     assert result is response
     assert runtime_host._service_planning_coordinator is planning_instance
@@ -30,6 +31,7 @@ async def test_planning_chat_runtime_caches_planning_service_on_runtime_host():
     planning_instance.chat_with_planning.assert_awaited_once_with(
         "plan this",
         task_analysis="task-analysis",
+        mode=PlanningMode.ALWAYS,
     )
 
 

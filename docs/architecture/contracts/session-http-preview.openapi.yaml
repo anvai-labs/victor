@@ -1,0 +1,281 @@
+openapi: 3.1.0
+info:
+  title: Victor ephemeral session HTTP preview
+  version: 0.0.0-preview
+  x-victor-status: review-only
+  description: >-
+    Unmounted design artifact. Not a deployed endpoint, public approval, or SDK
+    generation input. The authentication binding and SSE event contract require
+    separate review. No durable runs, reconnect handles, or replay in this slice.
+security:
+  - PreviewOAuthBearer: []
+  - PreviewVictorKey: []
+paths:
+  /v1/workspaces/{workspace_id}/sessions:
+    parameters:
+      - $ref: '#/components/parameters/Workspace'
+    post:
+      operationId: createSession
+      description: Resolve the workspace and approved definition; reserve before initialization. Return only when ready.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SessionCreate' }
+      responses:
+        '201':
+          description: Ready ephemeral session. A new ID is never reused.
+          headers:
+            Location:
+              required: true
+              schema: { type: string, format: uri-reference }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/TargetUnavailable' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/CapacityExhausted' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /v1/workspaces/{workspace_id}/sessions/{session_id}:
+    parameters:
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/SessionId'
+    get:
+      operationId: getSession
+      description: Read authorized ephemeral metadata. Does not take a mutation claim or return past turns.
+      responses:
+        '200':
+          description: Current session metadata
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/SessionUnavailable' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      operationId: closeSession
+      description: Take ownership of the drain, revoke new access, and request stop. Only the initiating, still-authorized request receives the close outcome.
+      responses:
+        '204': { description: Confirmed local cleanup; no body. This is not proof of external rollback. }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/SessionUnavailable' }
+        '503':
+          description: Unavailable service or cleanup unconfirmed for the original authorized close request. Later lookups still return concealed absence.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/CloseUnavailableProblem' }
+  /v1/workspaces/{workspace_id}/sessions/{session_id}/reset:
+    parameters:
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/SessionId'
+    post:
+      operationId: resetSession
+      description: Clear conversation state only against the expected revision and under the turn claim.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Reset' }
+      responses:
+        '200':
+          description: Committed reset with the next revision. Owner and definition are unchanged.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/SessionUnavailable' }
+        '409': { $ref: '#/components/responses/MutationConflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /v1/workspaces/{workspace_id}/sessions/{session_id}/turns:
+    parameters:
+      - $ref: '#/components/parameters/Workspace'
+      - $ref: '#/components/parameters/SessionId'
+    post:
+      operationId: streamSessionTurn
+      description: Admit one request-owned turn before committing headers. No deferred execution or durable acknowledgement.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TurnStart' }
+      responses:
+        '200':
+          description: Turn admitted, not completed. The SSE event and outcome contract is a separate required review.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/SessionUnavailable' }
+        '409': { $ref: '#/components/responses/MutationConflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+components:
+  securitySchemes:
+    PreviewOAuthBearer:
+      type: http
+      scheme: bearer
+      description: >-
+        Draft native hosted OAuth access-token path; the configured Victor
+        verifier owns issuer, audience, freshness and grants. No fallback.
+    PreviewVictorKey:
+      type: http
+      scheme: VictorKey
+      description: >-
+        Draft native service-key or authenticated local-key path. The configured
+        profile selects the namespace and grants; keys are not OAuth bearer
+        tokens. Match the HTTP scheme case-insensitively, not the credential.
+        Exactly one Authorization credential may be sent. This alternative
+        does not approve the scheme or browser credentials.
+  parameters:
+    Workspace:
+      name: workspace_id
+      in: path
+      required: true
+      description: Server-issued, unambiguous workspace selector, not a filesystem path or grant.
+      schema: { $ref: '#/components/schemas/Identifier' }
+    SessionId:
+      name: session_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Identifier' }
+  responses:
+    InvalidRequest:
+      description: Invalid request, including an idempotency header on the ephemeral mutation surface.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/InvalidRequestProblem' }
+    Unauthenticated:
+      description: Credential missing, invalid or disallowed under the configured profile. A scope-independent verifier outage is a service error, not a challenge.
+      headers:
+        WWW-Authenticate:
+          required: true
+          schema: { type: string }
+          description: Applicable configured challenges; multiple may be sent. This does not combine request credentials.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/UnauthenticatedProblem' }
+    TargetUnavailable:
+      description: Workspace or definition is either unavailable or not authorized. Same body for both.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/TargetUnavailableProblem' }
+    SessionUnavailable:
+      description: Missing, foreign, expired, draining or unauthorized session. No implicit creation.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/SessionUnavailableProblem' }
+    MutationConflict:
+      description: Authorized mutation rejected before effects; inspect current state rather than auto-retry.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ConflictProblem' }
+    PayloadTooLarge:
+      description: Request exceeds the configured raw-body or decoded-message bound.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/PayloadTooLargeProblem' }
+    CapacityExhausted:
+      description: Admission capacity exhausted; no construction or deferred admission.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/CapacityProblem' }
+    ServiceUnavailable:
+      description: A required service or capability is unavailable; no downgrade.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ServiceUnavailableProblem' }
+  schemas:
+    Identifier:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[A-Za-z0-9][A-Za-z0-9_-]*$'
+    SessionCreate:
+      type: object
+      additionalProperties: false
+      required: [definition_id]
+      properties:
+        definition_id: { $ref: '#/components/schemas/Identifier' }
+    Session:
+      type: object
+      additionalProperties: false
+      required: [session_id, definition_id, definition_revision, revision, state]
+      properties:
+        session_id: { $ref: '#/components/schemas/Identifier' }
+        definition_id: { $ref: '#/components/schemas/Identifier' }
+        definition_revision: { $ref: '#/components/schemas/Identifier' }
+        revision:
+          $ref: '#/components/schemas/Identifier'
+          description: Opaque URL-safe equality token for mutation, not an ETag, grant, or receipt.
+        state:
+          enum: [ready, busy, reconciliation_required]
+    Reset:
+      type: object
+      additionalProperties: false
+      required: [expected_revision]
+      properties:
+        expected_revision: { $ref: '#/components/schemas/Identifier' }
+    TurnStart:
+      type: object
+      additionalProperties: false
+      required: [expected_revision, message]
+      properties:
+        expected_revision: { $ref: '#/components/schemas/Identifier' }
+        message:
+          type: string
+          minLength: 1
+          maxLength: 32768
+          description: Plain user prompt. Enforce the decoded UTF-8 byte bound separately.
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, code]
+      properties:
+        type: { const: 'about:blank' }
+        title: { type: string, minLength: 1, maxLength: 80 }
+        status: { type: integer }
+        code: { type: string }
+    InvalidRequestProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - properties: { status: { const: 400 }, code: { const: invalid_request } }
+    UnauthenticatedProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - properties: { status: { const: 401 }, code: { const: unauthenticated } }
+    TargetUnavailableProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - properties: { status: { const: 404 }, code: { const: target_unavailable } }
+    SessionUnavailableProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - properties: { status: { const: 404 }, code: { const: session_unavailable } }
+    ConflictProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - properties:
+            status: { const: 409 }
+            code: { enum: [session_busy, session_changed, session_reconciliation_required] }
+    PayloadTooLargeProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - properties: { status: { const: 413 }, code: { const: payload_too_large } }
+    CapacityProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - properties: { status: { const: 429 }, code: { const: capacity_exhausted } }
+    ServiceUnavailableProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - properties: { status: { const: 503 }, code: { const: service_unavailable } }
+    CloseUnavailableProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - properties: { status: { const: 503 }, code: { enum: [service_unavailable, close_unconfirmed] } }

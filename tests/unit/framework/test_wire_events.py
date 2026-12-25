@@ -52,6 +52,8 @@ class TestToWireEvent:
             to_wire_event(_event("stream_end")),
             to_wire_event(_event("progress", content="50% complete")),
             to_wire_event(_event("milestone", content="step 2 of 7")),
+            to_wire_event(_event("reply_start")),
+            to_wire_event(_event("reply_end")),
         ]
         assert all(w is not None for w in wires)
         assert {w["event"] for w in wires} == WIRE_EVENT_TYPES

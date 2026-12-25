@@ -818,8 +818,17 @@ export class VictorClient {
         messages: ChatMessage[],
         onChunk: (chunk: string) => void,
         onToolCall?: (toolCall: ToolCall) => void,
-        onEvent?: (event: StreamEvent) => void
+        onEvent?: (event: StreamEvent) => void,
+        signal?: AbortSignal
     ): Promise<void> {
+        const abortError = () => {
+            const error = new Error('Chat stream cancelled before completion; outcome is unknown');
+            error.name = 'AbortError';
+            return error;
+        };
+        if (signal?.aborted) {
+            throw abortError();
+        }
         try {
             // Compatibility with the two existing request contracts: core
             // consumes messages; the web backend consumes message/session_id.
@@ -834,10 +843,11 @@ export class VictorClient {
             };
             const response = await this.client.post('/chat/stream', body, {
                 responseType: 'stream',
+                ...(signal ? { signal } : {}),
             });
             const headers = (response.headers ?? {}) as Record<string, unknown>;
             const sessionId = headers['x-session-id'] ?? headers['X-Session-Id'];
-            if (typeof sessionId === 'string' && sessionId) {
+            if (!signal?.aborted && typeof sessionId === 'string' && sessionId) {
                 this.chatSessionId = sessionId;
             }
 
@@ -850,6 +860,7 @@ export class VictorClient {
                     stream.removeListener('data', onData);
                     stream.removeListener('end', onEnd);
                     stream.removeListener('aborted', onEnd);
+                    signal?.removeEventListener('abort', onAbort);
                     // Keep the guarded error listener until close: destroying an
                     // Axios response can itself emit an asynchronous error.
                     stream.destroy?.();
@@ -861,10 +872,21 @@ export class VictorClient {
                     resolve: () => finish(),
                     reject: (error: Error) => finish(error),
                 };
+                // User callbacks can abort synchronously. Do not publish another
+                // callback from the same SSE frame (or the rest of the buffer).
+                const emitChunk = (chunk: string) => {
+                    if (!settle.done) { onChunk(chunk); }
+                };
+                const emitTool = (call: ToolCall) => {
+                    if (!settle.done) { onToolCall?.(call); }
+                };
+                const emitEvent = (event: StreamEvent) => {
+                    if (!settle.done) { onEvent?.(event); }
+                };
                 const onPayload = (payload: string): boolean => {
                     if (settle.done) return false;
                     if (payload === '[DONE]') {
-                        onEvent?.({ type: 'done', raw: { type: 'done' } });
+                        emitEvent({ type: 'done', raw: { type: 'done' } });
                         settle.resolve();
                         return false;
                     }
@@ -879,7 +901,7 @@ export class VictorClient {
                         if (data.v !== 1 || typeof data.event !== 'string' || !data.event) {
                             throw new VictorError('Unsupported chat wire event', VictorErrorType.Validation);
                         }
-                        this._handleWireEvent(data, onChunk, onToolCall, onEvent, settle);
+                        this._handleWireEvent(data, emitChunk, emitTool, emitEvent, settle);
                         return !settle.done;
                     }
                     if (typeof data.type !== 'string' || !data.type) {
@@ -892,9 +914,9 @@ export class VictorClient {
                     if (data.type === 'content') {
                         const content = typeof data.content === 'string' ? data.content : '';
                         if (content) {
-                            onChunk(content);
+                            emitChunk(content);
                         }
-                        onEvent?.({
+                        emitEvent({
                             type: 'content',
                             content,
                             requestId,
@@ -912,17 +934,17 @@ export class VictorClient {
                         );
                         if (onToolCall) {
                             for (const toolCall of toolCalls) {
-                                onToolCall(toolCall);
+                                emitTool(toolCall);
                             }
                         }
-                        onEvent?.({
+                        emitEvent({
                             type: 'tool_call',
                             toolCalls,
                             requestId,
                             raw: data,
                         });
                     } else if (data.type === 'request') {
-                        onEvent?.({
+                        emitEvent({
                             type: 'request',
                             requestId: typeof data.request_id === 'string'
                                 ? data.request_id
@@ -933,7 +955,7 @@ export class VictorClient {
                         const message = typeof data.message === 'string'
                             ? data.message
                             : 'Unknown stream error';
-                        onEvent?.({
+                        emitEvent({
                             type: 'error',
                             error: message,
                             requestId,
@@ -941,7 +963,7 @@ export class VictorClient {
                         });
                         settle.reject(new VictorError(message, VictorErrorType.ServerError));
                     } else {
-                        onEvent?.({
+                        emitEvent({
                             type: typeof data.type === 'string' ? data.type : 'unknown',
                             requestId,
                             raw: data,
@@ -954,23 +976,34 @@ export class VictorClient {
                     try { decoder.push(chunk, onPayload); }
                     catch (error) { finish(this._handleError(error)); }
                 };
-                const onEnd = () => finish(new VictorError(
+                const onAbort = () => finish(abortError());
+                const onEnd = () => finish(signal?.aborted ? abortError() : new VictorError(
                     'Chat stream interrupted before an explicit terminator; outcome is unknown',
                     VictorErrorType.Network
                 ));
-                const onError = (error: Error) => finish(this._handleError(error));
+                const onError = (error: Error) => finish(
+                    signal?.aborted ? abortError() : this._handleError(error)
+                );
                 const onClose = () => {
                     onEnd();
                     stream.removeListener('error', onError);
                     stream.removeListener('close', onClose);
                 };
-                stream.on('data', onData);
-                stream.on('end', onEnd);
-                stream.on('aborted', onEnd);
                 stream.on('error', onError);
                 stream.on('close', onClose);
+                if (signal?.aborted) {
+                    onAbort();
+                    return;
+                }
+                signal?.addEventListener('abort', onAbort, { once: true });
+                stream.on('end', onEnd);
+                stream.on('aborted', onEnd);
+                stream.on('data', onData);
             });
         } catch (error) {
+            if (signal?.aborted) {
+                throw abortError();
+            }
             const handled = this._handleError(error);
             console.error('[VictorClient] streamChat error', handled);
             throw handled;

@@ -166,6 +166,32 @@ async def test_agent_executor_uses_output_key_and_runtime_graph_node_result() ->
             assert node_result.tool_calls_used == 2
 
 
+async def test_agent_constructor_failure_restores_parent_write_policy():
+    from unittest.mock import patch
+    from victor.tools.write_path_policy import get_active_write_policy
+    from victor.workflows.definition import ComputeOnlyConstraints
+
+    executor = AgentNodeExecutor(context=None)
+    node = AgentNode(
+        id="review",
+        name="Review",
+        role="researcher",
+        goal="Inspect",
+    )
+    node.constraints = ComputeOnlyConstraints()
+    before = get_active_write_policy()
+    with (
+        patch.object(executor, "_get_orchestrator", return_value=SimpleNamespace()),
+        patch(
+            "victor.agent.subagents.orchestrator.SubAgentOrchestrator",
+            side_effect=RuntimeError("setup"),
+        ),
+    ):
+        result = await executor.execute(node, {})
+    assert result["_error"] == "setup"
+    assert get_active_write_policy() is before
+
+
 @pytest.mark.asyncio
 async def test_agent_executor_fails_without_orchestrator() -> None:
     executor = AgentNodeExecutor(context=None)
@@ -184,6 +210,108 @@ async def test_agent_executor_fails_without_orchestrator() -> None:
     assert isinstance(node_result, GraphNodeResult)
     assert node_result.success is False
     assert node_result.error == result["_error"]
+
+
+async def test_failed_team_cannot_reuse_stale_success(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from victor.workflows.executors.team import TeamStepExecutor
+
+    monkeypatch.setattr("victor.teams.create_coordinator", lambda **_: SimpleNamespace())
+    node = TeamStepWorkflow(id="t", name="T", goal="test", members=[{"role": "tester"}])
+    result = await TeamStepExecutor().execute(node, {"team_result": {"success": True}})
+    assert not result["_node_results"]["t"].success
+    assert not result["team_result"]["success"]
+
+
+async def test_router_dispatches_only_selected_workflow_member(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from victor.core.shared_types import SubAgentRole
+    from victor.workflows.executors.team import TeamStepExecutor
+
+    calls = []
+
+    class LocalWorkers:
+        def __init__(self, parent):
+            pass
+
+        async def spawn(self, **kwargs):
+            calls.append((kwargs["member_id"], kwargs["role"], kwargs["allowed_tools"]))
+            return SimpleNamespace(success=True, summary="done")
+
+    monkeypatch.setattr("victor.agent.subagents.orchestrator.SubAgentOrchestrator", LocalWorkers)
+    node = TeamStepWorkflow(
+        id="route",
+        name="Route",
+        goal="verify behavior",
+        team_formation="dynamic_router",
+        shared_context={"router_routes": {"verify": "check"}},
+        members=[
+            {"id": "change", "role": "executor"},
+            {"id": "check", "role": "tester", "allowed_tools": []},
+        ],
+    )
+    executor = TeamStepExecutor(SimpleNamespace(orchestrator=object()))
+    result = await executor.execute(node, {})
+    assert calls == [("check", SubAgentRole.TESTER, [])]
+    assert result["team_result"]["success"]
+    assert result["team_result"]["formation"] == "dynamic_router"
+
+
+async def test_team_executor_preserves_runtime_semantics(monkeypatch) -> None:
+    from victor.core.shared_types import SubAgentRole
+    from victor.framework.workflows.nodes import TeamStep
+    from victor.teams.types import TeamFormation
+    from victor.workflows.executors.team import TeamStepExecutor
+
+    dispatched = []
+
+    async def capture(step, orchestrator, state):
+        dispatched.append(step)
+        return {"team_result": {"success": True}}
+
+    monkeypatch.setattr(TeamStep, "execute_async", capture)
+    node = TeamStepWorkflow(
+        id="t",
+        name="T",
+        goal="test",
+        members=[
+            {
+                "role": "TESTER",
+                "allowed_tools": [],
+                "formation_role": "critic",
+                "reports_to": "lead",
+            }
+        ],
+    )
+    executor = TeamStepExecutor()
+    for formation in TeamFormation:
+        node.team_formation = formation.value.upper()
+        await executor.execute(node, {})
+        step = dispatched.pop()
+        assert step.team_formation is formation
+        (member,) = step.members
+        assert member.role is SubAgentRole.TESTER
+        assert member.allowed_tools == []
+        assert member.formation_role == "critic"
+        assert member.reports_to == "lead"
+
+    for formation_name, fields in [
+        ("typo", {}),
+        ("parallel", {"role": "typo"}),
+        ("parallel", {"provider": "fixture"}),
+        ("parallel", {"model": "fixture"}),
+        ("parallel", {"alowed_tools": []}),
+        ("parallel", {"allowed_tools": "read"}),
+        ("parallel", {"allowed_tools": [None]}),
+        ("parallel", {"is_manager": "false"}),
+        ("parallel", {"can_delegate": "false"}),
+    ]:
+        node.team_formation = formation_name
+        node.members = [fields]
+        result = await executor.execute(node, {})
+        assert not result["_node_results"]["t"].success
+        assert not dispatched
 
 
 @pytest.mark.asyncio

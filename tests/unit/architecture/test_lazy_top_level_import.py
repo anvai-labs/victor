@@ -123,11 +123,20 @@ assert victor.agent is agent_pkg  # mock.patch("victor.agent...") depends on thi
 # - victor.core.verticals.package_schema: vertical-validation CI entry
 # - victor.classification: cycle via framework.task.complexity
 # - victor.protocols: cycle via agent.runtime_intelligence_pipeline
+# The lazy victor.agent facade no longer enters through the orchestrator either:
+# - response_completer and planning: cycle via the agent services package
+# - streaming: cycle via services.chat_stream_executor
 _DIRECT_ENTRY_MODULES = [
     "victor.core.verticals.package_schema",
     "victor.core.verticals",
     "victor.classification",
     "victor.protocols",
+    "victor.agent.response_completer",
+    "victor.agent.planning.base",
+    "victor.agent.streaming",
+    "victor.agent.services.chat_stream_executor",
+    "victor.agent.services.turn_execution_runtime",
+    "victor.ui.slash.commands.status",
 ]
 
 
@@ -139,3 +148,62 @@ def test_direct_submodule_entry_has_no_import_cycle(module: str) -> None:
         f"direct `import {module}` failed — an import cycle regressed:\n"
         f"{result.stdout.strip() or result.stderr.strip()}"
     )
+
+
+def test_graph_import_keeps_agent_runtime_deferred() -> None:
+    """Importing a graph must not bootstrap the agent or its workflow discovery."""
+    result = _run("""
+import os
+import sys
+os.environ.pop("VICTOR_LIGHT_IMPORT", None)
+import victor.agent as pkg
+
+assert "AgentOrchestrator" in dir(pkg)
+assert "victor.agent.orchestrator" not in sys.modules
+from victor.framework.graph import StateGraph
+from victor.framework import agent
+from victor.framework.decorators import agent as decorator
+
+assert agent is decorator
+assert callable(pkg)
+assert "victor.agent.orchestrator" not in sys.modules
+assert "victor.workflows.unified_compiler" not in sys.modules
+from victor.agent import AgentOrchestrator
+from victor.agent.orchestrator import AgentOrchestrator as canonical
+
+assert AgentOrchestrator is canonical is pkg.AgentOrchestrator
+""")
+    assert result.returncode == 0, result.stderr
+
+
+def test_agent_facade_preserves_exports_and_aliases() -> None:
+    result = _run("""
+import os
+os.environ.pop("VICTOR_LIGHT_IMPORT", None)
+import victor.agent as pkg
+from victor.agent import *
+
+assert set(pkg.__all__).issubset(dir(pkg))
+assert all(globals()[name] is getattr(pkg, name) for name in pkg.__all__)
+assert IntelligentAgentPipeline is RuntimeIntelligencePipeline
+assert get_intelligent_agent is get_runtime_intelligence_pipeline
+assert clear_intelligent_agent_cache is clear_runtime_intelligence_pipeline_cache
+assert not hasattr(pkg, "UnknownExport")
+from victor.framework.graph import StateGraph
+from victor.framework import agent
+from victor.framework.decorators import agent as decorator
+assert agent is decorator
+""")
+    assert result.returncode == 0, result.stderr
+
+
+def test_agent_light_import_keeps_exports_disabled() -> None:
+    result = _run("""
+import os
+os.environ["VICTOR_LIGHT_IMPORT"] = "1"
+import victor.agent as pkg
+assert not pkg.__all__
+assert not hasattr(pkg, "AgentOrchestrator")
+assert callable(pkg)
+""")
+    assert result.returncode == 0, result.stderr

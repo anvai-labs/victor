@@ -27,6 +27,14 @@ Complete reference for all Victor CLI commands.
 
 ---
 
+## Independent review
+
+See the [evidence board operator guide](evidence-board.md) for provider selection,
+packet format, decision rules, limitations and reproducible smoke tests.
+`victor review pr` and `victor review diff` run a change-review team;
+`victor review board` checks independent assessments against supplied sources.
+These are different from `victor chat --mode review`.
+
 ## Core Commands
 
 ### victor (default)
@@ -62,7 +70,9 @@ Start an interactive chat session in CLI mode.
 victor chat                         # Default provider/model
 victor chat --provider anthropic --model claude-sonnet-4-5
 victor chat --stream                # Enable streaming (default)
-victor chat --mode plan             # Start in planning mode
+victor chat --mode plan             # Analysis with sandbox-only editing
+victor chat --planning "Review src" # Generate and execute a structured plan
+victor chat --no-planning           # Disable automatic structured planning
 ```
 
 **Options:**
@@ -72,11 +82,104 @@ victor chat --mode plan             # Start in planning mode
 | `--profile, -p` | Use a saved profile |
 | `--provider` | LLM provider (anthropic, openai, ollama, etc.) |
 | `--model, -m` | Model name |
+| `--coding-plan` | Use the Z.AI coding-plan endpoint. A configured gateway still routes the request. |
+| `--lib-mode` | Connect to the provider's own endpoint with its own credential, ignoring a configured gateway, an inherited base URL or the provider-default account. Needs `--provider`. |
+| `--planning` / `--no-planning` | Force or disable structured plan execution. Independent of `--mode`: planning does not grant additional tool permissions. If forced plan generation fails, the turn fails instead of switching to direct chat. |
 | `--stream/--no-stream` | Enable/disable streaming |
 | `--mode` | Agent mode: build, plan, review, delegate, explore |
 | `--tool-budget` | Override tool call budget |
 | `--resume, -r` | Resume session by ID |
 | `--log-level` | Set logging level |
+
+**Coding-plan teams**
+
+An explicit `exec: team` step uses the existing supervisor and worker unless a
+formation is specified. These are examples of structured plan steps, not YAML
+workflow nodes or new CLI flags:
+
+```json
+[
+  {"id":"inspect", "type":"research", "desc":"Trace parsing and inspect tests", "exec":"team", "formation":"parallel", "tools":["read","grep"], "tool_calls":8},
+  {"id":"fix", "type":"feature", "desc":"Correct EOF handling", "exec":"team", "formation":"pipeline", "tools":["read","edit"], "tool_calls":12, "deps":["inspect"]}
+]
+```
+
+- `parallel` runs a researcher and a reviewer on the same task with distinct
+  assignments. Both must deliver. Use a research or review step with an explicit
+  subset of `read`, `ls`, `grep`, `code_search`.
+- `pipeline` runs one implementer followed by a read-only reviewer. Use an
+  implementation step with inspection tools and `write` or `edit`. The reviewer
+  receives up to 8,192 characters of the implementation report as untrusted data.
+  A passing review requires `PASS` on its own first line and a rationale. This
+  checks delivery, not the truth of the review or whether tests actually passed.
+
+- `reflection` alternates one implementer and one read-only reviewer for up to
+  `rounds` (1–3, default 2) rounds. The step must declare its acceptance criteria in
+  `exit`. Each round the reviewer returns a strict JSON verdict
+  (`{"verdict":"satisfied"|"needs_work","feedback":...}`); its feedback drives the
+  next revision. The step completes only when the reviewer accepts within the declared
+  rounds. Exhausted rounds, a non-JSON verdict, or a failed member run fail the step
+  without output. Acceptance is the reviewer's judgment, not proof that the criteria
+  hold.
+
+  ```json
+  {"id":"fix", "type":"feature", "desc":"Correct EOF handling", "exec":"team", "formation":"reflection", "rounds":2, "tools":["read","edit"], "tool_calls":12, "exit":["Parser accepts EOF","A regression test covers EOF"]}
+  ```
+
+The presets split 2–40 total tool calls between fixed members; reflection divides
+them evenly across its rounds (at least two per round).
+They require parent-enabled tools, never grant permissions, and run apart from
+other steps. Both members must report tool use within budget. A failed review
+blocks dependents; it does not roll back edits. Pipeline and reflection workers do not retry
+whole chats, and the planner does not repeat a team to repair missing evidence.
+Use one formation field (`formation` or `team_formation`), not a custom roster.
+
+**Structured plan checkpoints**
+
+Approving the plan does not approve an `approval` or `checkpoint` step. When
+Victor reaches one of these steps, later work waits for a separate decision,
+even if the plan omitted a dependency. A refusal or missing decision stops the
+plan. The default chat path has no checkpoint handler: it reports failure rather
+than reading from stdin or silently approving. This is not a resumable pause.
+
+A Python host can supply `PlanningRuntimeService(..., checkpoint_callback=decide)`.
+The async `decide(step, context)` must return `(approved: bool, feedback: str)`
+for that specific decision. Bind the decision to the current session, plan and
+step. Never derive it from model-generated text or tool output. A handler error
+or malformed response is not approval. Tool permissions still apply.
+
+**Operational modes**
+
+| Mode | Intended work | File tools | Shell |
+|---|---|---|---|
+| `build` | Implement and test changes | Write and edit | Available |
+| `plan` | Analyze and draft an implementation plan | Sandbox write and edit | Denied |
+| `review` | Report findings with evidence | Sandbox write for notes; no edit | Denied |
+| `delegate` | Prepare worker scopes and merge plans | Sandbox write and edit | Denied |
+| `explore` | Navigate code and research, including web tools | Sandbox write for notes; no edit | Denied |
+
+For inspection, `git_inspect(operation="status")` lists **staged** paths only,
+`diff` shows the staged patch, and `log` shows the last ten commits. There are no
+free-form flags or path arguments. This does not enable the mixed `git` tool or
+shell. An empty staged diff says nothing about unstaged or untracked files.
+
+Use `SessionConfig(mode="review")` to bind a client and `client.switch_mode("plan")`
+to change that client without resetting other sessions. The CLI, embedded browser,
+`POST /agents/start` and VS Code agent picker recognize all five modes. The remote
+browser transport does not yet carry restrictions and rejects non-Build requests.
+Delegate prepares work; selecting it does not launch workers, approve edits or merge.
+For teams, distinguish the returned `delegate_follow_up_contract` (data) from
+`UnifiedTeamCoordinator.execute_follow_up_contract(contract, step_id=...)` (an
+execution request). Inspect the selected task, worker boundaries, validation and
+approval requirements before dispatch. Use an explicit step ID; omission can
+select the primary step. `execute_follow_up_request` takes a task and context,
+not proof of approval. Never feed untrusted model output directly to either API.
+
+The sandbox is `.victor/sandbox/` under the project directory. These are upper
+limits: session enablement, task write policies and tool approvals can further
+restrict access. Selecting `delegate` does not itself spawn workers, and
+`--planning` does not change modes. Workflow stages and budget profiles do not
+grant tool permissions.
 
 **Examples:**
 
