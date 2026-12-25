@@ -225,8 +225,9 @@ async def test_disconnect_drains_turn_before_asgi_returns(
     }
     request = asyncio.create_task(server.app(scope, receive, send))
     try:
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(60):  # includes starting the services, slow on a busy runner
             await entered.wait()
+        async with asyncio.timeout(5):
             disconnected.set()
             await cleanup_started.wait()
             assert not request.done(), "ASGI returned before the turn began draining"
