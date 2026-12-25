@@ -83,6 +83,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that was not sent is recorded as "bound, not served", the suite verdict is
   `RED_NOT_SERVED`, and nothing is recorded for the candidate. Older artifacts that name a
   candidate only because it was configured are no longer counted as evidence.
+- `victor benchmark run-prompt-suite --start-task N` skipped N more tasks for each arm. Every
+  arm now runs the same tasks, and arms that ran different ones are not compared
+  (`RED_DIFFERENT_TASKS`). A task that timed out during setup no longer reports the prompt and
+  metrics of the task before it. A stored candidate whose text was edited is refused.
 - Prompt candidates are rewarded only by an independent check (an oracle, hidden tests or a
   benchmark verifier) of a run that was sent their text. The agent's score for its own turn is
   kept as a diagnostic, and ending a chat no longer rewards a candidate (FEP-0017).

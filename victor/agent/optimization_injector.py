@@ -304,8 +304,18 @@ class OptimizationInjector:
             self._resolved.setdefault(key, dict(payload))
 
     def candidates_in(self, prompt: str) -> List[Dict[str, Any]]:
-        """List the resolved candidates whose text appears in ``prompt``."""
-        return [p for p in self.resolved_candidates() if str(p["text"]).strip() in prompt]
+        """List the resolved candidates whose text appears in ``prompt``.
+
+        A candidate usually extends its parent, so a text found only inside a
+        longer candidate is not listed: the longer one is what was sent.
+        """
+        found = []
+        for payload in sorted(self.resolved_candidates(), key=lambda p: -len(str(p["text"]))):
+            text = str(payload["text"]).strip()
+            if text in prompt:
+                found.append(payload)
+                prompt = prompt.replace(text, "\0")
+        return [p for p in self.resolved_candidates() if p in found]
 
     def system_prompt_has_section(self, payload: Dict[str, Any], system_prompt: str) -> bool:
         """Whether ``system_prompt`` already carries the section of a turn-prefix payload.

@@ -9,6 +9,7 @@ These tests build real agents on a provider that records its requests, so they
 check the bytes a model would get and not what some component meant to send.
 """
 
+import asyncio
 import json
 import re
 from hashlib import md5
@@ -24,9 +25,18 @@ from victor.evaluation.agent_adapter import (
     PromptOptimizationBinding,
     VictorAgentAdapter,
 )
+from victor.evaluation.harness import PromptCandidateEvaluationSpec
+from victor.evaluation.protocol import (
+    BenchmarkTask,
+    BenchmarkType,
+    EvaluationConfig,
+    TaskResult,
+    TaskStatus,
+)
 from victor.framework.session_config import SessionConfig
 from victor.providers.registry import ProviderRegistry
 from victor.providers.zai_provider import ZAIProvider
+from victor.ui.commands import benchmark
 
 SECTIONS = ("ASI_TOOL_EFFECTIVENESS_GUIDANCE", "GROUNDING_RULES", "COMPLETION_GUIDANCE")
 USAGE = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
@@ -89,6 +99,18 @@ def store(section: str, *, benchmark_passed: bool = False) -> str:
     )
     CandidateRepository(coordinator.db).save(candidate)
     return candidate.text_hash
+
+
+def edit_stored_text(candidate_hash: str) -> None:
+    from victor.core.schema import Tables
+    from victor.framework.rl.coordinator import get_rl_coordinator
+
+    db = get_rl_coordinator().db
+    db.execute(
+        f"UPDATE {Tables.AGENT_PROMPT_CANDIDATE} SET text = 'edited' WHERE text_hash = ?",
+        (candidate_hash,),
+    )
+    db.commit()
 
 
 def candidate_text(section: str) -> str:
@@ -226,11 +248,15 @@ async def test_an_unmeasured_candidate_never_replaces_the_grounding_rules(reques
         ("GROUNDING_RULES_EXTENDED", None, "not in the system prompt sent to zai"),
         ("GROUNDING_RULES", "0123456789ab", "0123456789ab"),
         ("NO_SUCH_SECTION", "0123456789ab", "Unknown prompt section"),
+        ("GROUNDING_RULES", "edited", "was edited after it was stored"),
     ],
 )
 async def test_a_binding_that_cannot_be_served_fails_before_a_request(
     requests, optimization, section, candidate_hash, message
 ):
+    if candidate_hash == "edited":
+        candidate_hash = store(section)
+        edit_stored_text(candidate_hash)
     bound = binding(section, candidate_hash or store(section))
     with pytest.raises(ValueError, match=message):
         await make_adapter(bound)
@@ -257,9 +283,6 @@ async def test_every_arm_is_checked_and_every_problem_named(requests, monkeypatc
 
 async def test_a_suite_with_a_bad_arm_stops_before_the_baseline(requests, monkeypatch):
     """The command checks all arms first, so a typo does not cost a baseline run."""
-    from victor.evaluation.harness import PromptCandidateEvaluationSpec
-    from victor.evaluation.protocol import BenchmarkType, EvaluationConfig
-    from victor.ui.commands import benchmark
 
     async def run_arm(**kwargs):
         raise AssertionError("an arm was run")
@@ -268,20 +291,104 @@ async def test_a_suite_with_a_bad_arm_stops_before_the_baseline(requests, monkey
     monkeypatch.setattr(benchmark, "_run_benchmark_async", run_arm)
 
     with pytest.raises(ValueError, match="bad000000001"):
-        await benchmark._run_prompt_candidate_suite_async(
-            runner=SimpleNamespace(),
-            base_config=EvaluationConfig(
-                benchmark=BenchmarkType.HUMAN_EVAL, model="glm-5.3-flash", provider="zai"
-            ),
-            candidate_specs=[
-                PromptCandidateEvaluationSpec("GROUNDING_RULES", h)
-                for h in (BASELINE_CANDIDATE_HASH, "bad000000001")
-            ],
-            profile="default",
-            model="glm-5.3-flash",
-            timeout=60,
-            max_turns=1,
-            resume=False,
-            provider_override="zai",
-        )
+        await run_suite(0, [BASELINE_CANDIDATE_HASH, "bad000000001"])
     assert requests == []
+
+
+async def run_suite(n_tasks: int, hashes: list, *, task_timeout: int = 60, start_task: int = 0):
+    """Run ``benchmark run-prompt-suite``'s own code on tasks that always pass."""
+
+    class Runner:
+        benchmark_type = BenchmarkType.HUMAN_EVAL
+
+        async def load_tasks(self, _config):
+            return [
+                BenchmarkTask(
+                    task_id=f"t{i}",
+                    benchmark=self.benchmark_type,
+                    description="d",
+                    prompt="Say hi.",
+                )
+                for i in range(n_tasks)
+            ]
+
+        async def run_task(self, task, _output, _config):
+            return TaskResult(task_id=task.task_id, status=TaskStatus.PASSED)
+
+    return await benchmark._run_prompt_candidate_suite_async(
+        runner=Runner(),
+        base_config=EvaluationConfig(
+            benchmark=BenchmarkType.HUMAN_EVAL,
+            model="glm-5.3-flash",
+            provider="zai",
+            timeout_per_task=task_timeout,
+        ),
+        candidate_specs=[PromptCandidateEvaluationSpec("GROUNDING_RULES", h) for h in hashes],
+        profile="default",
+        model="glm-5.3-flash",
+        timeout=60,
+        max_turns=1,
+        resume=False,
+        provider_override="zai",
+        start_task=start_task,
+    )
+
+
+async def test_every_arm_runs_the_same_tasks_and_records_what_it_sent(requests, monkeypatch):
+    """``--start-task`` used to be applied again for each arm."""
+    set_optimization(monkeypatch, False)
+    arms = [BASELINE_CANDIDATE_HASH, store("GROUNDING_RULES")]
+
+    suite = await run_suite(5, arms, start_task=2)
+
+    for run, candidate_hash in zip(suite.runs, arms):
+        assert [t.task_id for t in run.result.task_results] == ["t2", "t3", "t4"]
+        for task in run.result.task_results:
+            report = task.metadata["prompt_binding"]
+            assert (report["status"], report["prompt_candidate_hash"]) == ("served", candidate_hash)
+
+
+@pytest.mark.parametrize("stuck_in", ["index", "agent start"])
+async def test_a_task_that_timed_out_in_setup_does_not_inherit_a_record(
+    requests, monkeypatch, stuck_in
+):
+    """One model timeout, then tasks that never get to send a request."""
+    set_optimization(monkeypatch, False)
+    candidate_hash = store("GROUNDING_RULES")
+    warmed = []
+
+    async def hang(*_args, **_kwargs):
+        await asyncio.sleep(999)
+
+    async def prewarm(_dir, _seen, timeout=0):
+        warmed.append(1)
+        if len(warmed) > 1 and stuck_in == "index":
+            await hang()
+        return SimpleNamespace(message="")
+
+    async def chat(self, messages, **kwargs):
+        requests.append(1)
+        await hang()
+
+    monkeypatch.setattr(benchmark, "_prewarm_code_intelligence_index", prewarm)
+    monkeypatch.setattr(ProviderRegistry.get("zai"), "chat", chat)
+    if stuck_in == "agent start":
+        original = VictorAgentAdapter.execute_task
+
+        async def execute(self, *args):
+            if len(warmed) > 1:
+                self.reset()
+                await hang()
+            return await original(self, *args)
+
+        monkeypatch.setattr(VictorAgentAdapter, "execute_task", execute)
+
+    suite = await run_suite(3, [candidate_hash], task_timeout=8)
+
+    first, *others = suite.runs[0].result.task_results
+    assert len(requests) == 1
+    assert first.status is TaskStatus.TIMEOUT
+    assert first.metadata["prompt_binding"]["status"] == "served"
+    assert len(others) == 2
+    for task in others:
+        assert task.metadata.get("prompt_binding", {}).get("status") != "served"

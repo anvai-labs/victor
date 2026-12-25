@@ -88,7 +88,7 @@ class TestObservation:
     @pytest.mark.parametrize(
         "prompt, reason",
         [
-            ("nothing of the section", "no request carried"),
+            ("nothing of the section", "neither the bound nor the shipped"),
             ("text of bound1 and again text of bound1", "appears 2 times"),
             (f"text of bound1 {shipped_section_text('GROUNDING_RULES')}", "still there"),
             (shipped_section_text("GROUNDING_RULES"), "appears 0 times"),
@@ -107,6 +107,45 @@ class TestObservation:
         observer.observe(_request("text of bound1"))
         observer.observe(_request(shipped_section_text(self.SECTION)))
         assert observer.binding_report()["status"] == BINDING_NOT_SERVED
+
+    def test_a_request_that_lost_the_section_spoils_the_task(self):
+        observer = self._observer(binding=_payload(self.SECTION, "bound1"))
+        observer.observe(_request("text of bound1"))
+        observer.observe(_request("You are a code analyst."))
+        report = observer.binding_report()
+        assert report["status"] == BINDING_NOT_SERVED
+        assert "neither" in report["reason"]
+
+    def test_a_request_without_a_system_prompt_is_counted_as_auxiliary(self):
+        """Planning asks for its summary in one user message, as a plain dict."""
+        observer = self._observer(binding=_payload(self.SECTION, "bound1"))
+        observer.observe(_request("text of bound1"))
+        observer.observe([{"role": "user", "content": "Summarise the plan."}])
+        report = observer.binding_report()
+        assert report["status"] == BINDING_SERVED
+        assert (report["requests"], report["auxiliary_requests"]) == (2, 1)
+
+    def test_auxiliary_requests_alone_prove_nothing(self):
+        observer = self._observer(binding=_payload(self.SECTION, "bound1"))
+        observer.observe([{"role": "user", "content": "Summarise the plan."}])
+        report = observer.binding_report()
+        assert (report["status"], report["reason"]) == (
+            BINDING_NOT_SERVED,
+            "no request carried the bound text",
+        )
+
+    def test_a_parent_inside_its_child_is_not_credited(self):
+        parent, child = _payload("A", "p", "RULE A"), _payload("A", "c", "RULE A\nRULE B")
+        observer = self._observer(parent, child)
+        observer.observe(_request("x RULE A\nRULE B y"))
+        assert [i["prompt_candidate_hash"] for i in observer.served_identities()] == ["c"]
+
+        bound = self._observer(parent, binding={**child, "section_name": self.SECTION})
+        bound.observe(_request("x RULE A\nRULE B y"))
+        assert [i["prompt_candidate_hash"] for i in bound.served_identities()] == ["c"]
+
+        observer.observe(_request("RULE A alone"))
+        assert {i["prompt_candidate_hash"] for i in observer.served_identities()} == {"p", "c"}
 
     def test_without_a_request_there_is_nothing_to_report_as_served(self):
         observer = self._observer(binding=_payload(self.SECTION, "bound1"))

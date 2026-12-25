@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Optional
 
+from victor.agent.optimization_injector import BASELINE_CANDIDATE_HASH
+
 #: Status of a binding whose candidate was found, alone and once, in the requests.
 BINDING_SERVED = "served"
 #: Status of a binding that no request showed to be served as intended.
@@ -121,6 +123,8 @@ def bind_section(
         text = str((payload or {}).get("text") or "").strip()
         if payload is None or not text:
             raise ValueError(f"Prompt candidate {prompt_candidate_hash} has no text")
+        if prompt_candidate_hash != BASELINE_CANDIDATE_HASH:
+            _check_text_matches_hash(str(payload["text"]), prompt_candidate_hash)
         _rebuild_system_prompt(agent)
         problem = _placement_problem(agent._system_prompt or "", text, shipped)
         if problem:
@@ -132,6 +136,18 @@ def bind_section(
     except Exception:
         unbind_sections(agent)
         raise
+
+
+def _check_text_matches_hash(text: str, prompt_candidate_hash: str) -> None:
+    """Refuse a stored text that was changed after it was given its hash."""
+    from victor.framework.rl.learners.candidate import prompt_text_hash
+
+    actual = prompt_text_hash(text)
+    if actual != prompt_candidate_hash:
+        raise ValueError(
+            f"The stored text of prompt candidate {prompt_candidate_hash} has hash {actual}: "
+            "it was edited after it was stored, so a result would name the wrong text"
+        )
 
 
 def unbind_sections(agent: Any) -> None:
@@ -159,27 +175,34 @@ class ServedPromptObserver:
         self._served: Dict[tuple, Dict[str, Any]] = {}
         self._requests = 0
         self._carried = 0
+        self._auxiliary = 0
         self._problems: List[str] = []
 
     def observe(self, messages: Iterable[Any]) -> None:
         """Record one request. Tool output and replies are not prompt text."""
+        messages = list(messages)
         prompt = "\n\n".join(
             str(getattr(message, "content", "") or "")
             for message in messages
             if getattr(message, "role", "") in {"system", "user"}
         )
         self._requests += 1
-        for payload in self._injector.candidates_in(prompt):
+        text = str(self._binding["text"]).strip() if self._binding else ""
+        # A resolved parent of the bound text is part of it, and was not sent by itself.
+        for payload in self._injector.candidates_in(prompt.replace(text, "\0") if text else prompt):
             self._note_served(payload)
         if self._binding is None:
             return
 
-        text = str(self._binding["text"]).strip()
         shipped = shipped_section_text(str(self._binding["section_name"]))
         if text not in prompt and not (shipped and shipped in prompt):
-            # Not an agent prompt: a summary or a delegate has a prompt of its own.
-            return
-        problem = _placement_problem(prompt, text, shipped)
+            if not any(getattr(message, "role", "") == "system" for message in messages):
+                # Planning asks for a summary in one message, without the agent's prompt.
+                self._auxiliary += 1
+                return
+            problem: Optional[str] = "a request had neither the bound nor the shipped text"
+        else:
+            problem = _placement_problem(prompt, text, shipped)
         if problem is None:
             self._carried += 1
             self._note_served(self._binding)
@@ -224,4 +247,5 @@ class ServedPromptObserver:
             "reason": reason,
             "requests": self._requests,
             "requests_with_candidate": self._carried,
+            "auxiliary_requests": self._auxiliary,
         }

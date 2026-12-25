@@ -27,6 +27,25 @@ def served_bound_prompt(task: Any, config: Any) -> bool:
     )
 
 
+def different_tasks_problem(baseline: Any, result: Any) -> Optional[str]:
+    """Say how two arms' task lists differ, or None when both ran the same tasks.
+
+    Dropping the tasks only one arm ran would leave a comparison on whichever
+    tasks happened to be shared, so the arms are not compared at all.
+    """
+    ran, other = (
+        {task.task_id for task in getattr(arm, "task_results", None) or []}
+        for arm in (baseline, result)
+    )
+    if ran == other:
+        return None
+    only = sorted(ran ^ other)
+    return (
+        f"the arms ran different tasks: {len(only)} ran in one arm only "
+        f"({', '.join(only[:3])}{', ...' if len(only) > 3 else ''})"
+    )
+
+
 def prompt_serving_problem(result: Any, config: Any = None) -> Optional[str]:
     """Say why an arm is not evidence about the candidate it names, or None if it is.
 

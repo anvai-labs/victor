@@ -38,7 +38,6 @@ Usage:
                                                  section_name="ASI_TOOL_EFFECTIVENESS_GUIDANCE")
 """
 
-import hashlib
 import json
 from victor.core.json_utils import json_loads
 from json import JSONDecodeError
@@ -48,6 +47,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Collection, Dict, List, Optional
 
 from victor.framework.rl.base import BaseLearner, RLOutcome, RLRecommendation
@@ -81,6 +81,7 @@ from victor.framework.rl.learners.trace_analysis import (
 # The prompt-candidate data model was extracted to candidate.py. Re-exported
 # here so existing ``from ...prompt_optimizer import PromptCandidate`` works.
 from victor.framework.rl.learners.candidate import (
+    prompt_text_hash,
     PromptCandidate,
     PromptCandidateBenchmarkDecision,
     PromptCandidateBenchmarkSyncResult,
@@ -1007,8 +1008,8 @@ class PromptOptimizerLearner(BaseLearner):
             return None
 
         # Create candidate
-        text_hash = hashlib.md5(new_text.encode(), usedforsecurity=False).hexdigest()[:12]
-        parent_hash = hashlib.md5(current_text.encode(), usedforsecurity=False).hexdigest()[:12]
+        text_hash = prompt_text_hash(new_text)
+        parent_hash = prompt_text_hash(current_text)
         key = self._candidate_key(section_name, provider)
         generation = self._get_max_generation(key) + 1
         strategies = self._strategies_for_section(section_name)
@@ -1231,8 +1232,12 @@ class PromptOptimizerLearner(BaseLearner):
         if baseline_run is None:
             return None
         from victor.evaluation.harness import PairedContrast
+        from victor.evaluation.prompt_serving import different_tasks_problem
 
         try:
+            problem = different_tasks_problem(baseline_run.result, run.result)
+            if problem:
+                raise ValueError(problem)
             return PairedContrast.from_results(
                 getattr(baseline_run, "result", None),
                 getattr(run, "result", None),
@@ -1785,7 +1790,7 @@ class PromptOptimizerLearner(BaseLearner):
             text=merged_entry.text,
             text_hash=merged_entry.text_hash,
             generation=max(merged_entry.generation, self._get_max_generation(key) + 1),
-            parent_hash=hashlib.md5(current_text.encode(), usedforsecurity=False).hexdigest()[:12],
+            parent_hash=prompt_text_hash(current_text),
             strategy_name=self._strategy_name_for_candidate(strategies),
             strategy_chain=f"{self._strategy_chain_for_candidate(strategies)}+merge",
             instance_scores=dict(merged_entry.instance_scores),
@@ -1961,6 +1966,8 @@ class PromptOptimizerLearner(BaseLearner):
                 status = cls._artifact_text_value(task.get("status"))
                 if task_id is None or status is None:
                     continue
+                if not cls._artifact_task_is_evidence(payload, task):
+                    continue
                 score = 1.0 if status.lower() == "passed" else 0.0
                 scored_instances.append((f"{task_id}::{model}", score))
             return scored_instances
@@ -1973,6 +1980,26 @@ class PromptOptimizerLearner(BaseLearner):
         if score is None:
             return []
         return [(f"{task_id}::{model}", score)]
+
+    @staticmethod
+    def _artifact_task_is_evidence(payload: Dict[str, Any], task: Dict[str, Any]) -> bool:
+        """Whether a saved task says anything about the candidate its run was bound to.
+
+        A task that shows no request with the bound text is left out, as the paired
+        contrast leaves it out. It is not a failure of that text.
+        """
+        config = payload.get("config")
+        if not isinstance(config, dict) or not config.get("prompt_candidate_hash"):
+            return True
+        from victor.evaluation.prompt_serving import served_bound_prompt
+
+        return served_bound_prompt(
+            SimpleNamespace(metadata=task.get("metadata")),
+            SimpleNamespace(
+                prompt_candidate_hash=config["prompt_candidate_hash"],
+                prompt_section_name=config.get("prompt_section_name") or config.get("section_name"),
+            ),
+        )
 
     def seed_from_evaluations(self, eval_dir: Optional[Path] = None) -> int:
         """Load evaluation results and update Pareto instance scores.

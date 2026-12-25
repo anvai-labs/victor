@@ -558,6 +558,7 @@ def _print_suite_verdict(verdict: Any, reason: str) -> None:
         SuiteVerdict.RED_UNRECORDED: ("RED_UNRECORDED", "fix infra"),
         SuiteVerdict.RED_CROSS_PROVIDER: ("RED_CROSS_PROVIDER", "re-run same provider"),
         SuiteVerdict.RED_NOT_SERVED: ("RED_NOT_SERVED", "fix prompt serving"),
+        SuiteVerdict.RED_DIFFERENT_TASKS: ("RED_DIFFERENT_TASKS", "re-run on one task set"),
         SuiteVerdict.RED_NO_BASELINE: ("RED_NO_BASELINE", "add a baseline arm"),
     }
     label, action = routing[verdict]
@@ -1978,19 +1979,13 @@ async def _run_benchmark_async(
 
         tasks = await runner.load_tasks(config)
 
-        # Skip tasks for targeted execution (--start-task)
+        # Skip tasks for targeted execution (--start-task). The harness loads the tasks
+        # itself, so the runner answers with this list for the run and is then restored:
+        # the next arm of a suite uses the same runner and must skip the same tasks.
+        load_all_tasks = runner.load_tasks
         if start_task > 0 and start_task < len(tasks):
             tasks = tasks[start_task:]
             console.print(f"[dim]Skipped {start_task} tasks (starting from index {start_task})[/]")
-            # Override runner.load_tasks to return filtered set
-            # (harness calls load_tasks internally)
-            _original_load = runner.load_tasks
-
-            async def _filtered_load(cfg):
-                return tasks
-
-            runner.load_tasks = _filtered_load
-
         progress.update(task, description=f"Loaded {len(tasks)} tasks")
 
         if not tasks:
@@ -2144,6 +2139,7 @@ async def _run_benchmark_async(
 
                 original_cwd = os.getcwd()
                 os.chdir(work_dir)
+                agent_started = False
                 try:
                     # FEP-0018 Phase 2: the framework verification hook on the
                     # agentic loop replaces the adapter's eval-specific verify_fn.
@@ -2210,6 +2206,7 @@ async def _run_benchmark_async(
                                 config, "max_verify_retries", 0
                             )
 
+                    agent_started = True
                     trace = await adapter.execute_task(
                         benchmark_task, work_dir  # loop handles verification (FEP-0018)
                     )
@@ -2219,6 +2216,8 @@ async def _run_benchmark_async(
                     if _turn_exec is not None:
                         _turn_exec._verifier = None
                 except asyncio.CancelledError:
+                    if not agent_started:
+                        raise  # the adapter still holds the task before this one
                     partial = adapter.get_partial_trace()
                     logger.info(
                         "Task cancelled - partial trace: tool_calls=%s, turns=%s, tokens=%s",
@@ -2335,12 +2334,22 @@ async def _run_benchmark_async(
             task,
             description="Resuming evaluation..." if resume else "Running evaluation...",
         )
-        eval_result = await harness.run_evaluation(
-            config=config,
-            agent_callback=agent_callback,
-            progress_callback=on_progress,
-            resume=resume,
-        )
+
+        async def _load_selected(_config):
+            return tasks
+
+        if start_task > 0:
+            runner.load_tasks = _load_selected
+        try:
+            eval_result = await harness.run_evaluation(
+                config=config,
+                agent_callback=agent_callback,
+                progress_callback=on_progress,
+                resume=resume,
+            )
+        finally:
+            if start_task > 0:
+                runner.load_tasks = load_all_tasks
 
         # Emit the per-task execution manifest (closed-loop artifact): joins
         # each task's outcome (reward) + trace + logged decisions by session_id.

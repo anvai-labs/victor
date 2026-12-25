@@ -19,9 +19,15 @@ Contents:
 
 from __future__ import annotations
 
+import hashlib
 import random
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
+
+
+def prompt_text_hash(text: str) -> str:
+    """Return the hash a prompt text is stored, served and measured under."""
+    return hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 @dataclass

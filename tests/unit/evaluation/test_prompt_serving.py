@@ -16,7 +16,7 @@
 
 from types import SimpleNamespace
 
-from victor.evaluation.prompt_serving import prompt_serving_problem
+from victor.evaluation.prompt_serving import different_tasks_problem, prompt_serving_problem
 
 
 class TestArmProblem:
@@ -72,3 +72,19 @@ class TestArmProblem:
 
     def test_a_record_of_another_candidate_is_no_proof(self):
         assert prompt_serving_problem(self._arm("served", "served", candidate_hash="other"))
+
+
+class TestSameTasks:
+    """Two arms are compared only when they ran the same tasks."""
+
+    @staticmethod
+    def _ran(*ids):
+        return SimpleNamespace(task_results=[SimpleNamespace(task_id=i) for i in ids])
+
+    def test_the_same_tasks_in_another_order_are_the_same(self):
+        assert different_tasks_problem(self._ran("a", "b"), self._ran("b", "a", "a")) is None
+
+    def test_a_task_only_one_arm_ran_is_named(self):
+        assert "1 ran in one arm only (c)" in different_tasks_problem(
+            self._ran("a", "c"), self._ran("a")
+        )

@@ -21,6 +21,7 @@ standardized benchmarks like SWE-bench, HumanEval, etc.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -1705,6 +1706,10 @@ class EvaluationHarness:
             status=TaskStatus.RUNNING,
             start_time=start_time,
         )
+
+        # What an earlier task left behind would be read as this task's own record.
+        with contextlib.suppress(AttributeError):
+            agent_callback._partial_data = None
 
         try:
             # Run agent with timeout

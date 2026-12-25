@@ -44,6 +44,7 @@ class SuiteVerdict(Enum):
     RED_UNRECORDED = "red_unrecorded"  # winner result not attributable -> infra bug
     RED_CROSS_PROVIDER = "red_cross_provider"  # arms used different providers -> invalid contrast
     RED_NOT_SERVED = "red_not_served"  # an arm did not send its own prompt -> invalid contrast
+    RED_DIFFERENT_TASKS = "red_different_tasks"  # arms ran different tasks -> invalid contrast
     RED_NO_BASELINE = "red_no_baseline"  # no baseline arm -> no contrast possible
 
 
@@ -56,6 +57,7 @@ class ArmValidity:
     total_tasks: int
     throttled_tasks: int
     serving_problem: Optional[str] = None
+    task_problem: Optional[str] = None
 
 
 def classify_suite_verdict(
@@ -96,6 +98,10 @@ def classify_suite_verdict(
                 f"{arm.label} ran {arm.total_tasks}/{min_tasks} tasks",
             )
 
+    for arm in arms:
+        if arm.task_problem:
+            return SuiteVerdict.RED_DIFFERENT_TASKS, f"{arm.label}: {arm.task_problem}"
+
     providers = {arm.provider for arm in arms if arm.provider}
     if len(providers) > 1:
         return (
@@ -131,11 +137,18 @@ def verdict_from_sync(
     in :func:`classify_suite_verdict`.
     """
     from victor.evaluation.harness import was_throttled
-    from victor.evaluation.prompt_serving import prompt_serving_problem
+    from victor.evaluation.prompt_serving import different_tasks_problem, prompt_serving_problem
 
     runs = list(getattr(suite, "runs", []) or [])
     arms: list[ArmValidity] = []
-    has_baseline = False
+    baseline = next(
+        (
+            getattr(run, "result", None)
+            for run in runs
+            if getattr(getattr(run, "config", None), "prompt_candidate_hash", None) == baseline_hash
+        ),
+        None,
+    )
     for run in runs:
         config = getattr(run, "config", None)
         result = getattr(run, "result", None)
@@ -143,15 +156,16 @@ def verdict_from_sync(
         total = len(task_results)
         throttled = sum(1 for t in task_results if was_throttled(t))
         hash_ = getattr(config, "prompt_candidate_hash", "") or ""
-        if hash_ == baseline_hash:
-            has_baseline = True
         arms.append(
             ArmValidity(
                 label=getattr(run, "label", hash_ or "arm"),
                 provider=getattr(config, "provider", "") or "",
                 total_tasks=total,
                 throttled_tasks=throttled,
-                serving_problem=prompt_serving_problem(result, getattr(run, "config", None)),
+                serving_problem=prompt_serving_problem(result, config),
+                task_problem=(
+                    None if baseline is None else different_tasks_problem(baseline, result)
+                ),
             )
         )
 
@@ -162,7 +176,7 @@ def verdict_from_sync(
 
     return classify_suite_verdict(
         arms,
-        has_baseline=has_baseline,
+        has_baseline=baseline is not None,
         best_recorded=best_recorded,
         approved=approved,
         min_tasks=min_tasks,

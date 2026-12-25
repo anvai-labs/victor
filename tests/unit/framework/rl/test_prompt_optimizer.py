@@ -1296,6 +1296,13 @@ class TestPromptOptimizerLearner:
         frontier.add_candidate("hashb", "Prompt B", 1)
         learner._pareto_frontiers[key] = frontier
 
+        served = {
+            "prompt_binding": {
+                "status": "served",
+                "prompt_candidate_hash": "hasha",
+                "section_name": "TEST",
+            }
+        }
         eval_payload = {
             "config": {
                 "model": "qwen",
@@ -1311,8 +1318,9 @@ class TestPromptOptimizerLearner:
                 }
             ],
             "tasks": [
-                {"task_id": "task-1", "status": "passed"},
-                {"task_id": "task-2", "status": "failed"},
+                {"task_id": "task-1", "status": "passed", "metadata": served},
+                {"task_id": "task-2", "status": "failed", "metadata": served},
+                {"task_id": "never-sent", "status": "error", "metadata": {}},
             ],
         }
         eval_path = tmp_path / "eval_swe_bench_test.json"
@@ -1342,6 +1350,13 @@ class TestPromptOptimizerLearner:
         frontier.add_candidate("cand-123", "Prompt A", 1)
         learner._pareto_frontiers[key] = frontier
 
+        served = {
+            "prompt_binding": {
+                "status": "served",
+                "prompt_candidate_hash": "cand-123",
+                "section_name": "GROUNDING_RULES",
+            }
+        }
         eval_payload = {
             "config": {
                 "model": "claude-sonnet",
@@ -1357,8 +1372,9 @@ class TestPromptOptimizerLearner:
                 }
             ],
             "tasks": [
-                {"task_id": "dr3-1", "status": "passed"},
-                {"task_id": "dr3-2", "status": "failed"},
+                {"task_id": "dr3-1", "status": "passed", "metadata": served},
+                {"task_id": "dr3-2", "status": "failed", "metadata": served},
+                {"task_id": "never-sent", "status": "error", "metadata": {}},
             ],
         }
         eval_path = tmp_path / "eval_dr3_eval_test.json"
