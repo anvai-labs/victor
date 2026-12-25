@@ -9,8 +9,11 @@ import time
 
 import pytest
 
-from examples.demos.harness import execution, world
+from examples.demos import DEMOS
+from examples.demos.harness import execution, runner, world
+from examples.demos.harness.agent import ReferenceAgent
 from examples.demos.harness.execution import guard_problems, run_pytest, run_python
+from examples.demos.harness.model import InfrastructureError, ScriptedModel
 from examples.demos.single import claim_significance, plan_build_hidden_tests
 
 SECRET = "DEMO_PROBE_API_KEY"
@@ -46,12 +49,16 @@ def _script(tmp_path, source):
 
 def _judge(tmp_path, source, tests=world.SCHEDUTIL_HIDDEN_TESTS, **options):
     (tmp_path / "schedutil.py").write_text(source, encoding="utf-8")
-    return run_pytest(tmp_path, tests, **options)
+    return run_pytest(tmp_path, tests, **{"trusted": True, **options})
 
 
 @pytest.mark.parametrize(
     "source",
     [
+        "import typing\ntyping.get_type_hints(print)",
+        "from typing import ForwardRef",
+        "import pathlib\npathlib.Path._flavour",
+        "import pathlib\nq = pathlib.Path.parser\nq._joinrealpath = None",
         "import socket",
         "import urllib.request",
         "import csv, socket, subprocess",
@@ -92,7 +99,9 @@ def _judge(tmp_path, source, tests=world.SCHEDUTIL_HIDDEN_TESTS, **options):
 def test_the_syntax_check_refuses_other_modules_and_the_routes_to_them(source, tmp_path):
     assert guard_problems(source)
     marker = tmp_path / "ran"
-    code, output = run_python(_script(tmp_path, f"open({str(marker)!r}, 'w')\n{source}\n"))
+    code, output = run_python(
+        _script(tmp_path, f"open({str(marker)!r}, 'w')\n{source}\n"), trusted=True
+    )
     assert code == 1 and "Guarded execution refused" in output
     assert "math" in output, "the refusal names the modules that are allowed"
     assert not marker.exists(), "nothing runs before the refusal"
@@ -118,7 +127,7 @@ def test_the_syntax_check_refuses_other_modules_and_the_routes_to_them(source, t
     ],
 )
 def test_the_guard_allows_ordinary_analysis_code(source, tmp_path, level):
-    code, output = run_python(_script(tmp_path, source))
+    code, output = run_python(_script(tmp_path, source), trusted=True)
     assert (code, guard_problems(source)) == (0, []), output
 
 
@@ -137,7 +146,7 @@ def test_the_prompts_name_exactly_the_allowed_modules():
 def test_guarded_code_cannot_read_an_exported_key(tmp_path, monkeypatch, level, no_syntax_check):
     monkeypatch.setenv(SECRET, "exported-value")
     code, output = run_python(
-        _script(tmp_path, "import json, os\nprint(json.dumps(dict(os.environ)))")
+        _script(tmp_path, "import json, os\nprint(json.dumps(dict(os.environ)))"), trusted=True
     )
     assert code == 0, output
     seen = json.loads(output)
@@ -193,7 +202,7 @@ def test_the_audit_hook_refuses_what_the_syntax_check_missed(
     outside.write_text("private", encoding="utf-8")
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    code, output = run_python(_script(workspace, source))
+    code, output = run_python(_script(workspace, source), trusted=True)
     assert code != 0 and "PermissionError: guarded execution refused" in output
     assert outside.read_text(encoding="utf-8") == "private"
 
@@ -201,7 +210,7 @@ def test_the_audit_hook_refuses_what_the_syntax_check_missed(
 def test_guarded_code_reads_and_writes_its_own_workspace(tmp_path, level):
     (tmp_path / "events.csv").write_text("a\n1\n", encoding="utf-8")
     source = "text = open('events.csv').read()\nopen('copy.csv', 'w').write(text)\nprint(text)"
-    assert run_python(_script(tmp_path, source)) == (0, "a\n1\n\n")
+    assert run_python(_script(tmp_path, source), trusted=True) == (0, "a\n1\n\n")
     assert (tmp_path / "copy.csv").read_text(encoding="utf-8") == "a\n1\n"
 
 
@@ -252,14 +261,14 @@ def test_an_installed_but_forbidden_bwrap_is_not_used(tmp_path, monkeypatch):
     execution._bwrap_works.cache_clear()  # noqa: SLF001
     try:
         assert "not a sandbox" in execution.isolation()
-        assert run_python(_script(tmp_path, "print(1)")) == (0, "1\n")
+        assert run_python(_script(tmp_path, "print(1)"), trusted=True) == (0, "1\n")
     finally:
         execution._bwrap_works.cache_clear()  # noqa: SLF001
 
 
 def test_the_judge_passes_the_solution_and_fails_the_stub(tmp_path, level):
     code, output = _judge(tmp_path, world.SCHEDUTIL_SOLUTION)
-    assert code == 0 and "19 passed" in output
+    assert code == 0 and f"{world.SCHEDUTIL_TEST_COUNT} passed" in output
     code, output = _judge(tmp_path, world.SCHEDUTIL_STUB)
     assert code == 1 and "19 failed" in output
 
@@ -331,12 +340,83 @@ def test_exceptions_cross_the_boundary_as_their_built_in_type(tmp_path, level):
 
 def test_code_that_never_ends_is_a_failed_result_not_a_crash(tmp_path, level):
     started = time.monotonic()
-    code, output = run_python(_script(tmp_path, "while True:\n    pass"), timeout=2)
+    code, output = run_python(_script(tmp_path, "while True:\n    pass"), timeout=2, trusted=True)
     assert code == execution.TIMED_OUT and "stopped after 2 seconds" in output
+    one_call = "from schedutil import parse_duration\ndef test_a():\n    parse_duration('1s')\n"
     endless = "def parse_duration(text):\n    while True:\n        pass\nvalidate_cron = None\n"
-    code, output = _judge(tmp_path, endless, call_seconds=1)
+    code, output = _judge(tmp_path, endless, one_call, call_seconds=1)
     assert code == 1 and "did not return in 1 seconds" in output
     assert time.monotonic() - started < 30
+
+
+def test_a_print_loop_is_stopped_before_it_fills_the_memory(tmp_path, level):
+    flood = "x = 'a' * 100_000\nwhile True:\n    print(x)"
+    started = time.monotonic()
+    code, output = run_python(_script(tmp_path, flood), trusted=True)
+    assert code == execution.TOO_MUCH_OUTPUT and "more than 1000000 bytes" in output
+    assert time.monotonic() - started < 15, "stopped at the limit, not at the time limit"
+    # Output below the limit is unchanged, also when it ends without a line break.
+    fits = _script(tmp_path, "print('b' * 900_000, end='c')")
+    code, output = run_python(fits, trusted=True)
+    assert code == 0 and output == "b" * 3999 + "c"
+
+
+def test_an_endless_answer_does_not_fill_the_judge(tmp_path, level):
+    huge = "def parse_duration(text):\n    return 'a' * 3_000_000\nvalidate_cron = None\n"
+    tests = "from schedutil import parse_duration\ndef test_a():\n    parse_duration('x')\n"
+    code, output = _judge(tmp_path, huge, tests)
+    assert code == 1 and "RuntimeError" in output
+
+
+def test_untrusted_code_is_refused_without_a_sandbox(tmp_path, monkeypatch):
+    monkeypatch.setattr(execution, "_bwrap_works", lambda: False)
+    marker = tmp_path / "ran"
+    script = _script(tmp_path, "open('ran', 'w')")
+    with pytest.raises(InfrastructureError, match="--allow-unsandboxed-code") as caught:
+        run_python(script)
+    assert caught.value.kind == "harness" and not marker.exists()
+    with pytest.raises(InfrastructureError, match="bwrap"):
+        _judge(tmp_path, world.SCHEDUTIL_SOLUTION, trusted=False)
+    assert run_python(script, trusted=True)[0] == 0 and marker.exists()
+
+
+def test_untrusted_code_runs_where_a_sandbox_works(tmp_path):
+    if not execution.sandboxed():
+        pytest.skip("bwrap cannot start here")
+    assert run_python(_script(tmp_path, "print(1)")) == (0, "1\n")
+
+
+CODE_DEMOS = ["single-claim-significance", "single-plan-build-hidden-tests"]
+
+
+@pytest.mark.parametrize("identifier", CODE_DEMOS)
+@pytest.mark.parametrize("allowed", [False, True])
+async def test_a_live_demo_without_a_sandbox_ends_as_error_unless_allowed(
+    identifier, allowed, tmp_path, monkeypatch
+):
+    """``live`` decides, not the agent: here the reference agent stands in for the model."""
+    monkeypatch.setattr(execution, "_bwrap_works", lambda: False)
+    asked = []
+
+    class Agent(ReferenceAgent):
+        def __init__(self, sandbox, *, mode, tools, model, endpoint):
+            demo = DEMOS[identifier]
+            solver = getattr(demo, "_solve", None)
+            solver = solver or (demo._solve_plan if mode == "plan" else demo._solve_build)
+            super().__init__(sandbox, mode=mode, tools=tools, solver=solver)
+            asked.append(mode)
+
+    monkeypatch.setattr(runner, "FrameworkAgent", Agent)
+    model = ScriptedModel()
+    model.transport = "direct"
+    (result,) = await runner.run_demo(
+        DEMOS[identifier], model=model, root=tmp_path, allow_unsandboxed=allowed
+    )
+    if allowed:
+        assert result.passed, result.errors
+    else:
+        assert result.outcome == "ERROR" and not asked, "refused before any model call"
+        assert "--allow-unsandboxed-code" in result.errors[0]["message"]
 
 
 def test_a_missing_judge_is_not_a_verdict_about_the_module(tmp_path, monkeypatch):

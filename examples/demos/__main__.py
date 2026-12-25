@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from datetime import datetime, timezone
 import functools
 import json
 from pathlib import Path
@@ -20,12 +21,13 @@ from typing import Any
 import uuid
 
 from . import DEMOS
-from .harness.execution import isolation
-from .harness.model import DEFAULT_ENDPOINT, DEFAULT_MODEL, DirectModel, LiveModel
+from .harness.execution import isolation, sandboxed
+from .harness.model import DEFAULT_ENDPOINT, DEFAULT_MODEL, DirectModel, LiveModel, redact
 from .harness.runner import (
     ERROR,
     FAIL,
     PASS,
+    SCHEMA_VERSION,
     Demo,
     RunResult,
     print_summary,
@@ -73,6 +75,12 @@ def main(argv: list[str] | None = None) -> int:
         default="direct",
         help="team members: direct HTTPS with thinking off (default) or Victor's provider",
     )
+    run.add_argument(
+        "--allow-unsandboxed-code",
+        action="store_true",
+        help="run model-written code even where bwrap does not work; that code can then read "
+        "your files and use the network",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "list":
@@ -98,12 +106,33 @@ def main(argv: list[str] | None = None) -> int:
         print("model: scripted (no model, no key) — proves harness, contracts and oracles only")
 
     print(f"model-written code: {isolation()}")
+    if model is not None and not sandboxed():
+        print(
+            "WARNING: model-written code will run without a sandbox, as you asked"
+            if args.allow_unsandboxed_code
+            else "demos that run model-written code will end as ERROR; see --allow-unsandboxed-code"
+        )
 
     args.out.mkdir(parents=True, exist_ok=True)
     runs_file = args.out / "runs.jsonl"
     evidence_file = args.out / "evidence.json"
     sweep = uuid.uuid4().hex
+    started = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     evidence: list[dict[str, Any]] = []
+
+    def publish(*, finished: bool) -> None:
+        """Replace the evidence file as a whole, so it always describes one sweep: this one."""
+        content = {
+            "schema_version": SCHEMA_VERSION,
+            "sweep_id": sweep,
+            "started_at": started,
+            "finished": finished,
+            "requested": {"demos": [demo.id for demo in demos], "runs": runs},
+            "demos": evidence,
+        }
+        partial = evidence_file.with_suffix(".json.part")
+        partial.write_text(redact(json.dumps(content, indent=1, default=str)), encoding="utf-8")
+        partial.replace(evidence_file)
 
     def save(demo: Demo, result: RunResult) -> None:
         # Written as each run ends, so that an interrupted sweep keeps every finished run.
@@ -111,9 +140,10 @@ def main(argv: list[str] | None = None) -> int:
             {"sweep_id": sweep, **run_record(demo, result)}, ensure_ascii=False, default=str
         )
         with runs_file.open("a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
+            handle.write(redact(line) + "\n")
 
     async def run_all() -> None:
+        publish(finished=False)  # an older sweep must not look current while this one runs
         try:
             for demo in demos:
                 results = await run_demo(
@@ -123,13 +153,13 @@ def main(argv: list[str] | None = None) -> int:
                     root=args.out,
                     record=args.record,
                     limit=args.limit,
+                    allow_unsandboxed=args.allow_unsandboxed_code,
                     on_result=functools.partial(save, demo),
                 )
                 print_summary(demo, results)
                 evidence.append(summary(demo, results))
-                evidence_file.write_text(
-                    json.dumps(evidence, indent=1, default=str), encoding="utf-8"
-                )
+                publish(finished=False)
+            publish(finished=True)
         finally:
             if model is not None:
                 await model.close()

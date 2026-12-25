@@ -939,17 +939,17 @@ SMALLEST_UNIT = world.SCHEDUTIL_SOLUTION.replace(
 def test_the_task_the_public_and_the_hidden_tests_agree(tmp_path):
     module = tmp_path / "schedutil.py"
     module.write_text(world.SCHEDUTIL_SOLUTION, encoding="utf-8")
-    code, output = run_pytest(tmp_path, world.SCHEDUTIL_PUBLIC_TESTS)
+    code, output = run_pytest(tmp_path, world.SCHEDUTIL_PUBLIC_TESTS, trusted=True)
     assert code == 0, output
-    code, output = run_pytest(tmp_path, world.SCHEDUTIL_HIDDEN_TESTS)
+    code, output = run_pytest(tmp_path, world.SCHEDUTIL_HIDDEN_TESTS, trusted=True)
     assert code == 0 and f"{world.SCHEDUTIL_TEST_COUNT} passed" in output
     assert '"1h 30m" = "30m1h" = 5400' in plan_build_hidden_tests.TASK
     assert str(world.SCHEDUTIL_TEST_COUNT) in plan_build_hidden_tests.demo.problem
     # The rule that satisfied the old examples ("1h 30m" is 90) must fail both suites.
     assert SMALLEST_UNIT != world.SCHEDUTIL_SOLUTION
     module.write_text(SMALLEST_UNIT, encoding="utf-8")
-    assert run_pytest(tmp_path, world.SCHEDUTIL_PUBLIC_TESTS)[0] == 1
-    assert run_pytest(tmp_path, world.SCHEDUTIL_HIDDEN_TESTS)[0] == 1
+    assert run_pytest(tmp_path, world.SCHEDUTIL_PUBLIC_TESTS, trusted=True)[0] == 1
+    assert run_pytest(tmp_path, world.SCHEDUTIL_HIDDEN_TESTS, trusted=True)[0] == 1
 
 
 async def test_the_builder_receives_the_plan(tmp_path):

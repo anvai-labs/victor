@@ -12,6 +12,9 @@ these layers:
    but the workspace and a read-only Python. This is the only layer that is a real sandbox.
    ``isolation()`` says which case applies.
 
+Without the fourth layer nothing here stops code that means to escape, so untrusted code is
+then refused before it starts, unless the caller passes ``trusted=True``.
+
 Tests never share a process or a directory with the code they judge. ``run_pytest`` puts them
 in a private directory beside a stand-in module, which forwards each call to the guarded
 process. Patching pytest, leaving early or printing "19 passed" there changes no verdict.
@@ -29,7 +32,11 @@ import site
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
+
+from .model import InfrastructureError
 
 ALLOWED_IMPORTS = frozenset(
     {
@@ -129,6 +136,11 @@ _REFUSED_ATTRIBUTES = frozenset(
         "cr_frame",
         "_getframe",
         "_getframemodulename",
+        # Both turn a string or a patch into a way around the audit hook. Not a complete list.
+        "ForwardRef",
+        "get_type_hints",
+        "_flavour",
+        "_joinrealpath",
         "_modules",
         "_os",
         "_sys",
@@ -164,6 +176,8 @@ _HARMLESS_DUNDERS = frozenset(
 )
 _GUEST = Path(__file__).with_name("guest.py")
 TIMED_OUT = 124  # the exit code the ``timeout`` command uses
+TOO_MUCH_OUTPUT = 125
+OUTPUT_LIMIT = 1_000_000  # bytes; a print loop must not fill the harness's memory
 
 
 def allowed_modules() -> str:
@@ -355,11 +369,31 @@ def _bwrap_works() -> bool:
         return probe.returncode == 0 and probe.stdout == "ready\n"
 
 
+def sandboxed() -> bool:
+    """Whether guarded code gets a real sandbox on this machine."""
+    return _bwrap_works()
+
+
 def isolation() -> str:
     """Name the protection guarded code gets on this machine."""
     if _bwrap_works():
         return "bwrap: own namespaces, no network, only the workspace is visible"
     return "process only: empty environment, syntax check and audit hook; not a sandbox"
+
+
+def require_sandbox() -> None:
+    """Refuse untrusted code on a machine without a real sandbox.
+
+    Raises:
+        InfrastructureError: ``bwrap`` does not work here. That says nothing about the code.
+    """
+    if not _bwrap_works():
+        raise InfrastructureError(
+            "harness",
+            "model-written code needs a sandbox, and bwrap (bubblewrap) does not work here. "
+            "Install it, or accept the risk with --allow-unsandboxed-code: the code can then "
+            "read your files and use the network",
+        )
 
 
 def _guest_command(command: str, workspace: Path, *arguments: str, writable: bool) -> list[str]:
@@ -376,32 +410,66 @@ def _run(command: list[str], *, cwd: Path, env: dict[str, str], timeout: int) ->
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
         start_new_session=True,
     )
+    kept = bytearray()
+    flooded = threading.Event()
+
+    def read() -> None:
+        assert process.stdout is not None
+        while chunk := process.stdout.read1(65536):
+            kept.extend(chunk)
+            if len(kept) > OUTPUT_LIMIT:
+                flooded.set()
+                _kill_group(process)
+                return
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    ends = time.monotonic() + timeout
     try:
-        output, _ = process.communicate(timeout=timeout)
+        # The output ends when the last process holding it ends, so wait for that first.
+        reader.join(timeout)
+        timed_out = reader.is_alive()
+        if not timed_out:
+            process.wait(max(ends - time.monotonic(), 0.1))
     except subprocess.TimeoutExpired:
-        # Slow model-written code is a result about that code, not a harness failure.
+        timed_out = True
+    finally:
         _kill_group(process)
-        process.communicate()
+        process.wait()
+        reader.join(5)
+        if process.stdout is not None and not reader.is_alive():
+            process.stdout.close()
+    # Slow or noisy model-written code is a result about that code, not a harness failure.
+    if flooded.is_set():
+        return TOO_MUCH_OUTPUT, f"stopped after printing more than {OUTPUT_LIMIT} bytes"
+    if timed_out:
         return TIMED_OUT, f"stopped after {timeout} seconds"
-    except BaseException:
-        _kill_group(process)
-        raise
+    output = kept.decode("utf-8", errors="replace").replace("\r\n", "\n")
     return process.returncode, output
 
 
-def _kill_group(process: subprocess.Popen[str]) -> None:
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except (AttributeError, ProcessLookupError):  # no process groups here, or already gone
         process.kill()
 
 
-def run_python(script: Path, *, timeout: int = 20) -> tuple[int, str]:
-    """Run ``script`` guarded, in its own directory; return (exit code, output)."""
+def run_python(script: Path, *, timeout: int = 20, trusted: bool = False) -> tuple[int, str]:
+    """Run ``script`` guarded, in its own directory; return (exit code, output).
+
+    Args:
+        script: The program.
+        timeout: Seconds it may take.
+        trusted: The code is the demo's own, or the user accepted to run it unsandboxed.
+
+    Raises:
+        InfrastructureError: The code is not trusted and this machine has no sandbox.
+    """
+    if not trusted:
+        require_sandbox()
     script = script.resolve()
     refusal = _refusal(script)
     if refusal:
@@ -456,7 +524,8 @@ def _start():
 
 
 def _read():
-    for line in _process.stdout:
+    # A reply without a line end is the last one, or longer than any answer needs to be.
+    while (line := _process.stdout.readline(1_000_000)).endswith("\\n"):
         _replies.put(line)
     _replies.put(None)
 
@@ -523,15 +592,21 @@ def run_pytest(
     functions: tuple[str, ...] = ("parse_duration", "validate_cron"),
     timeout: int = 60,
     call_seconds: int = 10,
+    trusted: bool = False,
 ) -> tuple[int, str]:
     """Judge ``functions`` of ``sandbox/<module>.py`` with tests the module cannot reach.
 
     Arguments and results cross the process boundary as JSON, and an exception arrives as its
-    nearest built-in type.
+    nearest built-in type. ``trusted`` is as for ``run_python``.
 
     Returns:
         The exit code and the end of the output of pytest, which never loads the module.
+
+    Raises:
+        InfrastructureError: The code is not trusted and this machine has no sandbox.
     """
+    if not trusted:
+        require_sandbox()
     source = sandbox / f"{module}.py"
     refusal = _refusal(source)
     if refusal:

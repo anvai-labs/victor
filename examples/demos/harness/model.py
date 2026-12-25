@@ -42,13 +42,42 @@ class InfrastructureError(RuntimeError):
         self.kind = kind
 
 
+_SECRETS: set[str] = set()
+
+
+def redact(text: str) -> str:
+    """Remove every key this process has read. An error text can quote a request header."""
+    for secret in sorted(_SECRETS, key=len, reverse=True):
+        text = text.replace(secret, "[redacted]")
+    return text
+
+
+def live_key() -> str:
+    """Read the key for a live run, without the line break a copied key often ends with.
+
+    Raises:
+        SystemExit: There is no key, or it holds characters no request header can carry.
+    """
+    from victor.config.api_keys import get_api_key
+
+    key = (get_api_key("zai") or os.environ.get("ZAI_API_KEY", "")).strip()
+    if not key:
+        raise SystemExit("ZAI_API_KEY is not set. Export it, or omit --live for scripted runs.")
+    _SECRETS.add(key)
+    if not all("!" <= character <= "~" for character in key):
+        raise SystemExit("ZAI_API_KEY holds a space or a character that no key has; copy it again.")
+    if os.environ.get("ZAI_API_KEY", "").strip() == key:
+        os.environ["ZAI_API_KEY"] = key  # the framework runtime reads the variable itself
+    return key
+
+
 def infrastructure_error(exc: BaseException) -> InfrastructureError:
     """Classify what a provider call raised."""
     if isinstance(exc, InfrastructureError):
         return exc
     text = f"{type(exc).__name__}: {exc}"
     timed_out = isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.casefold()
-    return InfrastructureError("timeout" if timed_out else "provider", text[:400])
+    return InfrastructureError("timeout" if timed_out else "provider", redact(text)[:400])
 
 
 @dataclass(frozen=True)
@@ -90,7 +119,7 @@ class Trace:
             self.transcripts.append({"tag": tag, "system": system, "user": user, "reply": reply})
 
     def fail(self, tag: str, error: InfrastructureError) -> None:
-        self.errors.append({"kind": error.kind, "where": tag, "message": str(error)})
+        self.errors.append({"kind": error.kind, "where": tag, "message": redact(str(error))})
 
     def summary(self) -> dict[str, Any]:
         tags = sorted({call.tag for call in self.calls})
@@ -254,18 +283,21 @@ class LiveModel(Model):
     def __init__(
         self, *, model: str = DEFAULT_MODEL, endpoint: str = DEFAULT_ENDPOINT, timeout: int = 120
     ) -> None:
-        from victor.config.api_keys import get_api_key
         from victor.core.provider_messages import Message
         from victor.providers.registry import ProviderRegistry
 
-        if not get_api_key("zai"):
-            raise SystemExit("ZAI_API_KEY is not set. Export it, or omit --live for scripted runs.")
+        key = live_key()
         self._model = model
         self.model_name = model
         self.endpoint = endpoint
         self._message = Message
         self._provider = ProviderRegistry.create(
-            "zai", model=model, coding_plan=endpoint == "coding", timeout=timeout, max_retries=2
+            "zai",
+            api_key=key,
+            model=model,
+            coding_plan=endpoint == "coding",
+            timeout=timeout,
+            max_retries=2,
         )
         parts = urlsplit(self._provider.base_url)
         expected = urlsplit(ENDPOINT_URLS[endpoint])
@@ -329,11 +361,7 @@ class DirectModel(Model):
     ) -> None:
         import httpx
 
-        from victor.config.api_keys import get_api_key
-
-        key = get_api_key("zai") or os.environ.get("ZAI_API_KEY", "")
-        if not key:
-            raise SystemExit("ZAI_API_KEY is not set. Export it, or omit --live for scripted runs.")
+        key = live_key()
         parts = urlsplit(ENDPOINT_URLS[endpoint])
         self._url = f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/')}/chat/completions"
         self._key = key
@@ -371,7 +399,7 @@ class DirectModel(Model):
         )
         if response.status_code != 200:
             raise InfrastructureError(
-                "provider", f"HTTP {response.status_code}: {response.text[:200]}"
+                "provider", f"HTTP {response.status_code}: {redact(response.text)[:200]}"
             )
         payload = response.json()
         choice = payload["choices"][0]

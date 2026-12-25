@@ -58,6 +58,7 @@ class PlanBuildHiddenTests(DemoBase):
         )
 
     async def run(self, inputs: Inputs, sandbox: Path, env: Env) -> dict[str, Any]:
+        env.expect_code()
         before = workspace_hashes(sandbox)
         planner = env.agent(sandbox, mode="plan", tools=["read"], solver=self._solve_plan)
         plan = await planner.turn(PLAN)
@@ -69,8 +70,8 @@ class PlanBuildHiddenTests(DemoBase):
         summary = await builder.turn(BUILD + plan.text)
         after_build = workspace_hashes(sandbox)
         # The original public tests, not the file in the sandbox, which the builder could edit.
-        public_code, public_output = run_pytest(sandbox, SCHEDUTIL_PUBLIC_TESTS)
-        code, output = run_pytest(sandbox, SCHEDUTIL_HIDDEN_TESTS)
+        public_code, public_output = env.run_pytest(sandbox, SCHEDUTIL_PUBLIC_TESTS)
+        code, output = env.run_pytest(sandbox, SCHEDUTIL_HIDDEN_TESTS)
         return {
             "public_exit": public_code,
             "public_output": public_output,
@@ -126,7 +127,8 @@ class PlanBuildHiddenTests(DemoBase):
         ]
 
     async def controls(self, inputs: Inputs, sandbox: Path, env: Env) -> list[Check]:
-        code, output = run_pytest(sandbox, SCHEDUTIL_HIDDEN_TESTS)
+        # The stub is the demo's own code, so it may run on a machine without a sandbox.
+        code, output = run_pytest(sandbox, SCHEDUTIL_HIDDEN_TESTS, trusted=True)
         return [
             Check(
                 "hidden tests reject the untouched stub",

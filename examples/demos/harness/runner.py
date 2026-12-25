@@ -27,9 +27,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from . import execution
 from .agent import Agent, FrameworkAgent, ReferenceAgent, Solver
-from .execution import isolation
-from .model import ContractError, InfrastructureError, Model, ScriptedModel, parse_json
+from .model import ContractError, InfrastructureError, Model, ScriptedModel, parse_json, redact
 
 # 1 had cumulative usage, no identity fields and no ERROR outcome.
 SCHEMA_VERSION = 2
@@ -106,8 +106,17 @@ class DemoBase:
 class Env:
     """What a demo may use: one model, agents in a sandbox, and traces."""
 
-    def __init__(self, *, model: Model, live: bool, record: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        model: Model,
+        live: bool,
+        record: bool = False,
+        allow_unsandboxed: bool = False,
+    ) -> None:
         self.model = model
+        # The demo's own reference code may run without a sandbox; a model's may not.
+        self._trusted = not live or allow_unsandboxed
         self.live = live
         self.record = record
         self._agents: list[Agent] = []
@@ -126,6 +135,23 @@ class Env:
         agent.record = self.record
         self._agents.append(agent)
         return agent
+
+    def expect_code(self) -> None:
+        """Say that model-written code will run, so that a refusal comes before any model call.
+
+        Raises:
+            InfrastructureError: There is no sandbox and the user did not accept that.
+        """
+        if not self._trusted:
+            execution.require_sandbox()
+
+    def run_python(self, script: Path) -> tuple[int, str]:
+        """Run a script the agent wrote; see ``execution.run_python``."""
+        return execution.run_python(script, trusted=self._trusted)
+
+    def run_pytest(self, sandbox: Path, tests: str) -> tuple[int, str]:
+        """Judge a module the agent wrote; see ``execution.run_pytest``."""
+        return execution.run_pytest(sandbox, tests, trusted=self._trusted)
 
     async def close(self) -> None:
         # LIFO: an agent created while another is open captured the other's relocated
@@ -200,7 +226,7 @@ class _Attempt:
 
 
 def _failure(kind: str, where: str, message: str) -> dict[str, str]:
-    return {"kind": kind, "where": where, "message": message[:400]}
+    return {"kind": kind, "where": where, "message": redact(message)[:400]}
 
 
 async def _attempt(
@@ -218,7 +244,7 @@ async def _attempt(
         async with deadline:
             attempt.value = await operation(env)
     except ContractError as exc:
-        attempt.error = f"ContractError: {exc}"
+        attempt.error = redact(f"ContractError: {exc}")
     except InfrastructureError as exc:
         raised = _failure(exc.kind, where, str(exc))
     except Exception as exc:
@@ -278,6 +304,7 @@ async def run_demo(
     root: Path | None = None,
     record: bool = False,
     limit: float | None = None,
+    allow_unsandboxed: bool = False,
     on_result: Callable[[RunResult], None] | None = None,
 ) -> list[RunResult]:
     """Run ``demo`` ``runs`` times (plus one negative control on the first run).
@@ -289,6 +316,7 @@ async def run_demo(
         root: Where the sandboxes go.
         record: Keep every prompt and reply in the traces.
         limit: Seconds allowed for each run and for the control; None means no limit.
+        allow_unsandboxed: Run model-written code even where there is no sandbox for it.
         on_result: Called as soon as each run ends, so a caller can save it.
 
     Raises:
@@ -305,7 +333,7 @@ async def run_demo(
     def environment() -> Env:
         used = model or ScriptedModel(copy.deepcopy(inputs.scripted))
         used.new_trace(record=record)
-        return Env(model=used, live=live, record=record)
+        return Env(model=used, live=live, record=record, allow_unsandboxed=allow_unsandboxed)
 
     def sandbox(name: str) -> Path:
         path = base / name
@@ -438,7 +466,7 @@ def run_record(demo: Demo, result: RunResult) -> dict[str, Any]:
             for trace in result.traces + result.control_traces
             for session in trace["session_ids"]
         ],
-        "isolation": isolation(),
+        "isolation": execution.isolation(),
         "usage": usage(result.traces),
         "control_usage": usage(result.control_traces),
         "error": result.error,

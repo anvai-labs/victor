@@ -89,10 +89,10 @@ def test_parse_json_tolerates_fences_and_prose_but_never_guesses(text, expected)
 def test_guarded_execution_allows_the_standard_library_only(tmp_path):
     good = tmp_path / "ok.py"
     good.write_text("import csv, math\nprint(math.floor(2.5))\n", encoding="utf-8")
-    assert run_python(good) == (0, "2\n")
+    assert run_python(good, trusted=True) == (0, "2\n")
     bad = tmp_path / "bad.py"
     bad.write_text("import socket\nprint('no')\n", encoding="utf-8")
-    code, output = run_python(bad)
+    code, output = run_python(bad, trusted=True)
     assert code == 1 and "refused" in output and "socket" in output
 
 
@@ -134,7 +134,7 @@ def test_guarded_execution_refuses_dynamic_imports_and_exec(tmp_path):
     ):
         script = tmp_path / "bad.py"
         script.write_text(source, encoding="utf-8")
-        code, output = run_python(script)
+        code, output = run_python(script, trusted=True)
         assert code == 1 and "refused" in output, source
 
 
@@ -218,7 +218,7 @@ def test_cli_record_writes_one_json_line_per_run(tmp_path):
     assert line["outcome"] == "PASS"
     assert all("transcripts" not in trace for trace in line["traces"]), "text only with --record"
     evidence = json.loads((plain / "evidence.json").read_text(encoding="utf-8"))
-    assert all("transcripts" not in trace for trace in evidence[0]["runs"][0]["traces"])
+    assert all("transcripts" not in trace for trace in evidence["demos"][0]["runs"][0]["traces"])
 
 
 async def test_a_member_repaired_toward_the_formations_required_fields():

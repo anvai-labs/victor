@@ -11,9 +11,10 @@ Each demo is a problem statement with three parts:
   packing slips, refunds, expense claims, tickets, invoices, datasheets and incident logs.
   Expected answers are written down next to that data or computed from it, never taken from
   a model.
-- **A run.** The real framework runtime (`FrameworkSessionRunner` → `VictorClient`) for
-  single-agent demos, and the real `UnifiedTeamCoordinator` for team demos. The model is
-  the only scripted part; nothing reimplements a formation.
+- **A run.** Team demos always use the real `UnifiedTeamCoordinator`; without `--live`, only
+  the model's replies are scripted. Single-agent demos use the real framework runtime
+  (`FrameworkSessionRunner` → `VictorClient`) with `--live` only. Without it, `ReferenceAgent`
+  replaces that whole runtime with a fixed solver, so a scripted pass says nothing about it.
 - **An oracle and a negative control.** Every run ends with named checks and one control
   that must be refused, rejected or reported: a workflow that can say no.
 
@@ -48,7 +49,8 @@ on the model's reply also has to show that a call completed, so an outage cannot
 
 A line is added to `build/demos/runs.jsonl` as soon as a run ends, so an interrupted sweep
 keeps the runs it finished. Later sweeps add to the same file; `sweep_id` tells them apart.
-`evidence.json` holds the latest sweep by demo. A line (`schema_version` 2) says:
+`evidence.json` describes one sweep, the last one started: its `sweep_id`, what was requested,
+the demos that ended, and `finished`, which stays `false` when the sweep was interrupted. A line (`schema_version` 2) says:
 
 - **what ran:** demo, run, `run_id`, start time, commit and whether tracked files were
   modified, and `prompt_hash`, which is equal exactly when the demo's fixed prompts are;
@@ -56,7 +58,8 @@ keeps the runs it finished. Later sweeps add to the same file; `sweep_id` tells 
   thinking, the session ids of the runtime, and the isolation used for model-written code;
 - **what it cost:** `usage` for this run and `control_usage` for its control. Nothing carries
   over between runs. `unreported_usage` counts calls whose tokens the provider did not state;
-- **how it ended:** outcome, errors, checks, controls and the artifact.
+- **how it ended:** outcome, errors, checks, controls and the artifact. The API key is removed
+  from every error text before it is printed or saved.
 
 With `--record`, the line also holds every prompt, reply and tool call. They contain only the
 synthetic world's text. The same oracles run in CI with scripted replies
@@ -69,7 +72,9 @@ not model skill.
 on the Coding Plan endpoint. The runtime session sets `lib_mode`, so the turn connects to
 the provider directly even if `victor profiles pull` has written a gateway block to
 `~/.victor/profiles.d`. The standalone model client verifies its endpoint before the first
-call and refuses anything else. Saved profiles are never read for the route or changed.
+call and refuses anything else. Saved profiles are never changed. The team demos do not read
+them; the single-agent demos use the profile `zai-glm53-flash-direct` as their base when you
+have one, and still set provider, model and endpoint themselves.
 Use `--model` and `--endpoint coding|standard` to override. `--transport` selects how
 team members reach the model: `direct` (default) calls the endpoint over HTTPS with thinking
 disabled, because reasoning counts against the reply budget; `victor` uses Victor's own provider transport. Single-agent
@@ -83,19 +88,26 @@ record keeps each finish reason, so a reply that was cut off can be told apart.
 
 Two demos run Python that the model wrote: `single-claim-significance` and
 `single-plan-build-hidden-tests`. Both go through `harness/execution.py`, and the prompt lists
-the modules the code may import. The header of a run says which protection applies:
+the modules the code may import. The header of a run says which protection applies.
 
-| Protection | With `bwrap` | Without it |
+**Without `bwrap`, a live run refuses to run this code.** Both demos then end as `ERROR` before
+they call the model. With `--allow-unsandboxed-code` you accept the risk and the code runs
+anyway. The scripted runs need neither, because their code is part of the demos.
+
+| Protection | With `bwrap` | With `--allow-unsandboxed-code` and no `bwrap` |
 | --- | --- | --- |
 | Syntax check: no other imports, no `eval` or `exec`, none of the usual attribute routes to other modules | yes | yes |
 | Own process with an empty environment, so exported API keys are not in it | yes | yes |
-| Audit hook: refuses files outside the workspace, sockets and child processes | yes | yes |
+| Audit hook: refuses files outside the workspace, sockets and child processes | yes | against mistakes only |
 | Own namespaces: no network at all, and only the workspace and a read-only Python are visible | yes | **no** |
 
 Only the last row is a sandbox. It needs Linux, the `bubblewrap` package and permission to
-create user namespaces. Without it, the other rows stop mistakes and the known tricks, but
-code written to escape Python could still read your files and use the network as you. Do not
-run the live demos with an untrusted model on such a machine.
+create user namespaces. Without it, the other rows stop mistakes, not intent: code written to
+escape Python can turn the audit hook off, read your files (also one that holds a key, and the
+hidden tests in this repository) and use the network as you. Use the option only for a model
+and a machine you would trust with that.
+
+Code that prints more than 1 MB, or runs over its time limit, is stopped and counts as failed.
 
 The hidden tests never share a process or a directory with the code they judge. Pytest runs
 beside a stand-in for `schedutil.py` that forwards each call to the guarded process and gets
@@ -145,7 +157,7 @@ qualification of the gateway.
 > **These pass rates cannot be compared with new runs.** They were recorded on 2026-12-22,
 > before a review found that eleven demos accepted a wrong answer, five rejected a right one,
 > and one contradicted itself. The oracles, several prompts and parts of the scenario have
-> changed since. No live run has been recorded with the current versions. To compare two runs,
+> changed since, and no pass rate has been published for the current versions. To compare two runs,
 > check that `prompt_hash` and `commit` match.
 
 Recorded against `glm-5.3-flash` on the direct Coding Plan route. One model, one route: these

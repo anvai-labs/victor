@@ -104,11 +104,12 @@ class ClaimSignificance(DemoBase):
         return await self._decide(self._arm, sandbox, env)
 
     async def _decide(self, arm: str, sandbox: Path, env: Env) -> dict[str, Any]:
+        env.expect_code()
         agent = env.agent(sandbox, mode="build", tools=["read", "write"], solver=self._solve)
         await agent.turn(_write_prompt(arm))
         script = sandbox / "analyze.py"
         if script.exists():
-            code, output = run_python(script)
+            code, output = env.run_python(script)
         else:
             code, output = 1, "analyze.py was not written"
         reply, _ = await env.json_turn(
@@ -135,7 +136,7 @@ class ClaimSignificance(DemoBase):
             Check(f"strong effect: {check.name}", check.ok, check.detail)
             for check in _judge(outcome, strong)
         ]
-        refused_code, refused = run_python(_smuggler(sandbox))
+        refused_code, refused = run_python(_smuggler(sandbox), trusted=True)
         checks.append(
             Check(
                 "guarded execution refuses a network import",

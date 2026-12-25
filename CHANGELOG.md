@@ -16,20 +16,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A run records the settings it decides with when it starts. The check that asks the edge model
   whether a task is complete now follows that record: changing the flag during a run affects
   the next run, not the current one (FEP-0052).
-
-### Security
-
-- The demos no longer run model-written code with your environment, so exported API keys are
-  out of its reach. The code runs in its own process behind a real import check, and in a
-  `bwrap` sandbox without network where that works. Hidden tests are judged from outside that
-  process, so patching pytest no longer passes them. `docs/demos` says what is missing
-  without `bwrap`.
-
-### Changed
-
 - Demo run records have a new format (`schema_version` 2). `runs.jsonl` is always written, one
   line as each run ends, with the commit, start time, transport, model, endpoint, temperature,
   thinking, prompt hash and session ids. `docs/demos` describes the fields.
+- `evidence.json` of the demos is now an object about one sweep, with its `sweep_id` and whether
+  the sweep finished. An interrupted sweep no longer leaves the older result in place.
+
+### Security
+
+- The demos start model-written code without your environment and only in a `bwrap` sandbox, so
+  exported API keys, your files and the network are out of its reach. Where `bwrap` does not
+  work, a live run refuses to run that code and ends as `ERROR`. `--allow-unsandboxed-code`
+  runs it anyway; it can then read your files, also those that hold keys, and use the network.
+  Hidden tests are judged from outside that process, so patching pytest no longer passes them.
+- The demos remove the API key from every error text they print or record. A key copied with its
+  line break made the HTTP client quote the whole header; the line break is now removed too.
 
 ### Fixed
 
@@ -44,7 +45,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   before this release are recognised by the demo harness's reference line, and the runs of
   2026-12-22 that predate that line by the opening of their task. An older demo run whose task
   was worded differently, or that was made without the line at another time, is still used.
-
 - The demos reject wrong answers they used to accept, such as `rm -rf /srv/rollback` as a
   rollback or a wrong majority as consensus, and accept right ones they rejected, such as a
   repaired plan or `47325.0`. The plan-and-build task no longer contradicts itself, and tasks
@@ -54,6 +54,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A demo that hits a provider outage, a time limit or a harness fault ends as `ERROR` with the
   cause and exit code 3, not as a wrong answer. Controls that judge a reply no longer pass
   when the model never answered.
+- A script of a demo that prints without end is stopped at 1 MB instead of filling the memory.
 - `python -m examples.demos run --runs -1` is rejected; it used to report that every demo
   passed without running one.
 - A chat without the optional embedding packages says so once, in plain words, instead of

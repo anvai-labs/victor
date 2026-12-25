@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -15,6 +16,7 @@ import respx
 
 from examples.demos import DEMOS
 from examples.demos import __main__ as cli
+from examples.demos.harness import model as model_module
 from examples.demos.harness import runner
 from examples.demos.harness.agent import FrameworkAgent, ReferenceAgent
 from examples.demos.harness.model import (
@@ -490,7 +492,89 @@ def test_an_interrupted_sweep_keeps_the_finished_runs(tmp_path, monkeypatch):
         for line in (tmp_path / "runs.jsonl").read_text(encoding="utf-8").splitlines()
     ]
     assert len(records) == 3 and len({record["sweep_id"] for record in records}) == 2
-    assert len(json.loads((tmp_path / "evidence.json").read_text(encoding="utf-8"))) == 1
+    evidence = _evidence(tmp_path)
+    assert evidence["finished"] is True and len(evidence["demos"]) == 1
+    assert evidence["sweep_id"] == records[-1]["sweep_id"]
+
+
+def _evidence(out):
+    return json.loads((out / "evidence.json").read_text(encoding="utf-8"))
+
+
+def test_an_interrupted_sweep_does_not_leave_the_older_result_as_current(tmp_path, monkeypatch):
+    calls = []
+
+    async def interrupted(env):
+        calls.append(1)
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+
+    demos = {"first": Tiny(run=interrupted), "second": Tiny()}
+    for name, demo in demos.items():
+        demo.id = name
+    monkeypatch.setattr(cli, "DEMOS", demos)
+    assert cli.main(["run", "--out", str(tmp_path)]) == 0
+    older = _evidence(tmp_path)
+    assert older["finished"] is True and older["requested"]["demos"] == ["first", "second"]
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["run", "--runs", "2", "--out", str(tmp_path)])
+    newer = _evidence(tmp_path)
+    assert newer["finished"] is False and newer["demos"] == []
+    assert newer["sweep_id"] != older["sweep_id"]
+    last = json.loads((tmp_path / "runs.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert last["sweep_id"] == newer["sweep_id"]
+
+
+@pytest.fixture
+def key(monkeypatch):
+    """A key as copied with its line break; no other test sees it."""
+    monkeypatch.setattr(model_module, "_SECRETS", set())
+    monkeypatch.setenv("ZAI_API_KEY", "fake-secret-KEY-123\n")
+    monkeypatch.setattr("victor.config.api_keys.get_api_key", lambda name: "fake-secret-KEY-123\n")
+    return "fake-secret-KEY-123"
+
+
+async def test_a_key_that_ends_in_a_line_break_works(key):
+    model = DirectModel()
+    with respx.mock:
+        route = respx.post(url__regex=r".*/chat/completions").respond(
+            json={"choices": [{"message": {"content": "ok"}}]}
+        )
+        assert await model.chat("system", "user", tag="clerk") == "ok"
+    await model.close()
+    assert route.calls[0].request.headers["authorization"] == f"Bearer {key}"
+    assert os.environ["ZAI_API_KEY"] == key, "the framework runtime reads the variable itself"
+
+
+@pytest.mark.parametrize("value", ["", " \n", "fakeKEY–dash", "two words"])
+def test_a_key_that_no_header_can_carry_is_refused_without_showing_it(value, monkeypatch):
+    monkeypatch.setattr(model_module, "_SECRETS", set())
+    monkeypatch.delenv("ZAI_API_KEY", raising=False)
+    monkeypatch.setattr("victor.config.api_keys.get_api_key", lambda name: value)
+    with pytest.raises(SystemExit, match="ZAI_API_KEY") as caught:
+        DirectModel()
+    assert not value.strip() or value not in str(caught.value)
+
+
+def test_no_error_text_carries_the_key(key, tmp_path, monkeypatch, capsys):
+    """Also when the text is cut in the middle of the key, or a server repeats the header."""
+    padding = "x" * 385  # the limit of 400 characters would fall inside the key
+
+    async def leaks(env):
+        raise RuntimeError(f"{padding}Bearer {key}")
+
+    monkeypatch.setattr(
+        cli, "DEMOS", {"tiny": Tiny(run=leaks), "team-parallel": DEMOS["team-parallel"]}
+    )
+    with respx.mock:
+        respx.post(url__regex=r".*/chat/completions").respond(401, text=f"bad header Bearer {key}")
+        code = cli.main(["run", "--live", "--runs", "1", "--out", str(tmp_path)])
+    assert code == 3
+    printed = capsys.readouterr()
+    texts = [path.read_text(encoding="utf-8") for path in tmp_path.glob("*.json*")]
+    assert len(texts) == 2 and "[redacted]" in "".join(texts)
+    for text in (*texts, printed.out, printed.err):
+        assert key[:8] not in text
 
 
 async def _raise_provider(env):

@@ -19,7 +19,9 @@ framework runtime.
 Every demo ships a synthetic world, a run on the real runtime or coordinator, an
 independent oracle and a negative control. Exit code 0 means every run and control
 passed, 1 that one failed, and 3 that a provider, time or harness error left no verdict.
-Each finished run is added to `build/demos/runs.jsonl`; `evidence.json` holds the last sweep.
+Each finished run is added to `build/demos/runs.jsonl`; `evidence.json` describes the
+last sweep and says whether it finished. Live demos that run model-written code need `bwrap`;
+without it they end as `ERROR` unless you pass `--allow-unsandboxed-code`.
 Pass rates recorded before the oracles were corrected in December 2026 are not comparable with
 new ones; compare runs only when their `prompt_hash` and `commit` match.
 

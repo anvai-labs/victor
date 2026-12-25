@@ -20,7 +20,7 @@ from typing import Any
 
 from victor.observability.run_source import RunSource, tagged_source
 
-from .model import Call, InfrastructureError, Trace, infrastructure_error
+from .model import Call, InfrastructureError, Trace, infrastructure_error, redact
 
 Outcome = str  # "succeeded" | "failed" | "cancelled" | "unknown"
 # A saved profile that already says "connect directly" with the right context window and
@@ -223,7 +223,7 @@ class FrameworkAgent(Agent):
         try:
             await self._ensure_ready()
         except Exception as exc:
-            error = InfrastructureError("harness", f"{type(exc).__name__}: {exc}"[:400])
+            error = InfrastructureError("harness", redact(f"{type(exc).__name__}: {exc}")[:400])
             self.trace.fail("start", error)
             raise error from exc
         message = (
@@ -263,7 +263,7 @@ class FrameworkAgent(Agent):
                             if "timed out" in problem or "timeout" in problem
                             else "provider"
                         )
-                        failure = InfrastructureError(kind, problem[:400])
+                        failure = InfrastructureError(kind, redact(problem)[:400])
                     elif event.event_type == "stream_end":
                         explicit = metadata.get("agentic_loop_success")
                         if type(explicit) is bool and event.success is explicit:
