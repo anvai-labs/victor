@@ -75,6 +75,7 @@ from typing import (
     Literal,
     Optional,
     Protocol,
+    Set,
     Tuple,
     Union,
     TYPE_CHECKING,
@@ -709,6 +710,10 @@ class AgenticLoop(TopologyPlanningMixin):
         self._max_verify_retries = max_verify_retries
         self._verify_retries = 0
         self._graph_evaluation_state: Dict[str, Any] = {}
+        # The caller's keys in it, and which of them still lack what its context gives.
+        self._graph_criteria: Set[str] = set()
+        self._graph_marker: Optional[str] = None
+        self._graph_continued: Set[str] = set()
         # FEP-0019 Phase 3: proactive LSP context injection. The flag is read off
         # the turn_executor (set by Agent.create from SessionConfig.lsp_perception)
         # so neither AgenticLoop construction site needs a new param.
@@ -903,26 +908,26 @@ class AgenticLoop(TopologyPlanningMixin):
         """Reset run-owned evaluation state for buffered and token-streamed execution.
 
         A new run and a run continued from an empty saved state start the same way, so the
-        reset restores ``LoopState.empty()``. The keys evaluation adds to the run's state
-        are not part of the saved loop state; they are cleared here.
+        reset restores ``LoopState.empty()``.
         """
         from victor.framework.loop_state import LoopState
 
-        self._graph_evaluation_state = {}
         self.restore_loop_state(LoopState.empty())
 
     def snapshot_loop_state(self) -> LoopState:
         """Copy what the loop itself remembers about the current run, as plain data.
 
-        That is the turn decision's memory, the three gates, the collected criteria and the
-        loop's own counters; not the run's state (see :mod:`victor.framework.loop_state`).
-        The copy does not change when the run goes on.
+        That is the turn decision's memory, the three gates, the collected criteria, the
+        loop's own counters and what evaluation added to the graph's state; not the rest of
+        the run's state (see :mod:`victor.framework.loop_state`). The copy does not change
+        when the run goes on.
         """
         from victor.framework.loop_state import (
             LOOP_STATE_SCHEMA_VERSION,
             CriteriaGateHistory,
             LoopCounters,
             LoopState,
+            RunEvidence,
         )
 
         # Like _evaluate, which works without the criteria gate on a loop built without one.
@@ -942,6 +947,11 @@ class AgenticLoop(TopologyPlanningMixin):
                 verify_retries=self._verify_retries,
                 last_lsp_signature=self._last_lsp_signature,
             ),
+            run_evidence=RunEvidence.of(
+                self._graph_evaluation_state,
+                criteria=self._graph_criteria,
+                marker=self._graph_marker,
+            ),
         )
 
     def restore_loop_state(self, state: LoopState) -> None:
@@ -949,7 +959,7 @@ class AgenticLoop(TopologyPlanningMixin):
 
         Thresholds and other configuration do not change. A disabled effect gate keeps
         nothing, as after its reset, so its saved section is dropped while the gate is off.
-        Restoring does not touch the run's state.
+        Restoring does not touch the state a caller holds.
         """
         from victor.framework.loop_state import LoopState
 
@@ -965,6 +975,10 @@ class AgenticLoop(TopologyPlanningMixin):
         self._score_history = list(remembered.counters.score_history)
         self._verify_retries = remembered.counters.verify_retries  # FEP-0018: one count per run
         self._last_lsp_signature = remembered.counters.last_lsp_signature  # FEP-0019 Phase 3
+        self._graph_evaluation_state = remembered.run_evidence.to_state()
+        self._graph_criteria = {part.name for part in remembered.run_evidence.collected}
+        self._graph_marker = remembered.run_evidence.completion_marker
+        self._graph_continued = set(self._graph_criteria)
 
     async def evaluate_completed_turn(
         self,
@@ -4526,6 +4540,14 @@ class AgenticLoop(TopologyPlanningMixin):
                 graph_state["degradation_events"] = state["degradation_events"]
         # Evaluation keeps counters and evidence in the state it is given. The graph's
         # state is a value object, so carry them here or every turn starts from zero.
+        while self._graph_continued:
+            from victor.framework.run_evidence import add_context
+
+            key = self._graph_continued.pop()
+            if isinstance(context, dict) and key in self._graph_evaluation_state:
+                self._graph_evaluation_state[key] = add_context(
+                    self._graph_evaluation_state[key], context.get(key)
+                )
         graph_state.update(self._graph_evaluation_state)
         before = dict(graph_state)
 
@@ -4595,9 +4617,11 @@ class AgenticLoop(TopologyPlanningMixin):
         caller declared a criterion of that name: its entries add up over the run. The
         events go back in ``state``, from where the graph node puts them in the next one.
         """
-        from victor.framework.criteria_gate import _declared_minimums
+        from victor.framework.criteria_gate import _completion_marker, _declared_minimums
 
         declared = _declared_minimums(after.get("criteria"))
+        self._graph_criteria.update(declared)
+        self._graph_marker = _completion_marker(after)
         changed = {
             key: value
             for key, value in after.items()

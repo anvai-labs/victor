@@ -240,7 +240,23 @@ CARRIED = {
     "counters.last_lsp_signature",
 }
 
-SECTIONS = ("effect_gate", "criteria_gate", "per_turn_auditor", "criteria_builder", "counters")
+# Decided on through the graph's EVALUATE step, which these scenarios do not take:
+# test_run_evidence.py shows these.
+SHOWN_ELSEWHERE = {
+    "run_evidence.low_confidence_retries",
+    "run_evidence.tool_evidence",
+    "run_evidence.completion_marker",
+    "run_evidence.collected",
+}
+
+SECTIONS = (
+    "effect_gate",
+    "criteria_gate",
+    "per_turn_auditor",
+    "criteria_builder",
+    "counters",
+    "run_evidence",
+)
 # A directory that does not exist, so the effect gate judges no file against this checkout.
 NOWHERE = "/nonexistent-loop-state-workspace"
 
@@ -410,7 +426,7 @@ def test_every_field_is_known_to_be_decided_on_or_only_carried():
         f"effect_gate.ledger.{field}" for field in type(state.effect_gate.ledger).model_fields
     )
 
-    assert set(DECIDED) | CARRIED == fields
+    assert set(DECIDED) | CARRIED | SHOWN_ELSEWHERE == fields
 
 
 async def test_that_comparison_fails_when_the_saved_state_is_dropped(monkeypatch):
@@ -604,8 +620,7 @@ async def test_a_reset_and_an_empty_restore_leave_the_same_memory(config):
     loop.restore_loop_state(LoopState.empty())
 
     assert loop.snapshot_loop_state() == LoopState.empty()
-    # The run's own state keys are not the loop's to forget.
-    assert loop._graph_evaluation_state == {"low_confidence_retries": 1}
+    assert loop._graph_evaluation_state == {}
 
 
 # --- a damaged record is refused, not read as an empty memory -------------------------------------
