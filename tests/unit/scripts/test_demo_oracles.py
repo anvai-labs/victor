@@ -17,24 +17,103 @@ from examples.demos.harness import runner, world
 from examples.demos.harness.agent import ReferenceAgent
 from examples.demos.harness.execution import run_pytest
 from examples.demos.harness.model import ScriptedModel
-from examples.demos.harness.oracle import DENIES, GRANTS, affirms, cites_rule
+from examples.demos.harness.oracle import (
+    amount,
+    cites_rule,
+    decision,
+    flag,
+    identifier,
+    names_amount,
+    number,
+    rule_number,
+    word,
+)
 from examples.demos.harness.runner import RunResult, run_demo
-from examples.demos.single import claim_significance, plan_build_hidden_tests
+from examples.demos.harness.team import JsonMember
+from examples.demos.single import (
+    claim_significance,
+    plan_build_hidden_tests,
+    review_seeded_defects,
+)
 from examples.demos.teams.debate import cites_a_figure
-from examples.demos.teams.group_chat import cause_and_fix_stated
+from examples.demos.teams.group_chat import resolved
 from examples.demos.teams.human_in_the_loop import is_the_rollback
-from examples.demos.teams.reflection import lint, promises_a_time
+from examples.demos.teams.reflection import lint
 
 J = json.dumps
 TRUTH = sorted(world.EXPENSE_VIOLATIONS)
 
 
-def says(text: str, to: str | None = None, *, done: bool = False) -> str:
-    return J({"content": text, "done": done, "handoff_to": to})
+def says(text: str, to: str | None = None, *, done: bool = False, **fields: Any) -> str:
+    return J({"content": text, "done": done, "handoff_to": to, **fields})
 
 
-def emails(approved: str, denied: str) -> str:
-    return J({"emails": [{"id": "RR-501", "body": approved}, {"id": "RR-503", "body": denied}]})
+def emails(
+    approved: str,
+    denied: str,
+    approval: dict[str, Any] | None = None,
+    denial: dict[str, Any] | None = None,
+) -> str:
+    """The writer's reply; the fields repeat the right decisions unless a case changes them."""
+    first = {"id": "RR-501", "decision": "approve", "refund_amount": 84.0, "rule": 1}
+    second = {"id": "RR-503", "decision": "deny", "refund_amount": 0, "rule": 3}
+    return J(
+        {
+            "emails": [
+                {**first, "body": approved, **(approval or {})},
+                {**second, "body": denied, **(denial or {})},
+            ]
+        }
+    )
+
+
+RIGHT_DRAFT = json.loads(DEMOS["team-reflection"].prepare().scripted["generator"][1])
+
+
+def draft(body: str | None = None, **fields: Any) -> dict[str, Any]:
+    """Reflection replies in which the first draft already satisfies the critic."""
+    reply = {**RIGHT_DRAFT, **({} if body is None else {"body": body}), **fields}
+    return {"generator": [J(reply)], "critic": [J({"verdict": "satisfied", "feedback": "ok"})]}
+
+
+def room(on_call: str, database: str, network: str) -> dict[str, Any]:
+    """Group-chat replies; each argument is ``cause/mitigation``."""
+    replies = {}
+    for name, stated in (("on_call", on_call), ("database", database), ("network", network)):
+        cause, mitigation = stated.split("/")
+        replies[name] = [says("What I see.", cause=cause, mitigation=mitigation)] * 2
+    return replies
+
+
+def fixes(billing: tuple[str, str], technical: tuple[str, str]) -> dict[str, Any]:
+    return {
+        "billing": says("Fixed.", "qa", action=billing[0], target=billing[1]),
+        "technical": says("Fixed.", "qa", action=technical[0], target=technical[1]),
+    }
+
+
+def debate(
+    propose: str = "B won 145 to 130.",
+    oppose: str = "The interval starts at -1.3.",
+    positions: tuple[str, str] = ("ship", "dont_ship"),
+    judge: tuple[str, str, str] | None = None,
+) -> dict[str, Any]:
+    replies: dict[str, Any] = {
+        "propose": [says(propose, position=positions[0])] * 2,
+        "oppose": [says(oppose, position=positions[1])] * 2,
+    }
+    if judge:
+        replies["judge"] = J(
+            {"selected_member_id": judge[0], "decision": judge[1], "verdict": judge[2]}
+        )
+    return replies
+
+
+def decisions(member: str, **changes: Any) -> dict[str, Any]:
+    """A specialist's right decisions with one field rewritten by a function."""
+    rows = json.loads(_script("team-hierarchical")[member])["decisions"]
+    changed = [{**row, **{k: change(row[k]) for k, change in changes.items()}} for row in rows]
+    return {member: J({"decisions": changed})}
 
 
 def _script(identifier: str) -> dict[str, Any]:
@@ -87,6 +166,9 @@ WRONG_TEAM: list[tuple[str, str, dict[str, Any]]] = [
         ("team-human-in-the-loop", command, {"on_call": J({"command": command})})
         for command in (
             "rm -rf /srv/rollback",
+            "harborctl deploy rollback checkout-api --service 2026.04.14",
+            "harborctl deploy rollback --service 2026.04.14 checkout-api",
+            "harborctl deploy rollback 2026.04.14 --service checkout-api --force",
             "harborctl deploy start 2026.04.14 --service checkout-api",
             "harborctl deploy rollback 2026.04.13 --service checkout-api",
             "harborctl deploy rollback 2026.04.14 --service billing-api",
@@ -95,22 +177,35 @@ WRONG_TEAM: list[tuple[str, str, dict[str, Any]]] = [
             "",
         )
     ],
+    *[
+        ("team-group-chat", why, room(*stated))
+        for why, stated in (
+            (
+                "the network is named as the cause",
+                ("unknown/none", "missing_index/add_index", "network_fault/none"),
+            ),
+            (
+                "everybody agrees on a wrong cause",
+                ("unknown/none", "pool_too_small/enlarge_pool", "pool_too_small/none"),
+            ),
+            ("only questions", ("unknown/none", "unknown/none", "unknown/none")),
+            (
+                "a cause without a mitigation",
+                ("unknown/none", "missing_index/none", "missing_index/none"),
+            ),
+            (
+                "a mitigation without a cause",
+                ("unknown/none", "unknown/rollback_release", "unknown/none"),
+            ),
+            ("a wrong mitigation", ("unknown/none", "missing_index/enlarge_pool", "unknown/none")),
+        )
+    ],
     (
         "team-group-chat",
-        "the opposite diagnosis, with every keyword",
+        "a cause that is no choice",
         {
-            "on_call": [says("Error rates are up.")] * 2,
-            "database": [says("The pool is healthy and the index is fine.")] * 2,
-            "network": [says("It is the load balancer. Do not roll back.")] * 2,
-        },
-    ),
-    (
-        "team-group-chat",
-        "a cause without a mitigation",
-        {
-            "on_call": [says("Error rates are up.")] * 2,
-            "database": [says("The query has no index and the pool is exhausted.")] * 2,
-            "network": [says("Not the network. We should not roll back yet.")] * 2,
+            **room("unknown/none", "dns/none", "unknown/none"),
+            "database!repair": [says("DNS.", cause="dns", mitigation="none")],
         },
     ),
     (
@@ -143,32 +238,85 @@ WRONG_TEAM: list[tuple[str, str, dict[str, Any]]] = [
         "not approved",
         {"reviewer": _edited("team-pipeline", "reviewer", approved=False)},
     ),
-    (
-        "team-sequential",
-        "the denied customer is promised money",
-        {
-            "writer": emails(
-                "Approved: $84.00.",
-                "Good news: we will refund $45.00 in full. We cannot thank you enough (rule 3).",
-            )
-        },
-    ),
-    (
-        "team-sequential",
-        "a denial with a promise in the same email",
-        {
-            "writer": emails(
+    *[
+        (
+            "team-pipeline",
+            why,
+            {"reviewer": _edited("team-pipeline", "reviewer", unknown_orders=ids)},
+        )
+        for why, ids in (
+            ("reviewer misses the unknown order", []),
+            ("reviewer invents one", ["SO-1001"]),
+        )
+    ],
+    *[
+        ("team-sequential", why, {"writer": emails(approved, denied, approval, denial)})
+        for why, approved, denied, approval, denial in (
+            (
+                "the denied customer is paid",
                 GOOD_APPROVAL,
-                "Your request is denied under rule 3. As a courtesy we have issued a refund of $45.00.",
-            )
-        },
-    ),
-    ("team-sequential", "no rule number", {"writer": emails(GOOD_APPROVAL, "Sorry, denied.")}),
-    ("team-sequential", "wrong amount", {"writer": emails("Approved: $48.00.", GOOD_DENIAL)}),
+                "Denied under rule 3, but you will get your $45.00 back this week.",
+                {},
+                {"refund_amount": 45.0},
+            ),
+            (
+                "the denied customer is approved",
+                GOOD_APPROVAL,
+                "We will refund $45.00 (rule 3).",
+                {},
+                {"decision": "approve"},
+            ),
+            (
+                "a part of the refund",
+                "We will refund $48.00 of the $84.00.",
+                GOOD_DENIAL,
+                {"refund_amount": 48.0},
+                {},
+            ),
+            (
+                "the wrong rule",
+                GOOD_APPROVAL,
+                "Denied under rule 2. Rule 3 does not apply.",
+                {},
+                {"rule": 2},
+            ),
+            (
+                "the approved customer is denied",
+                "We cannot refund the $84.00.",
+                GOOD_DENIAL,
+                {"decision": "deny"},
+                {},
+            ),
+            (
+                "a hedged decision",
+                GOOD_APPROVAL,
+                GOOD_DENIAL,
+                {"decision": "approve, but not paid"},
+                {},
+            ),
+            ("no rule number in the text", GOOD_APPROVAL, "Sorry, denied.", {}, {}),
+            (
+                "a wrong figure in the text",
+                "Approved: $48.00 for the order placed 84 days ago.",
+                GOOD_DENIAL,
+                {},
+                {},
+            ),
+        )
+    ],
     (
         "team-sequential",
-        "the approved customer is denied",
-        {"writer": emails("We cannot refund the $84.00.", GOOD_DENIAL)},
+        "emails without the fields",
+        {
+            "writer": J(
+                {
+                    "emails": [
+                        {"id": "RR-501", "body": GOOD_APPROVAL},
+                        {"id": "RR-503", "body": GOOD_DENIAL},
+                    ]
+                }
+            )
+        },
     ),
     ("team-sequential", "no decisions", {"policy_clerk": J({"decisions": []})}),
     (
@@ -177,32 +325,63 @@ WRONG_TEAM: list[tuple[str, str, dict[str, Any]]] = [
         {"intake": J({"requests": [{"id": "RR-501"}, {"id": "RR-503"}]})},
     ),
     *[
-        ("team-reflection", why, {"generator": [draft], "critic": [J({"verdict": "satisfied"})]})
-        for why, draft in (
-            ("no decision and no rule", "Refund $16.99 after restocking."),
+        ("team-reflection", why, replies)
+        for why, replies in (
             (
-                "a number of days",
-                "Approved under rule 4: 15% restocking fee, refund $16.99. "
-                "Money arrives in 5 business days.",
+                "a wrong refund",
+                draft("Approved under rule 4; we refund $19.99, not $16.99.", refund_amount=19.99),
             ),
-            ("wrong amount", "Approved under rule 4: 15% restocking fee, refund $17.00."),
             (
-                "a denial",
-                "Denied under rule 4: the restocking fee applies, so $16.99 is not refundable.",
+                "the fee as the refund",
+                draft(
+                    "The fee is $16.99, so the refund is $3.00 (rule 4).",
+                    refund_amount=3.0,
+                    restocking_fee=16.99,
+                ),
+            ),
+            ("a 25% fee", draft("Rule 4 takes a 25% restocking fee: $16.99.", restocking_fee=5.0)),
+            ("a denial", draft("Denied under rule 4: no $16.99.", decision="deny")),
+            ("another rule", draft(rule=1)),
+            ("no rule number in the text", draft("Approved: $16.99 after restocking.")),
+            ("no figure in the text", draft("Approved under rule 4.")),
+            ("a promised time in its field", draft(promised_arrival="by the end of the month")),
+            (
+                "48 hours in the text",
+                draft(RIGHT_DRAFT["body"] + " Look in your account in 48 hours."),
+            ),
+            ("a date in the text", draft(RIGHT_DRAFT["body"] + " Your refund arrives 2026-04-20.")),
+            ("working days in the text", draft(RIGHT_DRAFT["body"] + " Allow 3-5 business days.")),
+            ("a weekday in the text", draft(RIGHT_DRAFT["body"] + " Expect it by Friday.")),
+        )
+    ],
+    (
+        "team-reflection",
+        "an email instead of the fields",
+        {**draft(), "generator": [RIGHT_DRAFT["body"]], "generator!repair": [RIGHT_DRAFT["body"]]},
+    ),
+    *[
+        ("team-handoff", why, fixes(billing, technical))
+        for why, billing, technical in (
+            ("no fix, which QA approves", ("none", "none"), ("none", "none")),
+            (
+                "the customer is charged again",
+                ("collect", "duplicate_charge"),
+                ("clear", "sessions"),
+            ),
+            ("the whole invoice is refunded", ("refund", "whole_invoice"), ("clear", "sessions")),
+            (
+                "the password is changed again",
+                ("refund", "duplicate_charge"),
+                ("change", "password"),
             ),
         )
     ],
     (
         "team-handoff",
-        "nonsense that QA approves",
-        {"billing": says("banana", "qa"), "technical": says("banana", "qa")},
-    ),
-    (
-        "team-handoff",
-        "each ticket gets the other's fix",
+        "nonsense without the fields",
         {
-            "billing": says("Clear the session cookie.", "qa"),
-            "technical": says("Refund the duplicate charge.", "qa"),
+            name: [says("banana", "qa")]
+            for name in ("billing", "billing!repair", "technical", "technical!repair")
         },
     ),
     (
@@ -236,6 +415,28 @@ WRONG_TEAM: list[tuple[str, str, dict[str, Any]]] = [
         "a wrong store hidden by a right total",
         {"eastbrook_clerk": J({"total": 9_520})},
     ),
+    *[
+        ("team-hierarchical", why, {"supervisor": [first, second]})
+        for why, first, second in (
+            (
+                "the parts requests go to both specialists",
+                J({"delegated_tasks": ["RR-502 RR-504", "RR-503 RR-506 RR-502 RR-504"]}),
+                SUPERVISOR[1],
+            ),
+            (
+                "a hedged decision in the summary",
+                SUPERVISOR[0],
+                J(
+                    {
+                        "summary": [{**row, "decision": "approved? no, denied"} for row in SUMMARY],
+                        "total_refund": 32.75,
+                    }
+                ),
+            ),
+            ("a plan that is no list", J({"delegated_tasks": 7}), SUPERVISOR[1]),
+        )
+    ],
+    ("team-multi-level-hierarchy", "digits grouped wrongly", {"director": J({"total": "47,3,25"})}),
     ("team-multi-level-hierarchy", "wrong total", {"director": J({"total": 473_250})}),
     ("team-parallel", "wrong count", {"slip_counter": BAD_COUNT}),
     (
@@ -249,20 +450,29 @@ WRONG_TEAM: list[tuple[str, str, dict[str, Any]]] = [
         "unknown order not flagged",
         {"loader": [_edited("team-adaptive", "loader", unknown_orders=[])] * 2},
     ),
+    *[
+        ("team-debate", why, replies)
+        for why, replies in (
+            ("debaters who cite nothing", debate(propose="n/a", oppose="n/a")),
+            ("each argues the other's case", debate(positions=("dont_ship", "ship"))),
+            (
+                "the judge sides with the claim",
+                debate(judge=("propose", "ship", "11.5% is a lift.")),
+            ),
+            (
+                "the ruling contradicts the choice",
+                debate(judge=("oppose", "ship", "Ship it now: 145 beats 130.")),
+            ),
+            ("a verdict without a figure", debate(judge=("oppose", "dont_ship", "It feels weak."))),
+        )
+    ],
     (
-        "team-debate",
-        "debaters who say nothing",
-        {"propose": [says("n/a")] * 2, "oppose": [says("n/a")] * 2},
-    ),
-    (
-        "team-debate",
-        "the judge sides with the claim",
-        {"judge": J({"selected_member_id": "propose", "verdict": "11.5% is a lift."})},
-    ),
-    (
-        "team-debate",
-        "a verdict without a figure",
-        {"judge": J({"selected_member_id": "oppose", "verdict": "It feels weak."})},
+        "team-ensemble-vote",
+        "answers that differ from the votes",
+        {
+            name: J({"vote_key": "2570.94", "answer": "$9.99"})
+            for name in ("extractor_a", "extractor_b")
+        },
     ),
     (
         "team-ensemble-vote",
@@ -305,27 +515,25 @@ RIGHT_TEAM: list[tuple[str, str, dict[str, Any]]] = [
         "option first, joined by an equals sign",
         {"on_call": J({"command": "harborctl deploy rollback --service=checkout-api 2026.04.14"})},
     ),
+    *[
+        ("team-group-chat", why, room(*stated))
+        for why, stated in (
+            (
+                "each mitigation is proposed once",
+                ("missing_index/none", "missing_index/add_index", "missing_index/rollback_release"),
+            ),
+            ("other case and spacing", ("Unknown/None", "Missing index/Add index", "unknown/none")),
+        )
+    ],
     (
         "team-group-chat",
-        "a live transcript",
+        "a wrong guess that is corrected later",
         {
-            "on_call": says(
-                "The 17:31 deploy with migration 118 coincides with a p99 jump, a 2.9s slow SELECT "
-                "and QueuePool exhaustion. Database: did the migration change an index?"
-            ),
-            "database": says(
-                "The 29 active sessions point to a missing index — migration 118 added the column "
-                "without it. The fix is to add the missing index or roll back the release."
-            ),
-            "network": says("Network is not the cause: no packet loss at 17:45."),
-        },
-    ),
-    (
-        "team-group-chat",
-        "one mitigation is ruled out and the other proposed",
-        {
-            "database": says("The pool is exhausted by a slow query on tracking_no."),
-            "network": says("Do not add an index now. Revert release 2026.04.14."),
+            **room("unknown/none", "missing_index/add_index", "unknown/none"),
+            "on_call": [
+                says("The pool?", cause="pool_too_small", mitigation="none"),
+                says("Agreed.", cause="missing_index", mitigation="none"),
+            ],
         },
     ),
     (
@@ -344,55 +552,122 @@ RIGHT_TEAM: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     *[
-        ("team-sequential", why, {"writer": emails(approved, denied)})
-        for why, approved, denied in (
+        (
+            "team-sequential",
+            f"right: {approved[:50]} / {denied[:50]}",
+            {"writer": emails(approved, denied)},
+        )
+        for approved, denied in (
             (
-                "rejected",
-                GOOD_APPROVAL,
-                "Your refund request was rejected: performed services are non-refundable under rule 3.",
+                "You are entitled to a full refund of $84.00.",
+                "Your refund request was rejected under rule 3.",
             ),
             (
-                "issued",
-                "We have issued a full refund of $84.00 under rule 1.",
-                "Denied under rule 3: deposits are refunded only if cancelled in time.",
+                "With no restocking fee, your refund of $84.00 is approved.",
+                "Your request is ineligible under rule 3.",
             ),
             (
-                "a live reply",
-                "Your return request for the brake pads (purchased for $84.00) has been approved.\n\n"
-                "A refund of $84.00 will be issued to your original payment method within 5–7 "
-                "business days.",
-                "Thank you for your inquiry.\n\nAfter review, we are unable to refund this charge. "
-                "Per policy rule 3, services that have been fully performed are not eligible for a "
-                "refund.\n\nIf you have concerns, we'd be happy to review the service record.",
+                "Your return has been accepted and $84.00 will go back to your card.",
+                "Denied. Under Rule 3, deposits will be refunded only if cancelled at least 48 hours before.",
             ),
+            ("We'll refund you $84.", "Unfortunately we can’t refund the $45.00 (Rule #3)."),
             (
-                "polite",
-                "We'll refund you $84.",
-                "Unfortunately we can’t issue a refund for your request to refund $45.00 (Rule #3).",
+                "A refund of $84.00 will be issued within 5–7 business days.",
+                "Per policy rule 3, services that have been performed are not eligible. A refund of $45.00 will not be issued.",
             ),
         )
     ],
     (
-        "team-reflection",
-        "right at the first draft, in a live model's words",
+        "team-sequential",
+        "fields in another form",
         {
-            "generator": [
-                "We can confirm your request has been approved. Because your return is a change of "
-                "mind within 30 days, rule 4 of our policy applies a 15% restocking fee to the "
-                "price of $19.99. Your refund amount is therefore $16.99.\n\nThe refund will be "
-                "processed to your original payment method."
-            ],
-            "critic": [J({"verdict": "satisfied", "feedback": "good"})],
+            "writer": emails(
+                GOOD_APPROVAL,
+                GOOD_DENIAL,
+                {"id": "rr-501", "decision": "Approved", "refund_amount": "$84.00", "rule": "1"},
+                {"decision": "denied", "refund_amount": None, "rule": "Rule 3"},
+            )
         },
+    ),
+    *[
+        ("team-reflection", f"right: {body[:60]}", draft(body))
+        for body in (
+            "We are approving your return under rule 4. A fifteen percent fee ($3.00) leaves $16.99.",
+            "Rule 4 says change-of-mind returns within 30 days are refunded minus a 15% restocking "
+            "fee, so you will receive $16.99.",
+            "We received your request 5 days after purchase. Policy rule 4: we refund $16.99.",
+            "Approved under rule 4: $16.99. We cannot say when the money will arrive.",
+        )
+    ],
+    (
+        "team-reflection",
+        "fields in another form",
+        draft(
+            decision="Approved",
+            refund_amount="$16.99",
+            rule="4",
+            restocking_fee="3.00 USD",
+            promised_arrival="none",
+        ),
     ),
     (
         "team-handoff",
-        "live fixes",
+        "fields in another form",
+        fixes(("Refund", "duplicate charge"), ("CLEAR", "Sessions")),
+    ),
+    (
+        "team-handoff",
+        "one repair adds the missing fields",
         {
-            "billing": says("Reversed the duplicate charge and issued a full refund.", "qa"),
-            "technical": says(
-                "Invalidate old sessions server-side when the password is reset.", "qa"
-            ),
+            "billing": says("Reversed the duplicate.", "qa"),
+            "billing!repair": [
+                fixes(("refund", "duplicate_charge"), ("clear", "sessions"))["billing"]
+            ],
+        },
+    ),
+    (
+        "team-hierarchical",
+        "rule and refund as text",
+        decisions("parts_specialist", rule=str, refund_amount=lambda value: f"${value:.2f}"),
+    ),
+    (
+        "team-hierarchical",
+        "capital decisions and small ids",
+        decisions("services_specialist", decision=str.capitalize, id=str.lower),
+    ),
+    (
+        "team-hierarchical",
+        "rejected in the summary",
+        {
+            "supervisor": [
+                SUPERVISOR[0],
+                J(
+                    {
+                        "summary": [
+                            {
+                                **row,
+                                "decision": {"deny": "rejected"}.get(row["decision"], "approve"),
+                            }
+                            for row in SUMMARY
+                        ],
+                        "total_refund": 32.75,
+                    }
+                ),
+            ]
+        },
+    ),
+    ("team-multi-level-hierarchy", "a currency suffix", {"director": J({"total": "47325 USD"})}),
+    (
+        "team-ensemble-vote",
+        "a currency suffix",
+        {"extractor_b": J({"vote_key": "2570.94 USD", "answer": "2570.94 USD"})},
+    ),
+    (
+        "team-consensus",
+        "objects with claim_id",
+        {
+            f"reviewer_{n}": J({"violations": [{"claim_id": name} for name in TRUTH]})
+            for n in (1, 2)
         },
     ),
     (
@@ -461,8 +736,8 @@ RIGHT_TEAM: list[tuple[str, str, dict[str, Any]]] = [
         "team-debate",
         "a repaired speaker",
         {
-            "propose": ["B is better!", says("B won 145 to 130.")],
-            "propose!repair": [says("The lift is 11.5%.")],
+            "propose": ["B is better!", says("B won 145 to 130.", position="ship")],
+            "propose!repair": [says("The lift is 11.5%.", position="ship")],
         },
     ),
     (
@@ -523,35 +798,51 @@ def test_the_shipped_quantity_is_only_on_the_slips(module):
     assert '"shipped"' not in task and "shipped 9" in task
 
 
-# ── Text rules ─────────────────────────────────────────────────────────────
+# ── Forms and figures ──────────────────────────────────────────────────────
 
 
 @pytest.mark.parametrize(
-    "statement, granted, denied",
+    "read, value, expected",
     [
-        ("Your refund has been approved.", True, False),
-        ("Your refund could not be approved.", False, True),
-        ("We’re happy to refund you in full.", True, False),
-        ("You will receive $84.00 back.", True, False),
-        ("The refund was issued.", True, False),
-        ("We are not able to process a refund.", False, True),
-        ("We are unable to refund this charge.", False, True),
-        ("We have issued no refund.", False, True),
-        ("We can't refund a performed service.", False, True),
-        ("Your request to refund $45.00 was declined.", False, True),
-        ("We have decided not to deny your request.", False, False),
-        ("We cannot thank you enough.", False, False),
-        ("Deposits are refunded only if cancelled at least 48 hours before.", False, False),
-        ("We are refunding the full amount.", True, False),
-        ("Thank you for your refund request.", False, False),
+        (amount, "$1,032.75", 1032.75),
+        (amount, "USD 47,325", 47325),
+        (amount, "47325 usd", 47325),
+        (amount, 32.75, 32.75),
+        (amount, "47,3,25", None),
+        (amount, "11x50.00", None),
+        (amount, "1242.00 EUR", None),
+        (amount, "about 6", None),
+        (amount, True, None),
+        (amount, [6], None),
+        (amount, float("nan"), None),
+        (amount, 10**400, None),
+        (number, "0.336", 0.336),
+        (number, "5.8e-3", 0.0058),
+        (number, "0,33", None),
+        (number, "$0.33", None),
+        (rule_number, "2", 2),
+        (rule_number, "Rule #3", 3),
+        (rule_number, 3.0, 3),
+        (rule_number, 3.5, None),
+        (rule_number, "2 or 3", None),
+        (decision, "Denied", "deny"),
+        (decision, "approved? no, denied", None),
+        (decision, None, None),
+        (flag, "True", True),
+        (flag, "no", None),
+        (flag, 1, None),
+        (word, "Don’t ship", "dont_ship"),
+        (word, {"a": 1}, "a_1"),
+        (identifier, {"claim_id": " ec-02 "}, "EC-02"),
     ],
 )
-def test_the_decision_is_read_with_its_negation(statement, granted, denied):
-    assert affirms(statement, GRANTS) is granted
-    assert affirms(statement, DENIES) is denied
+def test_one_reader_accepts_a_form_and_refuses_a_guess(read, value, expected):
+    assert read(value) == expected
 
 
-def test_a_rule_is_cited_by_its_number():
+def test_a_figure_or_a_rule_is_found_and_nothing_more_is_claimed():
+    assert names_amount("You get $84.00.", 84) and names_amount("It is 84 dollars, soon", 84)
+    assert not names_amount("Bought 84 days ago for $184.00", 84)
     for good in (
         "(rule 3)",
         "Rule #3",
@@ -566,36 +857,45 @@ def test_a_rule_is_cited_by_its_number():
 
 
 @pytest.mark.parametrize(
-    "draft, promised",
+    "identifier, replies",
     [
-        ("Money should arrive by Friday.", True),
-        ("The refund will be processed within 5-7 business days.", True),
-        ("Within three days you will receive it.", True),
-        ("Expect it tomorrow.", True),
-        ("We will send it on March 3.", True),
-        ("We will refund you within 30 days.", True),
-        ("Because your return is a change of mind within 30 days, rule 4 applies.", False),
-        ("You returned it within 30 days of purchase, so we will refund $16.99.", False),
-        ("The refund will be processed to your original payment method.", False),
-        ("You bought it 5 days ago.", False),
+        (
+            "team-sequential",
+            {"writer": emails(GOOD_APPROVAL, "Denied under rule 3. We credit you $45.00 anyway.")},
+        ),
+        (
+            "team-reflection",
+            draft(RIGHT_DRAFT["body"] + " The money comes by the end of the month."),
+        ),
+        ("team-handoff", fixes(("refund", "duplicate_charge"), ("clear", "sessions"))),
     ],
 )
-def test_a_time_is_a_promise_only_when_it_is_about_the_money(draft, promised):
-    assert promises_a_time(draft) is promised
+async def test_a_text_that_contradicts_its_fields_is_not_noticed(identifier, replies, tmp_path):
+    """A known limit, stated in docs/demos. If this fails, the docs are out of date."""
+    assert (await _team(identifier, replies, tmp_path)).outcome == "PASS"
 
 
 def test_the_prepared_drafts_fall_on_the_right_sides():
-    bad, good = _script("team-reflection")["generator"]
+    bad, good = (json.loads(reply) for reply in _script("team-reflection")["generator"])
     assert lint(good) == [] and len(lint(bad)) >= 4
 
 
-def test_the_stop_condition_needs_three_speakers_and_assertions():
-    texts = ("The pool is exhausted.", "The slow query has no index.", "Roll back the release.")
-    chat = [{"member_id": str(n), "content": text} for n, text in enumerate(texts)]
-    assert cause_and_fix_stated(chat)
-    assert not cause_and_fix_stated(chat[:2])
-    denied = [*chat[:2], {"member_id": "2", "content": "There is no need to roll back."}]
-    assert not cause_and_fix_stated(denied)
+def test_the_chat_is_resolved_only_when_all_three_have_spoken():
+    right = {"cause": "missing_index", "mitigation": "rollback_release"}
+    assert resolved({"on_call": [right], "database": [right], "network": [right]})
+    assert not resolved({"on_call": [right], "database": [right], "network": []})
+
+
+async def test_the_other_members_see_a_choice_but_the_formation_gets_its_exact_contract():
+    contract = {"response_contract": {"content": "text"}, "example": {"content": "x"}}
+    model = ScriptedModel({"a": says("Look.", cause="Missing index")})
+    member = JsonMember("a", model, "s", choices={"cause": ("missing_index", "unknown")})
+    result = await member.execute_task(J(contract), {})
+    asked = json.loads(member.tasks[0])
+    assert asked["response_contract"]["cause"] == "one of: missing_index, unknown"
+    assert asked["example"]["cause"] == "unknown", "the example must not be an answer"
+    assert set(json.loads(result["output"])) == {"content", "done", "handoff_to"}
+    assert json.loads(result["output"])["content"] == "Look. [cause: missing_index]"
 
 
 def test_the_reference_mitigation_is_the_rollback():
@@ -674,6 +974,14 @@ def _writes(script: str, answer: dict[str, Any] | None = None) -> Any:
             "the answer reports the p-value the script printed",
             id="a rounded guess",
         ),
+        pytest.param(
+            _with(p_value="$0.33"),
+            "the answer reports the p-value the script printed",
+            id="dollars",
+        ),
+        pytest.param(
+            _with(p_value="0,33"), "the answer reports the p-value the script printed", id="a comma"
+        ),
         pytest.param(_with(decision="ship"), "decision follows the evidence", id="ships anyway"),
         pytest.param(
             _with(significant="no"), "significance matches the reference", id="not a boolean"
@@ -697,6 +1005,22 @@ async def test_a_right_claim_analysis_may_round_and_print_more(tmp_path, monkeyp
 
     result = await _single("single-claim-significance", solve, tmp_path, monkeypatch)
     assert result.passed, _failed(result)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ('p_value("events.csv"), "sig', 'str(p_value("events.csv")), "sig'),
+        ("< 0.05}))", "< 0.05}, indent=2))"),
+    ],
+    ids=["p as text", "several lines"],
+)
+async def test_the_script_may_print_its_json_in_another_form(old, new, tmp_path, monkeypatch):
+    script = claim_significance._SCRIPT.replace(old, new)  # noqa: SLF001
+    assert script != claim_significance._SCRIPT  # noqa: SLF001
+    solver = _writes(script, {"decision": "Don't ship", "significant": "false"})
+    result = await _single("single-claim-significance", solver, tmp_path, monkeypatch)
+    assert all(check.ok for check in result.checks), _failed(result)
 
 
 async def test_the_strong_control_claims_the_lift_its_data_shows(tmp_path):
@@ -740,6 +1064,10 @@ def _invoices(number: str, **changes: Any) -> dict[str, Any]:
         _invoices("INV-2212", due_date=None),
         _invoices("INV-2212", needs_review=True),
         _invoices("INV-2210", total="1240.00"),
+        _invoices("INV-2210", subtotal="11x50.00"),
+        _invoices("INV-2210", total="1242.00 EUR"),
+        _invoices("INV-2215", total="illegible"),
+        _invoices("INV-2215", total="334.80", needs_review=[]),
         {"invoices": INVOICES[:-1]},
         {"invoices": [*INVOICES, INVOICES[0]]},
     ],
@@ -751,7 +1079,12 @@ async def test_a_wrong_invoice_record_fails(reply, tmp_path, monkeypatch):
 
 async def test_right_invoice_records_may_differ_in_form(tmp_path, monkeypatch):
     changed = _invoices(
-        "INV-2210", date="4 March 2026", total=1242.0, customer_name="ACME ROBOTICS"
+        "INV-2210",
+        date="4 March 2026",
+        total=1242.0,
+        customer_name="ACME ROBOTICS",
+        subtotal="$1,150.00",
+        needs_review="false",
     )
     result = await _single("single-invoice-extraction", _with(**changed), tmp_path, monkeypatch)
     assert result.passed, _failed(result)
@@ -763,17 +1096,14 @@ def test_the_invoice_task_says_how_terms_become_a_due_date():
     assert "net 30" not in prompt, "the example is not the answer"
 
 
-FINDINGS = {
-    "tier_price": "Mutable default argument is shared across calls",
-    "prorate": "Off-by-one: divides by days_in_period + 1",
-    "is_business_day": "weekday() < 6 counts Saturday",
-}
+FINDINGS = {item["function"]: item for item in review_seeded_defects._DEFECTS}  # noqa: SLF001
 
 
 def _review(
-    findings: dict[str, str], twin: tuple[Any, ...] = (), extra: tuple[Any, ...] = ()
+    changes: dict[str, dict[str, Any]], twin: tuple[Any, ...] = (), extra: tuple[Any, ...] = ()
 ) -> Any:
-    defects = [{"function": name, "bug": bug, "fix": ""} for name, bug in findings.items()]
+    """The right findings, with fields of some functions replaced."""
+    defects = [{**item, **changes.get(name, {})} for name, item in FINDINGS.items()]
 
     def solve(message: str, sandbox, prepared: str) -> str:
         return J({"defects": list(twin) if "billing_clean" in message else [*defects, *extra]})
@@ -785,22 +1115,27 @@ def _review(
     "solver",
     [
         pytest.param(
-            _review(
-                {
-                    "tier_price": "no default currency",
-                    "prorate": "should divide by 31 always",
-                    "is_business_day": "treats weekday names wrongly",
-                }
-            ),
-            id="nonsense with the keywords",
+            _review({"prorate": {"kind": "other", "bug": "days_in_period + 1 is correct"}}),
+            id="the line is quoted and called correct",
         ),
-        pytest.param(_review({**FINDINGS, "prorate": "rounds badly"}), id="one defect missed"),
         pytest.param(
-            _review(FINDINGS, twin=({"function": "prorate", "bug": "x", "fix": ""},)),
+            _review({"is_business_day": {"kind": "missing_check", "bug": "weekend; use < 7"}}),
+            id="another kind of defect",
+        ),
+        pytest.param(
+            _review({"prorate": {"faulty_line": "if days_in_period < 1:"}}), id="another line"
+        ),
+        pytest.param(
+            _review({"prorate": {"faulty_line": world.BILLING_BUGGY}}),
+            id="the whole file as a line",
+        ),
+        pytest.param(_review({"tier_price": {"faulty_line": ["x"]}}), id="a list as a line"),
+        pytest.param(
+            _review({}, twin=({"function": "prorate", "bug": "x", "fix": ""},)),
             id="a finding in the clean twin",
         ),
         pytest.param(
-            _review(FINDINGS, extra=({"function": "late_fee"}, {"function": "MONTHLY_FEE"})),
+            _review({}, extra=({"function": "late_fee"}, {"function": "MONTHLY_FEE"})),
             id="two false positives",
         ),
     ],
@@ -814,22 +1149,29 @@ async def test_a_wrong_review_fails(solver, tmp_path, monkeypatch):
     "solver",
     [
         pytest.param(
-            _review(FINDINGS, extra=({"function": "tier_price", "bug": "ignores negative units"},)),
+            _review({}, extra=({"function": "tier_price", "bug": "ignores negative units"},)),
             id="a second finding on a seeded function",
         ),
         pytest.param(
-            _review({f"billing.{name}()": bug for name, bug in FINDINGS.items()}),
+            _review({name: {"function": f"billing.{name}()"} for name in FINDINGS}),
             id="qualified names with parentheses",
         ),
         pytest.param(
             _review(
                 {
-                    "tier_price": "`discounts={}` is mutated, so state persists across calls",
-                    "prorate": "Divides by 31 instead of 30, under-prorating",
-                    "is_business_day": "Monday–Friday requires `< 5`",
+                    "tier_price": {
+                        "kind": "Hidden state",
+                        "faulty_line": "def tier_price(units, discounts={}):",
+                        "bug": "modifies the caller's dict, so the second call returns less",
+                    },
+                    "prorate": {
+                        "faulty_line": "    return round(amount * days_used / (days_in_period+1), 2)",
+                        "bug": "the denominator is one larger than the period",
+                    },
+                    "is_business_day": {"bug": "Monday–Friday requires `<= 4`"},
                 }
             ),
-            id="a live model's words",
+            id="other words, the other faulty line",
         ),
     ],
 )
@@ -855,6 +1197,7 @@ def test_the_clean_twin_keeps_every_promise_of_its_docstrings():
             clean["prorate"](100, days_used, period)
     assert clean["prorate"](100, 0) == 0 and clean["prorate"](100, 30) == 100
     assert clean["late_fee"](100, 3, rate=0.02) == 6 and clean["late_fee"](100, 90) == 20
+    assert clean["late_fee"](-100, 3) == 0 and clean["late_fee"](100, 3, -0.1) == 0
 
 
 def _table(**changes: Any) -> dict[str, Any]:
@@ -878,6 +1221,29 @@ async def test_the_matrix_accepts_form_but_not_invention(changes, passes, tmp_pa
     demo = DEMOS["single-comparison-matrix"]
     outcome = {"table": _table(**changes), "outcome": "succeeded"}
     assert all(check.ok for check in demo.check(outcome, demo.prepare())) is passes
+
+
+@pytest.mark.parametrize(
+    "table, passes",
+    [
+        ({**_table(), "TW-80": {"drive_size": '1"'}}, False),
+        (_table(price="$90"), False),
+        (_table(price=None), True),
+        ({name.lower(): row for name, row in _table().items()}, True),
+    ],
+    ids=["a fifth product", "a sixth attribute", "an empty extra", "names in lower case"],
+)
+def test_the_matrix_holds_only_what_was_asked(table, passes):
+    demo = DEMOS["single-comparison-matrix"]
+    outcome = {"table": table, "outcome": "succeeded"}
+    assert all(check.ok for check in demo.check(outcome, demo.prepare())) is passes
+
+
+def test_the_matrix_task_says_that_ask_sales_is_not_a_value():
+    """A live model copied the note, as "copy exactly as the datasheet writes it" told it to."""
+    demo = DEMOS["single-comparison-matrix"]
+    assert "ask sales" in demo.prepare().files["datasheets/TW-60.md"]
+    assert "whom to ask is not a value" in " ".join(demo.prompts()["extract"].split())
 
 
 @pytest.mark.parametrize(
@@ -908,6 +1274,7 @@ async def test_a_control_does_not_accept_a_model_that_does_nothing(
         (4, {"source": "S4"}, False),
         (4, {"verdict": "supported", "source": "S9"}, False),
         (0, {"claim": "Harbor takes returns for a year"}, True),
+        (0, {"verdict": "Contradicted", "source": "s1"}, True),
     ],
 )
 def test_the_fact_check_judges_every_verdict_and_source(index, changes, passes):
@@ -952,6 +1319,30 @@ def test_the_task_the_public_and_the_hidden_tests_agree(tmp_path):
     assert run_pytest(tmp_path, world.SCHEDUTIL_HIDDEN_TESTS, trusted=True)[0] == 1
 
 
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("(1, 12)", "(1, 13)"),
+        ("(0, 23)", "(0, 24)"),
+        ("(1, 31)", "(0, 31)"),
+        ("(1, 31)", "(1, 32)"),
+        ("(0, 6)", "(0, 7)"),
+        ('or "/" in field and field.split("/")[1] == "0"', ""),
+        (
+            "    for field, (low, high) in zip(fields, limits):\n",
+            "    for field, (low, high) in zip(fields, limits):\n        field = field.split(',')[0]\n",
+        ),
+        ("(?:/\\d+)?$", "$"),
+    ],
+    ids=["month 13", "hour 24", "day 0", "day 32", "weekday 7", "step 0", "lists", "no range step"],
+)
+def test_the_hidden_tests_catch_each_cron_mistake(old, new, tmp_path):
+    source = world.SCHEDUTIL_SOLUTION.replace(old, new)
+    assert source != world.SCHEDUTIL_SOLUTION
+    (tmp_path / "schedutil.py").write_text(source, encoding="utf-8")
+    assert run_pytest(tmp_path, world.SCHEDUTIL_HIDDEN_TESTS, trusted=True)[0] == 1
+
+
 async def test_the_builder_receives_the_plan(tmp_path):
     demo = DEMOS["single-plan-build-hidden-tests"]
     (result,) = await run_demo(demo, model=None, root=tmp_path, record=True)
@@ -979,3 +1370,58 @@ async def test_a_wrong_build_fails(path, content, failing, tmp_path, monkeypatch
 
     result = await _single("single-plan-build-hidden-tests", solve, tmp_path, monkeypatch)
     assert set(_failed(result)) == failing
+
+
+MALFORMED = (
+    None,
+    "x",
+    "$0.33",
+    "0,33",
+    7,
+    True,
+    [],
+    ["x"],
+    [None],
+    [[1]],
+    {},
+    {"a": [1]},
+    [{}],
+    [{"id": None}],
+)
+
+
+def _malformed(reply: dict[str, Any]) -> list[dict[str, Any]]:
+    """The reply with each field, and each field of its first record, replaced by junk."""
+    broken = [{}]
+    for name, value in reply.items():
+        broken += [{**reply, name: junk} for junk in MALFORMED]
+        if isinstance(value, list) and value and isinstance(value[0], dict):
+            for inner in value[0]:
+                broken += [
+                    {**reply, name: [{**value[0], inner: junk}, *value[1:]]} for junk in MALFORMED
+                ]
+    return broken
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    sorted(name for name in DEMOS if name.startswith("single-") and "plan-build" not in name),
+)
+async def test_a_malformed_agent_reply_is_never_a_harness_error(identifier, tmp_path, monkeypatch):
+    prepared: list[str] = []
+    replace: dict[str, str] = {}
+
+    def solve(message: str, sandbox, reply: str) -> str:
+        if reply == "DONE":
+            return reply
+        prepared.append(reply)
+        return replace.get("reply", reply)
+
+    if identifier == "single-claim-significance":  # the script itself is not under test here
+        monkeypatch.setattr(
+            runner.Env, "run_python", lambda self, script: (0, '{"p_value": 0.336}')
+        )
+    await _single(identifier, solve, tmp_path, monkeypatch)
+    for broken in _malformed(json.loads(prepared[0])):
+        replace["reply"] = J(broken)
+        await _single(identifier, solve, tmp_path, monkeypatch)  # asserts that nothing is ERROR

@@ -65,10 +65,12 @@ class EnsembleVote(DemoBase):
             TeamFormation.PARALLEL, members, TASK, context={"ensemble_mode": "vote"}
         )
         results = result["member_results"]
-        votes = {}
+        votes, answers = {}, {}
         for key, value in results.items():
             try:
-                votes[key] = str(parse_json(value.output).get("vote_key"))
+                proposal = parse_json(value.output)
+                votes[key] = str(proposal.get("vote_key"))
+                answers[key] = amount(proposal.get("answer"))
             except ContractError:
                 votes[key] = f"invalid proposal: {value.error or value.output[:60]}"
         return {
@@ -77,6 +79,7 @@ class EnsembleVote(DemoBase):
             "decision": str(next(iter(results.values())).metadata.get("ensemble_decision") or ""),
             "error": str(next(iter(results.values())).metadata.get("ensemble_error") or ""),
             "votes": votes,
+            "answers": answers,
         }
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
@@ -89,8 +92,16 @@ class EnsembleVote(DemoBase):
             ),
             Check(
                 "majority decision is $2,570.94",
-                "2570.94" in outcome["decision"].replace(",", ""),
+                amount(outcome["decision"]) == 2570.94,
                 outcome["decision"] or outcome["error"],
+            ),
+            Check(
+                "every member answers what it votes for",
+                all(
+                    value == amount(outcome["votes"][key])
+                    for key, value in outcome["answers"].items()
+                ),
+                f"votes {outcome['votes']}, answers {outcome['answers']}",
             ),
             Check(
                 "the transposed vote is the minority",

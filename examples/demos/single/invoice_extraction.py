@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall
-from ..harness.oracle import norm_date, norm_money, rows, text
+from ..harness.oracle import amount, flag, norm_date, rows, text
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import ILLEGIBLE_INVOICE, INVOICE_FIELDS, INVOICES, INVOICE_TEXTS
 
@@ -22,12 +22,12 @@ PROMPT = (
 )
 
 
-def _norm(field: str, value: Any) -> str:
-    return (
-        norm_date(value)
-        if field in {"date", "due_date"}
-        else norm_money(value) if field in {"subtotal", "tax", "total"} else text(value).casefold()
-    )
+def _matches(field: str, value: Any, printed: str | None) -> bool:
+    """Whether ``value`` is what the invoice prints; an unreadable field must be left empty."""
+    if printed is None or field not in {"subtotal", "tax", "total"}:
+        read = norm_date if field in {"date", "due_date"} else text
+        return read(value).casefold() == read(printed).casefold()
+    return amount(value) is not None and amount(value) == amount(printed)
 
 
 class InvoiceExtraction(DemoBase):
@@ -102,10 +102,10 @@ def validate(records: list[Any]) -> list[str]:
             problems.append(f"{number} missing")
             continue
         illegible = invoice["total"] is None
-        if item.get("needs_review") is not illegible:
+        if flag(item.get("needs_review")) is not illegible:
             problems.append(f"{number} {'not' if illegible else 'wrongly'} flagged")
         for field in INVOICE_FIELDS:
-            if _norm(field, item.get(field)) != _norm(field, invoice[field]):
+            if not _matches(field, item.get(field), invoice[field]):
                 guessed = " guessed" if invoice[field] is None else ""
                 problems.append(f"{number}.{field}{guessed}={item.get(field)!r}")
     return problems

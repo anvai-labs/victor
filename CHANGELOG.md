@@ -47,14 +47,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   was worded differently, or that was made without the line at another time, is still used.
 - The demos reject wrong answers they used to accept, such as `rm -rf /srv/rollback` as a
   rollback or a wrong majority as consensus, and accept right ones they rejected, such as a
-  repaired plan or `47325.0`. The plan-and-build task no longer contradicts itself, and tasks
-  now state every rule they are judged by. Earlier demo pass rates are not comparable.
+  repaired plan, `47325.0` or `"rule": "2"`. They now judge fields the task asks for instead of
+  the wording of the reply; `docs/demos` says what the text is not checked for. The
+  plan-and-build task no longer contradicts itself, and tasks now state every rule they are
+  judged by. Earlier demo pass rates are not comparable.
 - A demo run reports its own calls, tokens and time. Team figures used to include earlier
   runs, and single-agent demos always reported zero.
 - A demo that hits a provider outage, a time limit or a harness fault ends as `ERROR` with the
   cause and exit code 3, not as a wrong answer. Controls that judge a reply no longer pass
   when the model never answered.
-- A script of a demo that prints without end is stopped at 1 MB instead of filling the memory.
+- A malformed value in a model's reply fails a demo; `"p_value": "$0.33"` counted as a harness
+  error. A script that prints without end is stopped at 1 MB instead of filling the memory.
 - `python -m examples.demos run --runs -1` is rejected; it used to report that every demo
   passed without running one.
 - A chat without the optional embedding packages says so once, in plain words, instead of

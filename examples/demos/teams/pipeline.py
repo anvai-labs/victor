@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.model import parse_json
-from ..harness.oracle import amount, entries, identifiers
+from ..harness.oracle import amount, entries, flag, identifier, identifiers
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, JsonMember
 from ..harness.world import (
@@ -58,7 +58,7 @@ def check_review(state: dict[str, Any]) -> dict[str, Any]:
     if not team["success"] or list(members) != ["analyst", "reviewer"]:
         raise RuntimeError("pipeline did not deliver both reports")
     review = parse_json(members["reviewer"].output)
-    if not members["reviewer"].success or review.get("approved") is not True:
+    if not members["reviewer"].success or flag(review.get("approved")) is not True:
         raise RuntimeError("reconciliation report was not verified")
     return {"audit": {"formation": team["formation"], **review}}
 
@@ -124,7 +124,7 @@ def slip_problems(report: dict[str, Any]) -> list[str]:
     read: dict[str, float | None] = {}
     problems = []
     for item in entries(report.get("shipments")):
-        order = str(item.get("order_id")).strip().upper() if isinstance(item, dict) else str(item)
+        order = identifier(item)
         if order in read:
             problems.append(f"{order} listed twice")
         read[order] = amount(item.get("shipped")) if isinstance(item, dict) else None
@@ -209,6 +209,11 @@ class PipelineOrderGate(DemoBase):
                 "the analyst flags the unknown order SO-1009",
                 identifiers(report.get("unknown_orders")) == UNKNOWN_ORDERS,
                 str(report.get("unknown_orders")),
+            ),
+            Check(
+                "so does the reviewer's audit",
+                identifiers(audit.get("unknown_orders")) == UNKNOWN_ORDERS,
+                str(audit.get("unknown_orders")),
             ),
             Check(
                 "the approved report has every slip with its own quantity",

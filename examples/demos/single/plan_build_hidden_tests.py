@@ -22,7 +22,9 @@ TASK = f"""Feature request for schedutil.py:
   bare number means minutes ("10" = 600). Raise ValueError for empty, malformed, negative or
   zero input.
 - validate_cron(expr) -> bool for a five-field expression. Ranges: minute 0-59, hour 0-23,
-  day 1-31, month 1-12, weekday 0-6. Steps such as "*/5" are allowed. Anything else is False.
+  day 1-31, month 1-12, weekday 0-6. Each field is "*", a number or a range
+  such as "9-17", with an optional step such as "*/5"; a step is at least 1. Anything else is
+  False, also a list such as "1,2".
 The public tests in test_schedutil_public.py must keep passing. Hidden tests cover edge cases.
 {allowed_modules()}
 """

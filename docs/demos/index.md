@@ -111,7 +111,7 @@ Code that prints more than 1 MB, or runs over its time limit, is stopped and cou
 
 The hidden tests never share a process or a directory with the code they judge. Pytest runs
 beside a stand-in for `schedutil.py` that forwards each call to the guarded process and gets
-plain values back, so patching pytest or printing "19 passed" changes nothing.
+plain values back, so patching pytest or printing "27 passed" changes nothing.
 
 ## What a pass means, and what it does not
 
@@ -273,11 +273,17 @@ refuses the rest of the run. Victor declares `anyio>=4.4.0`; check with
 - **No shell for the model.** When a demo needs code executed, the agent writes a file, the
   harness runs it guarded and with a time limit, then hands the output back. See
   [Model-written code](#model-written-code).
-- **Oracles read meaning where they can, and structure where they cannot.** A keyword passes
-  "do not roll back" as a rollback, so text checks read one clause at a time and skip negated
-  statements (`harness/oracle.py`). They are still text rules, not understanding. Every demo
-  has wrong replies that must fail and right variants that must pass in
-  `tests/unit/scripts/test_demo_oracles.py`; add both when you change an oracle.
+- **Oracles judge fields, not prose.** Where a verdict depends on what a reply means, the task
+  asks for it in a field with fixed values: decision, amount, rule, cause, action, position. The
+  readers in `harness/oracle.py` accept harmless differences of form (`Deny`, `"rule": "2"`,
+  `47325 USD`) and count everything else as wrong, never as a harness error.
+- **What the prose is not checked for.** Text is searched only for a figure, a rule number or,
+  in `team-reflection`, a time the task forbids. An email, a debate turn or a review comment
+  that contradicts its own fields therefore passes, for example a refusal that also promises
+  money. Explanations, reasons and suggested fixes are recorded but not judged, and neither are
+  the answers of `team-dynamic-router`. `tests/unit/scripts/test_demo_oracles.py` holds wrong
+  replies that must fail, right variants that must pass, and cases that pin this limit; add to
+  them when you change an oracle.
 - **The task states every rule it is judged by.** If two careful readers could answer
   differently, the task is wrong, not the reply.
 - **Scripted replies may react to the prompt.** A canned reply can be a callable of the

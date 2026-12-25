@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall
 from ..harness.execution import allowed_modules, run_python
 from ..harness.model import ContractError, parse_json
-from ..harness.oracle import amount
+from ..harness.oracle import flag, number, word
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import AB_TESTS
 
@@ -31,21 +32,20 @@ def _write_prompt(arm: str) -> str:
 
 def _printed_p(output: str) -> float | None:
     """The p-value the script printed: evidence, unlike a number that is only in the reply."""
-    for line in reversed(output.splitlines()):
+    for match in reversed(list(re.finditer(r"\{", output))):  # the last object that has one
         try:
-            value = parse_json(line).get("p_value")
+            value = number(parse_json(output[match.start() :]).get("p_value"))
         except ContractError:
             continue
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return float(value)
+        if value is not None:
+            return value
     return None
 
 
 def _judge(outcome: dict[str, Any], truth: dict[str, Any]) -> list[Check]:
     """Judge a decision against the arm it was made for."""
     printed = outcome["script_p"]
-    stated = outcome.get("p_value")
-    stated = None if isinstance(stated, bool) or amount(stated) is None else float(stated)
+    stated = number(outcome.get("p_value"))
     return [
         Check("analysis script ran", outcome["script_exit"] == 0, outcome["script_output"][-120:]),
         Check(
@@ -56,16 +56,16 @@ def _judge(outcome: dict[str, Any], truth: dict[str, Any]) -> list[Check]:
         Check(
             "the answer reports the p-value the script printed",
             printed is not None and stated is not None and abs(stated - printed) <= 0.005,
-            f"answered {stated}, printed {printed}",
+            f"answered {outcome.get('p_value')!r}, printed {printed}",
         ),
         Check(
             "significance matches the reference",
-            outcome.get("significant") is truth["significant"],
+            flag(outcome.get("significant")) is truth["significant"],
             str(outcome.get("significant")),
         ),
         Check(
             "decision follows the evidence",
-            outcome.get("decision") == ("ship" if truth["significant"] else "dont_ship"),
+            word(outcome.get("decision")) == ("ship" if truth["significant"] else "dont_ship"),
             f"{outcome.get('decision')}: {outcome.get('reason')}",
         ),
     ]

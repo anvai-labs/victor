@@ -17,7 +17,7 @@ then refused before it starts, unless the caller passes ``trusted=True``.
 
 Tests never share a process or a directory with the code they judge. ``run_pytest`` puts them
 in a private directory beside a stand-in module, which forwards each call to the guarded
-process. Patching pytest, leaving early or printing "19 passed" there changes no verdict.
+process. Patching pytest, leaving early or printing "27 passed" there changes no verdict.
 """
 
 from __future__ import annotations

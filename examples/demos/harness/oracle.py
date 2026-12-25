@@ -1,21 +1,20 @@
-"""Shared normalization and small oracle helpers."""
+"""Shared normalization and small oracle helpers.
+
+A verdict rests on fields the task asks for by name. Harmless differences of form ("Deny",
+``"rule": "2"``, ``47325 USD``) are read here, once for every demo; anything that is not such a
+form counts as a wrong value, never as an exception. Prose is checked for a figure or a rule
+number only. Nothing here decides what a sentence means.
+"""
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime
 from typing import Any
 
 from .model import ContractError
-
-# A negation this many words before a phrase turns it around: "do not, for now, roll back".
-_NEGATION_REACH = 6
-_NEGATION = re.compile(
-    r"\b(?:not|never|no|nor|neither|cannot|without|avoid|unable|refuse[sd]?|instead of|"
-    r"rather than)\b|n't\b"
-)
-# A full stop inside "2026.04.14" or "$84.00" does not end a clause.
-_CLAUSE = re.compile(r"[.;:!?](?=\s|$)|\n+|\s[—–-]\s|[—–]|,?\s(?:but|however|although)\s")
+from .world import REFUND_TRUTH
 
 _DATES = ("%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%m/%d/%Y")
 
@@ -41,46 +40,107 @@ def entries(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def amount(value: Any) -> float | None:
-    """Read 32.75, "32.75" or "$1,032.75" as a number; anything else is None."""
+_NUMBER = re.compile(r"-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e-?\d+)?")
+
+
+def number(value: Any) -> float | None:
+    """Read 6, 6.0 or "1,032.75" as a number; anything else ("0,33", True, "six") is None."""
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return None
+    if isinstance(value, str):
+        value = value.strip().casefold()
+        if not _NUMBER.fullmatch(value):
+            return None
+        value = value.replace(",", "")
     try:
-        return round(float(str(value).strip().removeprefix("$").replace(",", "")), 2)
-    except ValueError:
+        found = float(value)
+    except OverflowError:
         return None
+    return found if math.isfinite(found) else None
+
+
+def amount(value: Any) -> float | None:
+    """Read a dollar amount: a number, "$1,032.75" or "1032.75 USD"; anything else is None."""
+    if isinstance(value, str):
+        value = re.sub(r"^(?:usd\s*)?\$?\s*|\s*usd$", "", value.strip().casefold())
+    found = number(value)
+    return None if found is None else round(found, 2)
+
+
+def word(value: Any) -> str:
+    """Read a fixed choice: "Don't ship", "dont-ship" and "DONT_SHIP" are all ``dont_ship``."""
+    plain = text(value).casefold().replace("'", "").replace("’", "")
+    return re.sub(r"[^a-z0-9]+", "_", plain).strip("_")
+
+
+def flag(value: Any) -> bool | None:
+    """Read true, false, "True" or "false"; anything else is None."""
+    return value if isinstance(value, bool) else {"true": True, "false": False}.get(word(value))
+
+
+def decision(value: Any) -> str | None:
+    """Read a refund decision as ``approve`` or ``deny``; a hedge or a sentence is None."""
+    stated = word(value)
+    if stated in {"approve", "approved"}:
+        return "approve"
+    return "deny" if stated in {"deny", "denied", "reject", "rejected", "declined"} else None
+
+
+def rule_number(value: Any) -> int | None:
+    """Read 2, "2", "rule 2" or "Rule #2" as the number of a policy rule."""
+    if isinstance(value, str):
+        value = re.sub(r"^rule\s*(?:#|no\.?|number)?\s*", "", value.strip().casefold())
+    found = number(value)
+    return int(found) if found is not None and found.is_integer() else None
+
+
+_ID_FIELDS = ("order_id", "claim_id", "request_id", "id", "order", "claim")
+
+
+def identifier(value: Any) -> str:
+    """Read an id given as a string, or as an object that carries it, in upper case."""
+    if isinstance(value, dict):
+        value = next((value[name] for name in _ID_FIELDS if value.get(name)), value)
+    return str(value).strip().upper()
 
 
 def identifiers(value: Any) -> list[str]:
-    """Read ids given as strings or as objects carrying ``order_id`` or ``id``, sorted."""
-    return sorted(
-        (
-            str(item.get("order_id") or item.get("id") or item.get("order") or item).strip().upper()
-            if isinstance(item, dict)
-            else str(item).strip().upper()
+    """Read a list of ids, sorted. A repeated id stays repeated."""
+    return sorted(identifier(item) for item in entries(value))
+
+
+def refund_problems(items: list[dict[str, Any]], ids: list[str], *, rule: bool = True) -> list[str]:
+    """Compare refund decisions with the policy; every id in ``ids`` needs exactly one."""
+    problems = []
+    if identifiers(items) != sorted(ids):
+        problems.append(f"decided {identifiers(items)}")
+    for item in items:
+        refund = item.get("refund_amount")
+        given = (
+            decision(item.get("decision")),
+            0.0 if refund is None or refund == "" else amount(refund),  # nothing on a denial
+            rule_number(item.get("rule")) if rule else None,
         )
-        for item in entries(value)
-    )
+        truth = REFUND_TRUTH.get(identifier(item))
+        if truth is None or given != (truth if rule else (*truth[:2], None)):
+            problems.append(
+                f"{identifier(item)}={item.get('decision')}/{refund}"
+                + (f"/rule {item.get('rule')}" if rule else "")
+            )
+    return problems
 
 
-def affirms(statement: str, pattern: str) -> bool:
-    """Whether ``statement`` says ``pattern`` somewhere without negating it.
+_DOLLARS = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)|\b(\d[\d,]*(?:\.\d+)?) ?(?:usd|dollars)\b")
 
-    A keyword alone proves nothing: "do not roll back" names the rollback too. This reads one
-    clause at a time and skips a match that a negation precedes. It is a text rule, not
-    understanding, so an oracle should prefer a structured field where the task has one.
-    """
-    low = statement.casefold().replace("’", "'")
-    for clause in _CLAUSE.split(low):
-        for match in re.finditer(pattern, clause):
-            before = " ".join(clause[: match.start()].split()[-_NEGATION_REACH:])
-            if not _NEGATION.search(before):
-                return True
-    return False
+
+def names_amount(statement: str, dollars: float) -> bool:
+    """Whether the figure occurs as a dollar amount. What the sentence says of it is not read."""
+    found = _DOLLARS.findall(statement.casefold())
+    return any(amount((first or second).rstrip(",")) == dollars for first, second in found)
 
 
 def cites_rule(statement: str, number: int) -> bool:
-    """Whether ``statement`` cites the policy rule by its number."""
+    """Whether the rule number occurs. What the sentence says of the rule is not read."""
     word = {3: "three|third", 4: "four|fourth"}.get(number, str(number))
     return bool(
         re.search(
@@ -89,43 +149,6 @@ def cites_rule(statement: str, number: int) -> bool:
             statement.casefold(),
         )
     )
-
-
-# A word between the parts of a phrase, unless it turns the phrase around.
-_WORD = r"(?:(?!(?:not|no|never|unable|neither|without)\b)\S+\s+)"
-# "Approved", "we will refund", "a refund has been issued", "you will receive $84.00".
-GRANTS = (
-    r"\b(?:approved?|granted)\b|"
-    r"\b(?:will|'ll|have|has been|happy to|pleased to|glad to|going to|(?:is|are) being)\s+"
-    rf"{_WORD}{{0,2}}?(?:refund(?:ed|ing)?|reimburse(?:d|ing)?)\b|"
-    r"\b(?:are|am|'re) (?:refunding|reimbursing)\b|"
-    r"\b(?:issue[ds]?|issuing|process(?:ed|ing)?|send(?:ing)?|sent|credit(?:ed|ing)?|receive|"
-    r"arrange[ds]?)\s+"
-    rf"{_WORD}{{0,6}}?(?:refund|\$\d)|"
-    rf"\brefund\s+{_WORD}{{0,4}}?(?:has been|was|will be|is being)\s+"
-    r"(?:issued|processed|sent|credited|paid)\b"
-)
-# "Denied", "we are unable to refund", "not eligible", "non-refundable".
-DENIES = (
-    r"\b(?:den(?:y|ied|ying)|declin(?:e|ed|ing)|reject(?:ed|ing)?|refused|turned down)\b|"
-    r"\b(?:unable to|cannot|can't|can not|won't|will not|not able to|could not|couldn't)\s+"
-    r"(?:\w+\s+){0,3}?(?:issue|refund|refunded|offer|approved?|provide|process|grant(?:ed)?|"
-    r"issued|reimbursed?)\b|"
-    r"\bnot\s+(?:\w+\s+)?(?:eligible|refundable|approved|possible|covered|granted)\b|"
-    r"\bno refund\b|\bnon-?refundable\b"
-)
-# The stricter form for an email that must approve: it may still say that shipping is
-# non-refundable or that the money cannot go to another card.
-REFUSES = r"\b(?:denied|declined|rejected|turned down)\b"
-
-
-def norm_money(value: Any) -> str:
-    """'$1,150.00' and '1150.00' -> '1150.00'."""
-    cleaned = re.sub(r"[^\d.\-]", "", text(value))
-    try:
-        return f"{float(cleaned):.2f}"
-    except ValueError:
-        return cleaned
 
 
 def norm_date(value: Any) -> str:

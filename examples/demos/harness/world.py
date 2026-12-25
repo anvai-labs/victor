@@ -536,7 +536,7 @@ def is_business_day(day):
 
 def late_fee(amount, days_late, rate=0.01):
     """Return ``rate`` of ``amount`` per late day, never negative and at most 20%."""
-    return round(amount * min(max(days_late, 0) * rate, 0.20), 2)
+    return round(max(amount, 0) * min(max(days_late, 0) * max(rate, 0), 0.20), 2)
 '''
 
 BILLING_CLEAN = (
@@ -551,29 +551,24 @@ BILLING_CLEAN = (
     .replace("return day.weekday() < 6", "return day.weekday() < 5")
 )
 
-# Each defect needs a finding that matches every pattern: the subject and what is wrong with it.
+# A finding is right when it names the function, the kind of defect and the faulty line.
+DEFECT_KINDS = {
+    "hidden_state": "something is remembered between calls, or an argument is modified",
+    "wrong_result": "a number is calculated wrongly",
+    "wrong_condition": "a true/false test accepts or rejects the wrong values",
+    "missing_check": "bad input is not refused although the docstring says so",
+    "other": "anything else",
+}
 BILLING_DEFECTS: list[dict[str, Any]] = [
     {
         "function": "tier_price",
-        "must_match": (
-            r"default|discounts",
-            r"mutable|mutat|shared?\b|persist|leak|accumulat|across calls|between calls|"
-            r"later calls|subsequent calls|previous calls|not pure|impure",
-        ),
+        "kind": "hidden_state",
+        "lines": ("discounts={}", "discounts[units]=0.05"),
     },
-    {
-        "function": "prorate",
-        "must_match": (
-            r"off[- ]by[- ]one|\+ ?1\b|\bplus (?:one|1)\b|one (?:day )?too many|extra day|"
-            r"\b31 (?:instead|rather)|instead of (?:by )?(?:30|days_in_period)",
-        ),
-    },
-    {
-        "function": "is_business_day",
-        "must_match": (r"saturday|weekend|< ?5\b|<= ?4\b|less than (?:5|five)",),
-    },
+    {"function": "prorate", "kind": "wrong_result", "lines": ("days_in_period+1",)},
+    {"function": "is_business_day", "kind": "wrong_condition", "lines": ("day.weekday()<6",)},
 ]
-SCHEDUTIL_TEST_COUNT = 19  # hidden tests; a test asserts that this matches the suite
+SCHEDUTIL_TEST_COUNT = 27  # hidden tests; a test asserts that this matches the suite
 
 # ── Feature task with hidden tests ─────────────────────────────────────────
 
@@ -620,6 +615,8 @@ def test_parse_duration_rejects(text):
 @pytest.mark.parametrize("expression, expected", [
     ("*/5 9-17 1-5 * *", True), ("0 0 * * 0", True), ("61 * * * *", False),
     ("* * * *", False), ("a * * * *", False), ("", False), ("1-70 * * * *", False),
+    ("* * * 13 *", False), ("* 24 * * *", False), ("* * 32 * *", False), ("* * 0 * *", False),
+    ("* * * * 7", False), ("*/0 * * * *", False), ("1,2 * * * *", False), ("0-30/10 * * * *", True),
 ])
 def test_validate_cron(expression, expected):
     assert validate_cron(expression) is expected

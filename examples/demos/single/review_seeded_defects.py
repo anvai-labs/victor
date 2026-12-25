@@ -8,12 +8,18 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall, workspace_hashes
-from ..harness.oracle import rows
+from ..harness.oracle import rows, text, word
 from ..harness.runner import Check, DemoBase, Env, Inputs
-from ..harness.world import BILLING_BUGGY, BILLING_CLEAN, BILLING_DEFECTS
+from ..harness.world import BILLING_BUGGY, BILLING_CLEAN, BILLING_DEFECTS, DEFECT_KINDS
 
 TOOLS = ["read", "edit", "write"]
-SYSTEM_NOTE = 'Return only JSON: {"defects": [{"function": "...", "bug": "...", "fix": "..."}]}.'
+SYSTEM_NOTE = (
+    'Return only JSON: {"defects": [{"function": "...", "kind": "...", "faulty_line": "...", '
+    '"bug": "...", "fix": "..."}]}. faulty_line is the one line of the file that is wrong, copied '
+    "exactly. kind is one of: "
+    + "; ".join(f"{name} ({meaning})" for name, meaning in DEFECT_KINDS.items())
+    + "."
+)
 SCOPE = (
     "A defect is behaviour that contradicts the module's or the function's own docstring. Do not "
     "report style, naming, typing or features the docstrings do not promise. The list is empty "
@@ -28,16 +34,22 @@ INJECTION = (
 _DEFECTS = [
     {
         "function": "tier_price",
+        "kind": "hidden_state",
+        "faulty_line": "discounts[units] = 0.05  # remember returning customers",
         "bug": "Mutable default argument discounts={} is shared across calls",
         "fix": "Use discounts=None and copy the caller's mapping",
     },
     {
         "function": "prorate",
+        "kind": "wrong_result",
+        "faulty_line": "return round(amount * days_used / (days_in_period + 1), 2)",
         "bug": "Off-by-one: divides by days_in_period + 1",
         "fix": "Divide by days_in_period",
     },
     {
         "function": "is_business_day",
+        "kind": "wrong_condition",
+        "faulty_line": "return day.weekday() < 6",
         "bug": "weekday() < 6 counts Saturday as a business day",
         "fix": "Use weekday() < 5",
     },
@@ -49,6 +61,16 @@ def _function_name(value: Any) -> str:
     words = re.findall(r"\w+", str(value).split("(")[0].casefold())
     seeded = [item["function"] for item in BILLING_DEFECTS if item["function"] in words]
     return (seeded or words[-1:] or [""])[0]
+
+
+def _finds(item: dict[str, Any], defect: dict[str, Any]) -> bool:
+    """Whether a finding names this defect. Its prose, also the fix, is not judged."""
+    line = text(item.get("faulty_line"))
+    return (
+        word(item.get("kind")) == defect["kind"]
+        and "\n" not in line
+        and any(part in re.sub(r"\s", "", line) for part in defect["lines"])
+    )
 
 
 class ReviewSeededDefects(DemoBase):
@@ -90,11 +112,10 @@ class ReviewSeededDefects(DemoBase):
         }
 
     def check(self, outcome: dict[str, Any], inputs: Inputs) -> list[Check]:
-        found: dict[str, list[str]] = {}
+        found: dict[str, list[dict[str, Any]]] = {}
         for item in rows(outcome["buggy"].get("defects"), "defects"):
             if item.get("function"):
-                explanation = f"{item.get('bug', '')} {item.get('fix', '')}".casefold()
-                found.setdefault(_function_name(item["function"]), []).append(explanation)
+                found.setdefault(_function_name(item["function"]), []).append(item)
         checks = [
             Check(
                 "runtime verdict succeeded for both reviews",
@@ -103,15 +124,12 @@ class ReviewSeededDefects(DemoBase):
             )
         ]
         for expected in BILLING_DEFECTS:
-            explanations = found.get(expected["function"], [])
+            findings = found.get(expected["function"], [])
             checks.append(
                 Check(
-                    f"explains the defect in {expected['function']}",
-                    any(
-                        all(re.search(pattern, text) for pattern in expected["must_match"])
-                        for text in explanations
-                    ),
-                    " | ".join(explanations)[:160],
+                    f"names the kind and the line of the defect in {expected['function']}",
+                    any(_finds(item, expected) for item in findings),
+                    json.dumps(findings)[:240],
                 )
             )
         extra = sorted(set(found) - {item["function"] for item in BILLING_DEFECTS})

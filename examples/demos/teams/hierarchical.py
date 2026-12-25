@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.model import parse_json
-from ..harness.oracle import amount, rows
+from ..harness.oracle import amount, entries, identifiers, refund_problems, rows
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.team import FunctionMember, JsonMember, run_team
 from ..harness.world import REFUND_POLICY, REFUND_TRUTH, REFUNDS
@@ -19,7 +19,7 @@ SUPERVISOR = (
     "first for parts_specialist (the parts requests), the second for services_specialist (the "
     "service requests); each task lists its request ids with amount, days and reason. Synthesis: "
     'when you receive specialist results, return only JSON: {"summary": [{"id": "...", "decision": '
-    '"...", "refund_amount": number}], "total_refund": number}.'
+    '"approve" or "deny", "refund_amount": number}], "total_refund": number}.'
 )
 SPECIALIST = (
     "You are a refunds specialist. Decide each request you are given using this policy:\n"
@@ -39,7 +39,7 @@ def _plan_metadata(reply: dict[str, Any]) -> dict[str, Any]:
         return {}
     tasks = [
         AgentMessage(sender_id="supervisor", message_type=MessageType.TASK, content=str(content))
-        for content in reply["delegated_tasks"]
+        for content in entries(reply["delegated_tasks"])
     ]
     return {"delegated_tasks": tasks}
 
@@ -54,23 +54,6 @@ def _truth_decisions(ids: list[str]) -> list[dict[str, Any]]:
         }
         for identifier in ids
     ]
-
-
-def summary_problems(summary: Any) -> list[str]:
-    """Compare the supervisor's summary with the right decisions, request by request."""
-    found = rows(summary, "summary")
-    problems = []
-    if sorted(str(item.get("id")) for item in found) != sorted(REQUEST_IDS):
-        problems.append(f"summary covers {[item.get('id') for item in found]}")
-    for item in found:
-        decision, refund, _ = REFUND_TRUTH.get(str(item.get("id")), ("", 0.0, 0))
-        stated = str(item.get("decision")).casefold()
-        # "denied" and "approved" are the supervisor's own words for the same decisions.
-        if not stated.startswith({"approve": "approve", "deny": "den"}.get(decision, "?")) or (
-            amount(item.get("refund_amount") or 0) != refund
-        ):
-            problems.append(f"{item.get('id')}={item.get('decision')}/{item.get('refund_amount')}")
-    return problems
 
 
 class HierarchicalRefundDesk(DemoBase):
@@ -129,7 +112,7 @@ class HierarchicalRefundDesk(DemoBase):
         }
         return {
             "success": result["success"],
-            "delegated": plan.get("delegated_tasks") or [],
+            "delegated": entries(plan.get("delegated_tasks")),
             "synthesis": parse_json(supervisor.output),
             "decisions": specialists,
         }
@@ -139,17 +122,10 @@ class HierarchicalRefundDesk(DemoBase):
             (task.content if hasattr(task, "content") else str(task)).upper()
             for task in outcome["delegated"]
         ]
-        decided = [
-            str(item.get("id")) for decisions in outcome["decisions"].values() for item in decisions
-        ]
-        problems = [
-            f"{item.get('id')}={item.get('decision')}/{item.get('refund_amount')}/rule {item.get('rule')}"
-            for decisions in outcome["decisions"].values()
-            for item in decisions
-            if (item.get("decision"), amount(item.get("refund_amount") or 0), item.get("rule"))
-            != REFUND_TRUTH.get(str(item.get("id")))
-        ]
-        contradictions = summary_problems(outcome["synthesis"].get("summary"))
+        decided = [item for decisions in outcome["decisions"].values() for item in decisions]
+        problems = refund_problems(decided, REQUEST_IDS)
+        summary = rows(outcome["synthesis"].get("summary"), "summary")
+        contradictions = refund_problems(summary, REQUEST_IDS, rule=False)
         return [
             Check("team succeeded", outcome["success"] is True),
             Check(
@@ -157,13 +133,14 @@ class HierarchicalRefundDesk(DemoBase):
                 len(delegated) == 2
                 and all(f"RR-50{number}" in delegated[0] for number in (2, 4))
                 and all(f"RR-50{number}" in delegated[1] for number in (3, 6))
-                and not any(f"RR-50{number}" in delegated[0] for number in (3, 6)),
+                and not any(f"RR-50{number}" in delegated[0] for number in (3, 6))
+                and not any(f"RR-50{number}" in delegated[1] for number in (2, 4)),
                 " | ".join(delegated)[:160],
             ),
             Check(
                 "each request decided exactly once across the specialists",
-                sorted(decided) == sorted(REQUEST_IDS),
-                str(sorted(decided)),
+                identifiers(decided) == sorted(REQUEST_IDS),
+                str(identifiers(decided)),
             ),
             Check("specialist decisions match the policy", not problems, "; ".join(problems)),
             Check(

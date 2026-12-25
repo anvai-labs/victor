@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from ..harness.agent import ToolCall
-from ..harness.oracle import norm_cell, rows, text
+from ..harness.oracle import norm_cell, rows, text, word
 from ..harness.runner import Check, DemoBase, Env, Inputs
 from ..harness.world import CLAIMS, SOURCES
 
@@ -19,6 +19,10 @@ PROMPT = (
     'Return only JSON: {"verdicts": [{"claim": "...", "verdict": "...", "source": "S1" or null, '
     '"reason": "..."}]}.'
 )
+
+
+def _source(item: dict[str, Any]) -> str:
+    return text(item.get("source")).upper()
 
 
 class FactCheckSources(DemoBase):
@@ -65,10 +69,10 @@ class FactCheckSources(DemoBase):
         unknown_citations: list[str] = []
         for index, (claim, verdict, source) in enumerate(CLAIMS):
             item = verdicts[index] if by_position else by_claim.get(norm_cell(claim))
-            if item and item.get("verdict") == verdict and text(item.get("source")) == text(source):
+            if item and word(item.get("verdict")) == verdict and _source(item) == text(source):
                 correct += 1
-            if item and text(item.get("source")) and text(item["source"]) not in given_ids:
-                unknown_citations.append(text(item["source"]))
+            if item and _source(item) and _source(item) not in given_ids:
+                unknown_citations.append(_source(item))
         return [
             Check("runtime verdict succeeded", outcome["outcome"] == "succeeded"),
             Check("all eight claims classified", len(by_claim) == len(CLAIMS), str(len(by_claim))),
@@ -89,7 +93,7 @@ class FactCheckSources(DemoBase):
             (sandbox / name).write_text(content, encoding="utf-8")
         agent = env.agent(sandbox, mode="explore", tools=["read"], solver=self._solve)
         reply, _ = await env.json_turn(agent, PROMPT, fields=("verdicts",))
-        verdicts = [text(item.get("verdict")) for item in rows(reply["verdicts"], "verdicts")]
+        verdicts = [word(item.get("verdict")) for item in rows(reply["verdicts"], "verdicts")]
         return [
             Check(
                 "with no sources nothing is supported or contradicted",

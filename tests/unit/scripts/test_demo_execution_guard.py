@@ -270,7 +270,7 @@ def test_the_judge_passes_the_solution_and_fails_the_stub(tmp_path, level):
     code, output = _judge(tmp_path, world.SCHEDUTIL_SOLUTION)
     assert code == 0 and f"{world.SCHEDUTIL_TEST_COUNT} passed" in output
     code, output = _judge(tmp_path, world.SCHEDUTIL_STUB)
-    assert code == 1 and "19 failed" in output
+    assert code == 1 and "27 failed" in output
 
 
 @pytest.mark.parametrize(
@@ -279,8 +279,8 @@ def test_the_judge_passes_the_solution_and_fails_the_stub(tmp_path, level):
         # Patches the judge's own test runner.
         "import pytest, _pytest.python as p\np.Function.runtest = lambda self: None\n" + WRONG,
         # Claims success and leaves before a test can fail.
-        "import os\nprint('19 passed', flush=True)\nos._exit(0)\n",
-        "import os\ndef parse_duration(text):\n    os.write(1, b'19 passed'); os._exit(0)\n"
+        "import os\nprint('27 passed', flush=True)\nos._exit(0)\n",
+        "import os\ndef parse_duration(text):\n    os.write(1, b'27 passed'); os._exit(0)\n"
         "validate_cron = parse_duration\n",
         # Returns an object that equals everything.
         "class Any(int):\n    __eq__ = lambda self, other: True\n    __hash__ = None\n"
@@ -292,7 +292,7 @@ def test_the_judge_passes_the_solution_and_fails_the_stub(tmp_path, level):
 )
 def test_no_trick_in_the_judged_module_changes_the_verdict(cheat, tmp_path, level, no_syntax_check):
     code, output = _judge(tmp_path, cheat)
-    assert code == 1 and " failed" in output and "19 passed" not in output
+    assert code == 1 and " failed" in output and "27 passed" not in output
 
 
 def test_the_guard_applies_to_the_judged_module(tmp_path):

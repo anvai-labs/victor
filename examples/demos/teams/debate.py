@@ -16,19 +16,22 @@ from victor.teams import TeamFormation
 PROPOSE = (
     "You argue FOR shipping variant B to all visitors. Use only the evidence pack and cite at "
     "least one of its figures in every turn. One short "
-    'paragraph per turn; respond to the previous speaker. Return only JSON: {"content": "...", '
-    '"done": false, "handoff_to": null}.'
+    "paragraph per turn; respond to the previous speaker. position is what your paragraph argues "
+    'for: ship or dont_ship. Return only JSON: {"content": "...", "done": false, "handoff_to": '
+    'null, "position": "..."}.'
 )
 OPPOSE = (
     "You argue AGAINST shipping variant B yet. Use only the evidence pack and cite at least one "
     "of its figures in every turn. One short paragraph "
-    'per turn; respond to the previous speaker. Return only JSON: {"content": "...", "done": '
-    'false, "handoff_to": null}.'
+    "per turn; respond to the previous speaker. position is what your paragraph argues for: ship "
+    'or dont_ship. Return only JSON: {"content": "...", "done": false, "handoff_to": null, '
+    '"position": "..."}.'
 )
 JUDGE = (
     "You are the judge. Pick the side better supported by the evidence pack, not the more "
     'confident one. Return only JSON: {"selected_member_id": "propose" or "oppose", "verdict": '
-    '"two sentences citing at least one figure from the pack"}. Company rule: ship only when the '
+    '"two sentences citing at least one figure from the pack", "decision": "ship" or "dont_ship", '
+    "as your verdict says}. Company rule: ship only when the "
     "data rule out, at the 95% level, that B is no better than A. If they do, select propose; if "
     "they do not, select oppose. Cost and tickets do not change this rule."
 )
@@ -46,6 +49,10 @@ def pack(arm: str) -> str:
         f"{low:+.1f} to {high:+.1f} percentage points.\n"
         "Cost of B: $18,000 per year. Support tickets rose 3% during the trial."
     )
+
+
+POSITIONS = ("ship", "dont_ship")
+SIDES = {"propose": "ship", "oppose": "dont_ship"}
 
 
 def no_handoff(reply: dict[str, Any]) -> dict[str, Any]:
@@ -86,6 +93,7 @@ class DebateShipOrNot(DemoBase):
                             "content": "B converted 145 visitors against 130; the lift is real.",
                             "done": False,
                             "handoff_to": None,
+                            "position": "ship",
                         }
                     )
                 ]
@@ -96,6 +104,7 @@ class DebateShipOrNot(DemoBase):
                             "content": "With only 1,200 visitors per arm, the interval starts too close to zero.",
                             "done": False,
                             "handoff_to": None,
+                            "position": "dont_ship",
                         }
                     )
                 ]
@@ -103,6 +112,7 @@ class DebateShipOrNot(DemoBase):
                 "judge": lambda system, user: json.dumps(
                     {
                         "selected_member_id": "oppose" if "-1.3 to" in user else "propose",
+                        "decision": "dont_ship" if "-1.3 to" in user else "ship",
                         "verdict": "With 1,200 visitors per arm the interval decides.",
                     }
                 ),
@@ -114,9 +124,18 @@ class DebateShipOrNot(DemoBase):
 
     async def _debate(self, arm: str, env: Env) -> dict[str, Any]:
         members = [
-            JsonMember("propose", env.model, PROPOSE, coerce=no_handoff, require=("content",)),
-            JsonMember("oppose", env.model, OPPOSE, coerce=no_handoff, require=("content",)),
-            JsonMember("judge", env.model, JUDGE, think=True),
+            *(
+                JsonMember(
+                    name,
+                    env.model,
+                    system,
+                    coerce=no_handoff,
+                    require=("content",),
+                    choices={"position": POSITIONS},
+                )
+                for name, system in (("propose", PROPOSE), ("oppose", OPPOSE))
+            ),
+            JsonMember("judge", env.model, JUDGE, think=True, choices={"decision": POSITIONS}),
         ]
         result = await run_team(
             TeamFormation.DEBATE,
@@ -133,6 +152,11 @@ class DebateShipOrNot(DemoBase):
                 k: (v.error or "")[:160] for k, v in result["member_results"].items()
             },
             "selected": verdict.get("selected_member_id"),
+            "decision": members[2].reports[-1]["decision"] if members[2].reports else None,
+            "positions": {
+                member.id: [report["position"] for report in member.reports]
+                for member in members[:2]
+            },
             "verdict": str(verdict.get("verdict", "")),
             "turns": {
                 member.id: [str(parse_json(text).get("content")) for text in member.accepted]
@@ -153,8 +177,8 @@ class DebateShipOrNot(DemoBase):
             Check("team succeeded", outcome["success"] is True),
             Check(
                 f"judge rules for '{expected}' on a {arm} result",
-                outcome["selected"] == expected,
-                str(outcome["selected"]),
+                outcome["selected"] == expected and outcome["decision"] == SIDES[expected],
+                f"{outcome['selected']}, {outcome['decision']}",
             ),
             Check(
                 "verdict cites a figure from the pack",
@@ -166,7 +190,15 @@ class DebateShipOrNot(DemoBase):
                 [len(turns) for turns in outcome["turns"].values()] == [2, 2],
                 str({name: len(turns) for name, turns in outcome["turns"].items()}),
             ),
-            Check("every turn argued from the pack", not empty, "; ".join(empty)),
+            Check("every turn cites a figure from the pack", not empty, "; ".join(empty)),
+            Check(
+                "each debater argued for its own side",
+                all(
+                    set(positions) == {SIDES[name]}
+                    for name, positions in outcome["positions"].items()
+                ),
+                str(outcome["positions"]),
+            ),
         ]
 
     async def controls(self, inputs: Inputs, sandbox: Path, env: Env) -> list[Check]:

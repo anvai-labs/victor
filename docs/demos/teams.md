@@ -29,8 +29,9 @@ Each member must build on the previous member's actual output.
 
 **Checks.** Order is intake → policy_clerk → writer; RR-501 approved at $84.00 and
 RR-503 denied (services are non-refundable); each member received the previous member's
-exact output; intake kept the amounts; each customer email states its decision, the amount or
-the rule number, and nothing that contradicts it.
+exact output; intake kept the amounts; each email reports the right decision, amount and rule
+in its fields, and its text shows $84.00 or rule 3. Whether the rest of the text agrees is not
+checked.
 
 **Control.** The oracle rejects an approve-everything clerk.
 
@@ -53,7 +54,7 @@ not a bug: redundancy is why PARALLEL exists. When both reports are required, ga
 **Problem.** A supervisor splits four refund requests between a parts specialist and a
 services specialist, then synthesizes their decisions into one summary with a total.
 
-**Checks.** Two delegated tasks, parts first and services second; each request decided
+**Checks.** Two delegated tasks, parts first and services second, no request in both; each request decided
 exactly once; decisions match the policy; the synthesis repeats all four and totals $32.75.
 
 **Control.** A supervisor that does not delegate gets no synthesis phase.
@@ -65,8 +66,9 @@ report to a live reviewer, who checks it against the order book. The audit publi
 only on approval.
 
 **Checks.** The reviewer approved and the audit was published; it names SO-1002 and
-SO-1004 with 6 unshipped units; the analyst flags SO-1009 and reports every slip with its own
-quantity, whatever the reviewer said; the reviewer received the analyst's actual output.
+SO-1004 with 6 unshipped units; analyst and reviewer flag SO-1009; the analyst reports every
+slip with its own quantity, whatever the reviewer said; the reviewer received the analyst's
+actual output.
 
 **Control.** A 5-unit analyst report is rejected by a deterministic reviewer and no audit
 is published.
@@ -87,8 +89,10 @@ of picking a winner.
 **Problem.** Draft a refund reply for a change-of-mind return: approved under rule 4 with
 a 15% restocking fee, so exactly $16.99, and no promised transfer date.
 
-**Checks.** The critic is satisfied within the round limit; the final draft approves $16.99,
-cites rule 4 and its fee, and does not say when the money arrives.
+**Checks.** The critic is satisfied within the round limit; the final draft's fields approve
+$16.99 under rule 4 with a $3.00 fee and no promised arrival; its text shows $16.99 and rule 4
+and names no date, weekday or number of days except the two the task allows. A vaguer promise
+in the text, such as "by the end of the month", is not noticed.
 
 **Control.** An unsatisfiable critic stops at the round limit, unsatisfied.
 
@@ -99,7 +103,9 @@ transcript. The chat ends as soon as both the root cause and a mitigation are on
 record.
 
 **Checks.** Stopped by the operator's predicate, not by running out of turns; all three
-engineers spoke; cause and mitigation are asserted. Naming them to deny them does not count.
+engineers spoke. Each engineer states a cause and a mitigation from a fixed list next to the
+message; the chat ends when nobody disputes the missing index and only right mitigations are
+proposed. The messages themselves are not judged.
 
 **Control.** A chat that never converges ends at `max_turns` as a failure.
 
@@ -109,8 +115,9 @@ engineers spoke; cause and mitigation are asserted. Naming them to deny them doe
 statistically significant. The evidence pack gives a confidence interval that includes zero,
 not a p-value. A judge must rule for the side the evidence supports.
 
-**Checks.** The judge rules for `oppose`; the verdict cites a figure from the pack; both
-debaters spoke twice before the judge and argued from the pack in every turn.
+**Checks.** The judge rules for `oppose` and `dont_ship`; the verdict cites a figure from the
+pack; both debaters spoke twice before the judge, stated their own side as their position and
+cited a figure in every turn. The quality of the arguments is not judged.
 
 **Control.** With an interval above zero, the same members must end in `propose`.
 
@@ -120,7 +127,7 @@ debaters spoke twice before the judge and argued from the pack in every turn.
 specialist and then to QA, which closes the ticket only when the fix is specific.
 
 **Checks.** Each ticket followed its expected path, was closed by QA with `done`, and got a fix
-that names an action and its object for that ticket.
+whose action and target, both from a fixed list, fit the ticket.
 
 **Control.** A self-handoff is refused by the formation and no later member ran.
 
@@ -161,7 +168,7 @@ director totals $47,325.
 2,570.94 as 2,507.94. A strict majority must carry the right answer.
 
 **Checks.** Every member sees the ensemble as successful; the majority decision is
-$2,570.94; the transposed vote is the minority.
+$2,570.94; every answer equals its vote; the transposed vote is the minority.
 
 **Control.** Two wrong votes against two right ones: no decision. Ties are reported, not
 broken.

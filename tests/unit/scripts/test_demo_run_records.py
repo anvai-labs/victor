@@ -335,7 +335,7 @@ async def test_controls_declare_whether_they_call_the_model(identifier, tmp_path
 
 # ── Malformed replies belong to the model ──────────────────────────────────
 
-JUNK = (None, "x", 7, True, [], ["x"], [None], [[1]], {}, [{}], [{"id": None}])
+JUNK = (None, "x", "$0.33", "0,33", 7, True, [], ["x"], [None], [[1]], {}, [{}], [{"id": None}])
 
 
 def _malformed(reply: dict[str, Any]) -> Iterator[dict[str, Any]]:
