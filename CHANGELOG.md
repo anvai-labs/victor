@@ -97,8 +97,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   candidates through. Such a candidate is not served until it is measured again.
 - A candidate loses its approval when a later suite with a baseline shows it to be worse than
   the shipped prompt by the same test.
-- An error, a broken environment or a rate limit is not a verdict on a prompt. Such tasks are
-  left out of a comparison, and a win must hold even if the candidate had lost all of them.
+- An error, a broken environment, a rate limit or a failed model request is not a verdict on a
+  prompt. Such tasks are left out of a comparison, and a win must hold even if the candidate
+  had lost all of them. A task whose provider failed used to count as failed tests.
 - `--parallel` above 1 is refused for a run bound to a prompt candidate, because its tasks
   share one agent and their records could mix.
 - The candidate evolved after a benchmark run no longer starts with that run's results. No

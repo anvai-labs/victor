@@ -19,13 +19,14 @@ import pytest
 
 from victor.agent.optimization_injector import BASELINE_CANDIDATE_HASH
 from victor.agent.prompt_candidate_binding import shipped_section_text
+from victor.core.errors import ProviderError
 from victor.core.provider_messages import CompletionResponse, StreamChunk
 from victor.evaluation.agent_adapter import (
     AdapterConfig,
     PromptOptimizationBinding,
     VictorAgentAdapter,
 )
-from victor.evaluation.harness import PromptCandidateEvaluationSpec
+from victor.evaluation.harness import PairedContrast, PromptCandidateEvaluationSpec
 from victor.evaluation.protocol import (
     BenchmarkTask,
     BenchmarkType,
@@ -33,6 +34,7 @@ from victor.evaluation.protocol import (
     TaskResult,
     TaskStatus,
 )
+from victor.evaluation.suite_verdict import SuiteVerdict, verdict_from_sync
 from victor.framework.session_config import SessionConfig
 from victor.providers.registry import ProviderRegistry
 from victor.providers.zai_provider import ZAIProvider
@@ -311,8 +313,74 @@ async def test_a_suite_with_a_bad_arm_stops_before_the_baseline(requests, monkey
     assert requests == []
 
 
-async def run_suite(n_tasks: int, hashes: list, *, task_timeout: int = 60, start_task: int = 0):
-    """Run ``benchmark run-prompt-suite``'s own code on tasks that always pass."""
+@pytest.mark.parametrize(
+    "down, error",
+    [
+        ("baseline", ProviderError("HTTP 503")),
+        ("candidate", ConnectionError("refused")),
+        (None, None),
+    ],
+    ids=["baseline", "candidate", "nothing down"],
+)
+async def test_an_outage_neither_approves_nor_withdraws(requests, monkeypatch, down, error):
+    """The agent ends its turn normally after a provider error, so its tests just fail."""
+    set_optimization(monkeypatch, False)
+    candidate = store("GROUNDING_RULES")
+    provider = ProviderRegistry.get("zai")
+    answer = provider.chat
+
+    async def chat(self, messages, **kwargs):
+        bound = "INVENTED MARKER" in "".join(m.content or "" for m in messages)
+        if down == ("candidate" if bound else "baseline"):
+            raise error
+        return await answer(self, messages, **kwargs)
+
+    monkeypatch.setattr(provider, "chat", chat)
+    failing = BASELINE_CANDIDATE_HASH if down == "baseline" else candidate
+    suite = await run_suite(2 if down else 5, [BASELINE_CANDIDATE_HASH, candidate], fails=failing)
+    baseline, variant = (run.result for run in suite.runs)
+
+    if down is None:
+        contrast = PairedContrast.from_results(baseline, variant)
+        assert contrast.loses_to_baseline(), "the same failures count when the provider answers"
+        return
+    with pytest.raises(ValueError, match="ran 0 "):
+        PairedContrast.from_results(baseline, variant)
+    tasks = (baseline if down == "baseline" else variant).task_results
+    assert all(task.metadata["failed_requests"] for task in tasks)
+    assert verdict_from_sync(suite, None, min_tasks=1)[0] is SuiteVerdict.RED_THROTTLED
+
+
+@pytest.mark.parametrize("down", ["baseline", "candidate"])
+def test_an_outage_part_of_the_way_decides_nothing(down):
+    def arm(failed_from: int) -> SimpleNamespace:
+        return SimpleNamespace(
+            config=None,
+            task_results=[
+                TaskResult(
+                    task_id=f"t{i}",
+                    status=TaskStatus.PASSED if i < failed_from else TaskStatus.FAILED,
+                    metadata={} if i < failed_from else {"failed_requests": 1},
+                )
+                for i in range(20)
+            ],
+        )
+
+    arms = {"baseline": arm(20), "candidate": arm(20)} | {down: arm(12)}
+    contrast = PairedContrast.from_results(arms["baseline"], arms["candidate"])
+    assert (contrast.n_paired, contrast.omitted) == (12, 8)
+    assert not contrast.beats_baseline() and not contrast.loses_to_baseline()
+
+
+async def run_suite(
+    n_tasks: int,
+    hashes: list,
+    *,
+    task_timeout: int = 60,
+    start_task: int = 0,
+    fails: str = "",
+):
+    """Run ``benchmark run-prompt-suite``'s own code on tasks that pass, except in one arm."""
 
     class Runner:
         benchmark_type = BenchmarkType.HUMAN_EVAL
@@ -328,8 +396,13 @@ async def run_suite(n_tasks: int, hashes: list, *, task_timeout: int = 60, start
                 for i in range(n_tasks)
             ]
 
-        async def run_task(self, task, _output, _config):
-            return TaskResult(task_id=task.task_id, status=TaskStatus.PASSED)
+        async def run_task(self, task, _output, config):
+            failed = bool(fails) and config.prompt_candidate_hash == fails
+            return TaskResult(
+                task_id=task.task_id,
+                status=TaskStatus.FAILED if failed else TaskStatus.PASSED,
+                error_message="tests failed" if failed else None,
+            )
 
     return await benchmark._run_prompt_candidate_suite_async(
         runner=Runner(),

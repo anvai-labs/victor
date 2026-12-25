@@ -177,6 +177,7 @@ class ServedPromptObserver:
         self._carried = 0
         self._auxiliary = 0
         self._problems: List[str] = []
+        self.failed_requests = 0
 
     def observe(self, messages: Iterable[Any]) -> None:
         """Record one request. Tool output and replies are not prompt text."""
@@ -208,6 +209,10 @@ class ServedPromptObserver:
             self._note_served(self._binding)
         elif problem not in self._problems:
             self._problems.append(problem)
+
+    def request_failed(self) -> None:
+        """Record that the provider gave no answer to a request."""
+        self.failed_requests += 1
 
     def _note_served(self, payload: Dict[str, Any]) -> None:
         section = payload.get("section_name")

@@ -383,7 +383,9 @@ class VictorAgentAdapter:
                 raise RuntimeError("Prompt binding needs an agent whose requests can be observed")
             return
         self._prompt_observer = ServedPromptObserver(injector, payload)
-        requests.add_request_observer(self._prompt_observer.observe)
+        requests.add_request_observer(
+            self._prompt_observer.observe, on_failure=self._prompt_observer.request_failed
+        )
 
     def _bind_prompt(self, binding: "PromptOptimizationBinding") -> Dict[str, Any]:
         from victor.agent.prompt_candidate_binding import bind_section
@@ -464,6 +466,10 @@ class VictorAgentAdapter:
         :meth:`get_prompt_binding_report` says what became of it.
         """
         return self._prompt_observer.served_identities() if self._prompt_observer else []
+
+    def get_failed_request_count(self) -> int:
+        """How many model requests of this task the provider did not answer."""
+        return self._prompt_observer.failed_requests if self._prompt_observer else 0
 
     def get_prompt_binding_report(self) -> Optional[Dict[str, Any]]:
         """Whether this task's requests carried the bound candidate; None when unbound."""
@@ -851,6 +857,7 @@ class VictorAgentAdapter:
             "conversation_trace": self.get_conversation_trace(),
             "prompt_identities": self.get_served_prompt_identities(),
             "prompt_binding": self.get_prompt_binding_report(),
+            "failed_requests": self.get_failed_request_count(),
         }
 
     def reset(self) -> None:

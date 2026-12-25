@@ -275,15 +275,19 @@ def refuse_parallel_bound_run(config: EvaluationConfig) -> None:
 
 
 def was_throttled(task: Any) -> bool:
-    """True when this task failed because the provider refused, not the prompt.
+    """True when this task may have failed because of the provider, not the prompt.
 
-    A task the agent never got a model response for says nothing about the
-    prompt under test. Left in, it reads as a failure caused by the candidate.
+    A task whose model request was refused or failed says nothing about the prompt
+    under test. The agent ends such a turn normally, so its unfinished work would
+    read as a failure caused by the prompt. A failure that a retry got over counts
+    as well: nothing shows that the rest of the task was unaffected.
     """
     from victor.framework.rl.mutator_rotation import is_rate_limit
 
     if getattr(task, "status", None) == TaskStatus.PASSED:
         return False
+    if (getattr(task, "metadata", None) or {}).get("failed_requests"):
+        return True
     haystack = " ".join(
         str(part)
         for part in (
@@ -1734,6 +1738,9 @@ class EvaluationHarness:
         prompt_binding = payload.get("prompt_binding")
         if prompt_binding:
             task_result.metadata["prompt_binding"] = dict(prompt_binding)
+        failed_requests = int(payload.get("failed_requests", 0) or 0)
+        if failed_requests:
+            task_result.metadata["failed_requests"] = failed_requests
 
         topology_events = payload.get("topology_events")
         if topology_events:

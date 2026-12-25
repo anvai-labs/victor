@@ -2240,6 +2240,7 @@ async def _run_benchmark_async(
                         "conversation_trace": adapter.get_conversation_trace(),
                         "prompt_identities": adapter.get_served_prompt_identities(),
                         "prompt_binding": adapter.get_prompt_binding_report(),
+                        "failed_requests": adapter.get_failed_request_count(),
                     }
                     raise
                 finally:
@@ -2311,6 +2312,7 @@ async def _run_benchmark_async(
                     # become Pareto evidence without an explicit A/B flag.
                     "prompt_identities": adapter.get_served_prompt_identities(),
                     "prompt_binding": adapter.get_prompt_binding_report(),
+                    "failed_requests": adapter.get_failed_request_count(),
                 }
 
         except Exception as e:

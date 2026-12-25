@@ -78,7 +78,7 @@ read it with this addendum.
   the number of candidate arms, in place of the beat-noise floor, which approved
   11–25% of useless candidates, depending on how many tasks disagreed; a suite
   without a baseline arm approves nothing. A task without a verdict (error, broken
-  environment, rate limit, no proof of the prompt) is left out of the pairs, and
+  environment, rate limit, failed model request, no proof of the prompt) is left out of the pairs, and
   the win must hold with every such task counted as a loss of the candidate. A
   later suite that shows the candidate worse by the same test withdraws the
   approval. Approvals of earlier rules are not trusted: the `benchmark_passed`

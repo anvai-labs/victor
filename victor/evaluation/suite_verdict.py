@@ -86,7 +86,7 @@ def classify_suite_verdict(
         if arm.total_tasks and arm.throttled_tasks / arm.total_tasks > max_throttled_share:
             return (
                 SuiteVerdict.RED_THROTTLED,
-                f"{arm.label} was rate-limited on {arm.throttled_tasks}/{arm.total_tasks} tasks",
+                f"{arm.label} was rate-limited or lost its provider on {arm.throttled_tasks}/{arm.total_tasks} tasks",
             )
     for arm in arms:
         if arm.serving_problem:
