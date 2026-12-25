@@ -29,6 +29,7 @@ from victor.agent.action_authorizer import ActionAuthorizer, ActionIntent
 # the first framework import (perf-suite entry order; promotion battery).
 from victor.agent.task_complexity import TaskComplexityService as ComplexityClassifier
 from victor.core.task.protocols import TaskClassification, TaskComplexity
+from victor.storage.embeddings.availability import explain_missing_embeddings
 from victor.agent.unified_classifier import (
     UnifiedTaskClassifier,
     ClassificationResult,
@@ -293,7 +294,8 @@ class TaskAnalyzer:
                 analysis.has_file_context = task_result.has_file_context
                 analysis.analysis_details["task_type_matches"] = task_result.top_matches
             except Exception as e:
-                logger.warning(f"Task type classification failed: {e}")
+                if not explain_missing_embeddings(e):
+                    logger.warning(f"Task type classification failed: {e}")
 
         if include_intent and self.intent_classifier:
             try:
@@ -302,7 +304,8 @@ class TaskAnalyzer:
                 analysis.continuation_needed = intent_result.needs_continuation
                 analysis.analysis_details["intent_confidence"] = intent_result.confidence
             except Exception as e:
-                logger.warning(f"Intent classification failed: {e}")
+                if not explain_missing_embeddings(e):
+                    logger.warning(f"Intent classification failed: {e}")
 
         return analysis
 

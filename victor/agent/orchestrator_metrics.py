@@ -126,10 +126,13 @@ class OrchestratorMetricsMixin:
                 f"{self._presentation.icon('success')} Tool embeddings preloaded successfully in background"
             )
         except Exception as e:
-            logger.warning(
-                f"Failed to preload embeddings in background: {type(e).__name__}. "
-                "Will load on first query (may add ~5s latency)."
-            )
+            from victor.storage.embeddings.availability import explain_missing_embeddings
+
+            if not explain_missing_embeddings(e):
+                logger.warning(
+                    f"Failed to preload embeddings in background: {type(e).__name__}. "
+                    "Will load on first query (may add ~5s latency)."
+                )
 
     async def _run_runtime_preload(self) -> None:
         """Run feature-flagged runtime preload tasks via PreloadManager."""

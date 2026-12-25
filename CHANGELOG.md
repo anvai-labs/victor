@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A chat without the optional embedding packages says so once, in plain words, instead of
+  warning several times on every turn. It no longer promises to load them later, and the
+  internal message about a missing fulfillment strategy moved to the debug log.
+
 ## [0.36.0] - Source candidate, 2026-12-24
 
 ### Security

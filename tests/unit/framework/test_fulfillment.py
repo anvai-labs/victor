@@ -753,3 +753,11 @@ class TestFulfillmentConfigWeights:
 
         assert len(received_configs) == 1
         assert received_configs[0] is config
+
+
+async def test_a_label_without_a_strategy_is_not_a_warning(caplog):
+    with caplog.at_level("DEBUG", logger="victor.framework.fulfillment"):
+        result = await FulfillmentDetector().check_fulfillment("general", {}, {})
+    assert result.status == FulfillmentStatus.UNKNOWN
+    assert result.reason == "No fulfillment strategy for general"
+    assert [r.levelname for r in caplog.records if "No fulfillment" in r.getMessage()] == ["DEBUG"]
