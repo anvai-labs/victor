@@ -16,15 +16,34 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from victor.storage.graph.edge_types import EdgeType
 from victor.storage.graph.protocol import GraphEdge
 
-# A class or module holds its members; it does not depend on them. Following that link upwards
-# would report every importer of the module as a dependent of each function in it.
-_DEPENDENCY_EDGES = tuple(sorted(e.value for e in EdgeType if e is not EdgeType.CONTAINS))
+
+def _dependents(edges: list[GraphEdge], target_node_id: str, max_depth: int) -> list[GraphEdge]:
+    """Keep the links that reach the target without passing through a container.
+
+    A class or module holds its members; it does not depend on them. Following that link would
+    report every importer of a module as a dependent of each function in it. Containment is the
+    one type left out, so a link type this code does not know still counts.
+    """
+    into: dict[str, list[GraphEdge]] = defaultdict(list)
+    for edge in edges:
+        if edge.type != EdgeType.CONTAINS.value:
+            into[edge.dst].append(edge)
+    kept: list[GraphEdge] = []
+    seen = {target_node_id}
+    frontier = [target_node_id]
+    for _ in range(max_depth):
+        links = [edge for node_id in frontier for edge in into[node_id]]
+        kept.extend(links)
+        frontier = list(dict.fromkeys(edge.src for edge in links if edge.src not in seen))
+        seen.update(frontier)
+    return kept
 
 
 @dataclass(frozen=True)
@@ -52,9 +71,10 @@ async def find_impact(
         The symbols found, without the target itself, and the links between them
     """
     if analysis_type == "forward":
-        edges = await graph_store.get_neighbors(
-            target_node_id, _DEPENDENCY_EDGES, direction="in", max_depth=max_depth
+        reached = await graph_store.get_neighbors(
+            target_node_id, direction="in", max_depth=max_depth
         )
+        edges = _dependents(reached, target_node_id, max_depth)
         found = {edge.src for edge in edges}
         return Impact(found - {target_node_id}, edges, "in")
     edges = await graph_store.get_neighbors(target_node_id, direction="out", max_depth=max_depth)

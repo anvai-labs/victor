@@ -79,6 +79,35 @@ async def test_a_container_is_not_a_dependent(tmp_path, monkeypatch, printed):
     assert "Found 1 " in text and "_module" not in text
 
 
+async def test_a_link_type_nobody_listed_still_counts(tmp_path, monkeypatch, printed):
+    """Indexers write types such as COMPOSED_OF that ``EdgeType`` does not have."""
+    store = await _store(tmp_path)
+    await store.upsert_edges([GraphEdge(src="to_cents", dst="round_money", type="COMPOSED_OF")])
+    await _impact(monkeypatch, store, "forward")
+    assert "Found 2 " in printed.export_text()
+
+
+async def test_only_dependents_within_the_depth_are_listed(tmp_path, monkeypatch, printed):
+    """A container must not shorten the way to a symbol that is really further away."""
+    store = await _store(tmp_path)
+    names = ["second", "third", "fourth", "box"]
+    await store.upsert_nodes(
+        [GraphNode(node_id=n, type="function", name=n, file="shop.py", line=1) for n in names]
+    )
+    await store.upsert_edges(
+        [
+            GraphEdge(src="second", dst="caller_0", type="CALLS"),
+            GraphEdge(src="third", dst="second", type="CALLS"),
+            GraphEdge(src="fourth", dst="third", type="CALLS"),
+            GraphEdge(src="box", dst="round_money", type="CONTAINS"),
+            GraphEdge(src="fourth", dst="box", type="IMPORTS"),
+        ]
+    )
+    await _impact(monkeypatch, store, "forward")
+    text = printed.export_text()
+    assert "Found 3 " in text and "third" in text and "fourth" not in text
+
+
 async def test_a_recursive_target_does_not_list_itself(tmp_path, monkeypatch, printed):
     store = await _store(tmp_path)
     await store.upsert_edges([GraphEdge(src="to_cents", dst="round_money", type="CALLS")])
