@@ -376,6 +376,7 @@ class TestGEPAPromptIntegration:
             reason="GEPA gen-2",
             sample_size=10,
             is_baseline=False,
+            metadata={"benchmark_passed": True},
         )
         mock_learner = MagicMock()
         mock_learner.get_recommendation.return_value = mock_rec
@@ -417,6 +418,7 @@ class TestGEPAPromptIntegration:
             reason="GEPA gen-3",
             sample_size=10,
             is_baseline=False,
+            metadata={"benchmark_passed": True},
         )
         mock_learner = MagicMock()
         mock_learner.get_recommendation.return_value = mock_rec
@@ -654,6 +656,7 @@ class TestOptimizationInjectorFewShots:
             sample_size=12,
             is_baseline=False,
             metadata={
+                "benchmark_passed": True,
                 "provider": "anthropic",
                 "prompt_candidate_hash": "cand-123",
                 "section_name": "GROUNDING_RULES",
@@ -768,6 +771,7 @@ class TestOptimizationInjectorFewShots:
                 sample_size=4,
                 is_baseline=False,
                 metadata={
+                    "benchmark_passed": True,
                     "provider": "anthropic",
                     "prompt_candidate_hash": "cand-custom",
                     "section_name": section_name,
