@@ -18,8 +18,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   half for each such request (50, 75, 112, …), and a limit above 100 ended the run with a
   validation error before the model was called. The raise no longer adds up, and a limit above
   100, such as `--max-iterations 150` in an interactive chat, now works.
-- Whether an uncertain change of conversation stage may ask the edge model is decided once,
-  when the session starts. Changing `use_edge_model` during a session applies to the next one.
+- Whether an uncertain change of conversation stage may ask the edge model is decided when a
+  session starts or is resumed. Changing `use_edge_model` during a session no longer affects it.
 
 ## [0.36.0] - Source candidate, 2026-12-24
 
