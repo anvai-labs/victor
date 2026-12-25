@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.36.1] - Source candidate, 2026-12-25
+
+A patch release. **Upgrade if you use `victor chat`:** in 0.35.1 and 0.36.0 a chat stops working
+from its third complex request on.
+
+### Security
+
+- The demos start model-written code without your environment and only in a `bwrap` sandbox, so
+  exported API keys, your files and the network are out of its reach. Where `bwrap` does not
+  work, a live run refuses to run that code and ends as `ERROR`. `--allow-unsandboxed-code`
+  runs it anyway; it can then read your files, also those that hold keys, and use the network.
+  Hidden tests are judged from outside that process, so patching pytest no longer passes them.
+- The demos remove the API key from every error text they print or record. A key copied with its
+  line break made the HTTP client quote the whole header; the line break is now removed too.
+
 ### Added
 
 - Every usage event records where the session came from in `run_source` (`chat`, `demo`,
@@ -21,25 +36,45 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   thinking, prompt hash and session ids. `docs/demos` describes the fields.
 - `evidence.json` of the demos is now an object about one sweep, with its `sweep_id` and whether
   the sweep finished. An interrupted sweep no longer leaves the older result in place.
-
-### Security
-
-- The demos start model-written code without your environment and only in a `bwrap` sandbox, so
-  exported API keys, your files and the network are out of its reach. Where `bwrap` does not
-  work, a live run refuses to run that code and ends as `ERROR`. `--allow-unsandboxed-code`
-  runs it anyway; it can then read your files, also those that hold keys, and use the network.
-  Hidden tests are judged from outside that process, so patching pytest no longer passes them.
-- The demos remove the API key from every error text they print or record. A key copied with its
-  line break made the HTTP client quote the whole header; the line break is now removed too.
+- Prompt candidates are rewarded only by an independent check (an oracle, hidden tests or a
+  benchmark verifier) of a run that was sent their text. The agent's score for its own turn is
+  kept as a diagnostic, and ending a chat no longer rewards a candidate (FEP-0017).
+- With prompt optimization on, a chat uses only candidates that a benchmark suite approved.
+  It used to try unmeasured ones in a share of sessions. `exploration_enabled` and
+  `exploration_epsilon` still load and have no effect.
+- A prompt candidate is approved only when it beats the shipped prompt by an exact paired test
+  at a one-sided 5% level, shared among the candidates of the suite. The previous rule approved
+  more than one useless candidate in ten. A suite without `--include-baseline` approves nothing,
+  and `--min-approval-pass-rate` no longer has an effect.
+- Approvals made before this release are not trusted, because the rule behind them let useless
+  candidates through. Such a candidate is not served until it is measured again.
+- A candidate loses its approval when a later suite with a baseline shows it to be worse than
+  the shipped prompt by the same test.
+- An error, a broken environment, a rate limit or a failed model request is not a verdict on a
+  prompt. Such tasks are left out of a comparison, and a win must hold even if the candidate
+  had lost all of them. A task whose provider failed used to count as failed tests.
+- `--parallel` above 1 is refused for a run bound to a prompt candidate, because its tasks
+  share one agent and their records could mix.
 
 ### Fixed
 
+- A chat no longer fails from its third complex request on. Victor raised its own turn limit by
+  half for each such request (50, 75, 112, …), and a limit above 100 ended the run with a
+  validation error before the model was called. The raise no longer adds up, and a limit above
+  100, such as `--max-iterations 150` in an interactive chat, now works.
 - `victor graph impact --type forward` lists what depends on the target, as documented and as
   the `impact_analysis` tool does. It followed the links the wrong way, so it could report that
   nothing depended on a function in use. **Scripts that relied on the old direction must swap
   `forward` and `backward`.** It also counts every affected symbol instead of stopping at 50,
   and refuses an unknown `--type`. Neither the command nor the tool lists the target itself or
   the module that contains it as a dependent any more.
+- When an approved run pauses for a second approval, resuming it again checks that the
+  sandbox policy is still the one the run started with, as the first resume already did. If
+  the policy changed, nothing runs and Victor asks for a new approval.
+- A chat without the optional embedding packages says so once, in plain words, instead of
+  warning several times on every turn. It no longer promises to load them later, and the
+  internal messages about a missing fulfillment strategy and about short replies moved to
+  the debug log.
 - Prompt optimization no longer learns from demo sessions unless a caller names that source.
   Excluded sessions no longer push real ones out of the learner's window. Demo sessions logged
   before this release are recognised by the demo harness's reference line, and the runs of
@@ -60,17 +95,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   error. A script that prints without end is stopped at 1 MB instead of filling the memory.
 - `python -m examples.demos run --runs -1` is rejected; it used to report that every demo
   passed without running one.
-- A chat without the optional embedding packages says so once, in plain words, instead of
-  warning several times on every turn. It no longer promises to load them later, and the
-  internal messages about a missing fulfillment strategy and about short replies moved to
-  the debug log.
-- When an approved run pauses for a second approval, resuming it again checks that the
-  sandbox policy is still the one the run started with, as the first resume already did. If
-  the policy changed, nothing runs and Victor asks for a new approval.
-- A chat no longer fails from its third complex request on. Victor raised its own turn limit by
-  half for each such request (50, 75, 112, …), and a limit above 100 ended the run with a
-  validation error before the model was called. The raise no longer adds up, and a limit above
-  100, such as `--max-iterations 150` in an interactive chat, now works.
 - Whether an uncertain change of conversation stage may ask the edge model is decided when a
   session starts or is resumed. Changing `use_edge_model` during a session no longer affects it.
 - `victor benchmark run-prompt-suite` compares the prompts it names. A bound candidate is now
@@ -87,27 +111,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   arm now runs the same tasks, and arms that ran different ones are not compared
   (`RED_DIFFERENT_TASKS`). A task that timed out during setup no longer reports the prompt and
   metrics of the task before it. A stored candidate whose text was edited is refused.
-- Prompt candidates are rewarded only by an independent check (an oracle, hidden tests or a
-  benchmark verifier) of a run that was sent their text. The agent's score for its own turn is
-  kept as a diagnostic, and ending a chat no longer rewards a candidate (FEP-0017).
-- With prompt optimization on, a chat uses only candidates that a benchmark suite approved.
-  It used to try unmeasured ones in a share of sessions. `exploration_enabled` and
-  `exploration_epsilon` still load and have no effect.
-- Approvals made before this release are not trusted, because the rule behind them let useless
-  candidates through. Such a candidate is not served until it is measured again.
-- A candidate loses its approval when a later suite with a baseline shows it to be worse than
-  the shipped prompt by the same test.
-- An error, a broken environment, a rate limit or a failed model request is not a verdict on a
-  prompt. Such tasks are left out of a comparison, and a win must hold even if the candidate
-  had lost all of them. A task whose provider failed used to count as failed tests.
-- `--parallel` above 1 is refused for a run bound to a prompt candidate, because its tasks
-  share one agent and their records could mix.
 - The candidate evolved after a benchmark run no longer starts with that run's results. No
   task of the run was sent its text.
-- A prompt candidate is approved only when it beats the shipped prompt by an exact paired test
-  at a one-sided 5% level, shared among the candidates of the suite. The previous rule approved
-  more than one useless candidate in ten. A suite without `--include-baseline` approves nothing,
-  and `--min-approval-pass-rate` no longer has an effect.
+
+### Upgrade notes
+
+- **`victor graph impact` changed direction.** Swap `forward` and `backward` in scripts that relied
+  on the old one.
+- **Prompt optimization serves less.** With it on, a chat uses only candidates approved by a suite
+  run on this release or later, with `--include-baseline`. Until then it uses the shipped prompt.
+- **`--parallel` above 1 is refused** when a benchmark run is bound to a prompt candidate.
+- **The demos need `bwrap`** (the `bubblewrap` package) for live runs of `single-claim-significance`
+  and `single-plan-build-hidden-tests`. Tools that read `evidence.json` must expect an object
+  instead of a list.
+- The domain packages, `victor-contracts` and `victor-codegraph` are unchanged since 0.36.0.
 
 ## [0.36.0] - Source candidate, 2026-12-24
 
