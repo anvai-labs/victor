@@ -23,12 +23,17 @@ subprocess timing path against a trivial interpreter target.
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import yaml
 
-_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "ci" / "dist_metrics.py"
+_ROOT = Path(__file__).resolve().parents[3]
+_SCRIPT = _ROOT / "scripts" / "ci" / "dist_metrics.py"
 
 
 def _load():
@@ -124,9 +129,7 @@ def test_gate_at_exact_boundary_passes(mod):
 def test_measure_env_reports_shape_in_victor_capable_interpreter(mod):
     """measure_env runs its probes against the real (editable) install in this
     repo's venv and returns the full report shape."""
-    probe = __import__("subprocess").run(
-        [sys.executable, "-c", "import victor"], capture_output=True
-    )
+    probe = subprocess.run([sys.executable, "-I", "-c", "import victor"], capture_output=True)
     if probe.returncode != 0:
         pytest.skip("victor-ai not importable in this interpreter")
 
@@ -145,3 +148,60 @@ def test_measure_env_reports_shape_in_victor_capable_interpreter(mod):
     assert report["iterations"] == 1
     assert report["cli_help_ms"] >= 0 and report["cli_version_ms"] >= 0
     assert report["dep_count"] >= 1 and report["install_size_mb"] > 0
+
+
+def test_every_probe_ignores_the_checkout_it_runs_from(mod, monkeypatch, tmp_path):
+    """A victor package in the current directory must not stand in for the installed one."""
+    (tmp_path / "victor").mkdir()
+    (tmp_path / "victor" / "__init__.py").write_text("raise SystemExit('measured the checkout')")
+    monkeypatch.chdir(tmp_path)
+    seen = []
+
+    def run(cmd, **kwargs):
+        # The interpreter options are real; only the probe body is replaced.
+        code = "import importlib.util as u; s = u.find_spec('victor'); print(s and s.origin)"
+        flags = cmd[1 : cmd.index("-c")]
+        origin = subprocess.run(
+            [sys.executable, *flags, "-c", code], capture_output=True, text=True
+        )
+        assert origin.returncode == 0, origin.stderr
+        seen.append(origin.stdout.strip())
+        body = cmd[cmd.index("-c") + 1]
+        out = (
+            '{"deps": ["a"], "install_size_bytes": 1048576, "numpy_present": false}'
+            if body == mod._META_PROBE
+            else "0.1"
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(mod, "subprocess", SimpleNamespace(run=run))
+    assert mod.measure_env(sys.executable, 1)["install_size_mb"] == 1.0
+    assert len(seen) == 4
+    assert not [origin for origin in seen if origin.startswith(str(tmp_path))]
+
+
+# ── the check that both the promotion and the release run ─────────────────────
+
+
+@pytest.mark.parametrize("workflow", ["build.yml", "release.yml"])
+def test_promotion_and_release_share_one_bare_install_check(workflow):
+    jobs = yaml.safe_load((_ROOT / ".github" / "workflows" / workflow).read_text())["jobs"]
+    commands = [step.get("run", "") for step in jobs["bare-install-smoke"]["steps"]]
+    assert [c for c in commands if c.startswith("scripts/ci/bare_install_smoke.sh dist/")]
+    assert not any("dist_metrics.py" in c for c in commands), "limits belong in the script"
+
+
+def test_a_failed_bare_install_fails_the_promotion_build():
+    jobs = yaml.safe_load((_ROOT / ".github" / "workflows" / "build.yml").read_text())["jobs"]
+    summary = jobs["build-summary"]
+    assert "bare-install-smoke" in summary["needs"]
+    assert '"${{ needs.bare-install-smoke.result }}" == "success"' in summary["steps"][0]["run"]
+
+
+def test_bare_install_script_can_run_and_sets_a_size_limit():
+    script = _ROOT / "scripts" / "ci" / "bare_install_smoke.sh"
+    assert os.access(script, os.X_OK)
+    text = script.read_text()
+    assert "set -euo pipefail" in text
+    for gate in ("--max-install-mb", "--max-help-ms", "--max-version-ms", "--expect-no-numpy"):
+        assert gate in text

@@ -15,9 +15,15 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from victor.agent.optimization_injector import STATIC_FALLBACK_SOURCE
 from victor.config.prompt_optimization_settings import frozen_prompts_enabled
 
 logger = logging.getLogger(__name__)
+
+
+def _is_static_fallback(payload: Dict[str, Any]) -> bool:
+    """The injector lists some sections with nothing evolved; such a payload says so."""
+    return payload.get("source") == STATIC_FALLBACK_SOURCE
 
 
 @dataclass(frozen=True)
@@ -228,7 +234,7 @@ class EvolvedContentResolver:
                     model=model,
                     task_type=task_type,
                 )
-                if isinstance(payload, dict):
+                if isinstance(payload, dict) and not _is_static_fallback(payload):
                     text = payload.get("text", "")
                     if text:
                         return ResolvedContent(
@@ -254,7 +260,9 @@ class EvolvedContentResolver:
             for payload in payloads:
                 if payload.get("prompt_section_name") == section_name:
                     text = payload.get("text", "")
-                    if not text:
+                    # Reported as evolved, a static payload logged an evolved section
+                    # at every session start.
+                    if not text or _is_static_fallback(payload):
                         continue
 
                     return ResolvedContent(

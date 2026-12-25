@@ -116,9 +116,17 @@ def _median_ms(values: List[float]) -> float:
 
 
 def measure_env(python: str, iterations: int) -> Dict[str, Any]:
-    """Measure an interpreter where victor-ai is already installed."""
+    """Measure an interpreter where victor-ai is already installed.
+
+    Probes run with ``-I``. Without it the current directory comes first on ``sys.path``, so a
+    run from a checkout measures the source tree instead of the installed package.
+    """
     meta = subprocess.run(
-        [python, "-c", _META_PROBE], capture_output=True, text=True, timeout=180.0, check=False
+        [python, "-I", "-c", _META_PROBE],
+        capture_output=True,
+        text=True,
+        timeout=180.0,
+        check=False,
     )
     if meta.returncode != 0:
         raise SystemExit(
@@ -131,12 +139,12 @@ def measure_env(python: str, iterations: int) -> Dict[str, Any]:
     version_ms: List[float] = []
     for _ in range(iterations):
         t0 = time.perf_counter()
-        subprocess.run([python, "-c", "import victor"], capture_output=True, timeout=180.0)
+        subprocess.run([python, "-I", "-c", "import victor"], capture_output=True, timeout=180.0)
         import_ms.append(time.perf_counter() - t0)
 
         for bucket, arg in ((help_ms, "--help"), (version_ms, "--version")):
             probe = subprocess.run(
-                [python, "-c", _CLI_PROBE, arg], capture_output=True, text=True, timeout=180.0
+                [python, "-I", "-c", _CLI_PROBE, arg], capture_output=True, text=True, timeout=180.0
             )
             if probe.returncode != 0:
                 raise SystemExit(f"CLI probe `{arg}` failed:\n{probe.stderr[-800:]}")

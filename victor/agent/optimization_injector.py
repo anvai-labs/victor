@@ -140,6 +140,11 @@ def categorize_failure(error: str) -> str:
     return "other"
 
 
+#: ``source`` of a payload the injector builds from the registry when nothing is
+#: evolved for a section. Readers take it as the shipped prompt, not as a candidate.
+STATIC_FALLBACK_SOURCE = "static_fallback"
+
+
 class OptimizationInjector:
     """Consolidates all prompt optimization strategy outputs.
 
@@ -322,7 +327,7 @@ class OptimizationInjector:
             "prompt_section_name": section_name,
             "strategy_name": None,
             "strategy_chain": None,
-            "source": "static_fallback",
+            "source": STATIC_FALLBACK_SOURCE,
         }
 
     def get_section_payload(
