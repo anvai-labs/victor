@@ -889,8 +889,8 @@ class FulfillmentDetector:
             )
 
         if not strategy:
-            log = logger.debug if normalized_task_type == TaskType.UNKNOWN else logger.warning
-            log(f"No fulfillment strategy for {task_type}")
+            # Ordinary for labels such as "general"; the result carries the reason.
+            logger.debug(f"No fulfillment strategy for {task_type}")
             return FulfillmentResult(
                 status=FulfillmentStatus.UNKNOWN,
                 score=0.0,
