@@ -9,16 +9,20 @@ import types
 import pytest
 
 from victor.framework.rl.learners.prompt_optimizer import PromptOptimizerLearner
-from victor.framework.rl.learners.trace_collection import TraceCollector, is_demo_prompt
+from victor.framework.rl.learners.trace_collection import (
+    _UNMARKED_DEMO_OPENINGS,
+    TraceCollector,
+    is_demo_prompt,
+)
 
 MARKER = "(Reference run-0a1b2c3d: answer from the files of this run only.)"
 COLLECT = pytest.mark.parametrize("collect", ["collect_v1", "collect_v2"])
 
 
-def _session(sid, *, source=None, prompt="fix the bug", start_source=None):
+def _session(sid, *, source=None, prompt="fix the bug"):
     """A session of three events, as the usage logger writes them."""
     events = [
-        ("session_start", {"provider": "zai", "model": "m"}, start_source or source),
+        ("session_start", {"provider": "zai", "model": "m"}, source),
         ("user_prompt", {"content": prompt}, source),
         ("tool_result", {"tool_name": "read", "success": True}, source),
         ("tool_result", {"tool_name": "read", "success": True}, source),
@@ -118,19 +122,52 @@ def test_only_a_user_prompt_can_carry_the_marker(logs):
     assert _ids("collect_v1") == {"chat"}
 
 
-def test_an_early_default_label_does_not_hide_the_source(logs):
-    """``session_start`` is logged before a benchmark's or workflow's scope opens."""
-    logs(
-        _session("b", source="benchmark", start_source="chat"),
-        _session("w", source="workflow", start_source="chat"),
-        _session("d", source="demo", start_source="benchmark"),
-    )
-    traces = TraceCollector(lambda: {}).collect_v1(sources=["benchmark", "workflow", "demo"])
-    assert {t.session_id: t.run_source for t in traces} == {
-        "b": "benchmark",
-        "w": "workflow",
-        "d": "demo",
-    }
+@pytest.mark.parametrize("part", ["workflow", "benchmark"])
+def test_a_chat_that_ran_something_else_is_still_a_chat(logs, part):
+    logs(_session("c", source="chat") * 10 + _session("c", source=part))
+    (trace,) = TraceCollector(lambda: {}).collect_v1()
+    assert trace.run_source == "chat"
+
+
+@pytest.mark.parametrize("first", ["chat", "benchmark"])
+def test_one_demo_event_marks_the_whole_session(logs, first):
+    events = _session("s", source=first)
+    events[2]["run_source"] = "demo"
+    logs(events)
+    assert _ids("collect_v1") == set()
+    assert _ids("collect_v1", sources=["demo"]) == {"s"}
+
+
+def _at(timestamp, prompt):
+    return [{**event, "timestamp": timestamp} for event in _session("s", prompt=prompt)]
+
+
+@COLLECT
+@pytest.mark.parametrize("opening", _UNMARKED_DEMO_OPENINGS)
+def test_unmarked_demo_runs_are_recognised_only_in_their_window(logs, collect, opening):
+    prompt = opening + " And the rest of the task."
+    logs(_at("2026-12-22T21:00:00.000000+00:00", prompt))
+    assert _ids(collect) == set()
+    assert _ids(collect, sources=["demo"]) == {"s"}
+
+    for outside in ("2026-12-22T19:29:59+00:00", "2026-12-22T23:16:00+00:00", None):
+        logs(_at(outside, prompt))
+        assert _ids(collect) == {"s"}, outside
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Review billing.py in this workspace for defects.",
+        "Write analyze.py as before.",
+        "Read sources.md and claims.txt and summarise them",
+        "Why did the demo say: Write analyze.py as before. Reply DONE.",
+        "Fix the bug in calc.py.",
+    ],
+)
+def test_a_similar_chat_in_the_window_is_kept(logs, prompt):
+    logs(_at("2026-12-22T21:00:00+00:00", prompt))
+    assert _ids("collect_v1") == {"s"}
 
 
 def test_records_without_a_source_stay_readable(logs):
@@ -163,6 +200,12 @@ def store(tmp_path, monkeypatch):
         return sid
 
     return add
+
+
+def test_the_store_has_no_chat_label(store):
+    sid = store("fix the bug")
+    assert _ids("collect_from_conversations", sources=["chat"]) == set()
+    assert _ids("collect_from_conversations", sources=["chat", "unknown"]) == {sid}
 
 
 def test_conversation_store_demos_are_excluded_before_the_limit(store):

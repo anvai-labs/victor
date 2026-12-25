@@ -128,11 +128,14 @@ the evaluation tag resumes afterwards.
 Events also carry a `run_source` field, which says where the work came from
 rather than how it ran. Here the outermost source wins: a delegate or a workflow
 inside a demo is still `demo`. `VICTOR_RUN_SOURCE` seeds it and counts as the
-outermost source, unless it is `chat`, the default.
+outermost source, unless it is `chat`, the default. No entry point sets
+`workflow` yet, so a workflow run is recorded as `chat` unless you set the variable.
 
 The prompt optimizer ignores demo sessions unless a caller names them with
 `evolve(..., evidence_sources=["demo"])`. Events written before this field
-existed have no source and are read as `unknown`.
+existed have no source and are read as `unknown`. The conversation store records
+no source either, so `evidence_sources=["chat"]` returns no evidence from it; use
+`["chat", "unknown"]` to include it.
 
 ### Mode Settings
 

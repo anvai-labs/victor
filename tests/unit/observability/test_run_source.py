@@ -110,7 +110,35 @@ class TestEntryPoints:
             == RunSource.BENCHMARK
         )
 
-    async def test_a_workflow_run_sets_its_source(self, monkeypatch):
+    @pytest.mark.parametrize("command", ["_run_benchmark_async", "_run_real_benchmark_async"])
+    async def test_the_benchmark_command_sets_it_before_building_an_agent(
+        self, monkeypatch, command
+    ):
+        """``session_start`` is logged while the agent is built, and the first label wins."""
+        from victor.ui.commands import benchmark
+
+        class _Stop(Exception):
+            pass
+
+        async def _build(*args, **kwargs):
+            assert current_run_source() == RunSource.BENCHMARK
+            raise _Stop
+
+        monkeypatch.setattr(benchmark, "_ensure_canonical_services", _build)
+        options = {
+            "runner": SimpleNamespace(load_tasks=_build, benchmark_type="x"),
+            "config": None,
+            "resume": False,
+        }
+        if command == "_run_benchmark_async":
+            options |= {"profile": "p", "model": None, "timeout": 1}
+        else:
+            options |= {"profile": "p", "output_dir": None}
+        with pytest.raises(_Stop):
+            await getattr(benchmark, command)(**options)
+        assert current_run_source() == RunSource.CHAT
+
+    async def test_a_workflow_run_does_not_relabel_its_session(self, monkeypatch):
         from victor.workflows.unified_executor import StateGraphExecutor
 
         seen = []
@@ -121,8 +149,7 @@ class TestEntryPoints:
 
         executor = StateGraphExecutor()
         monkeypatch.setattr(executor, "_compile_workflow", _compile)
-        workflow = SimpleNamespace(name="w")
-        await executor.execute(workflow)
+        await executor.execute(SimpleNamespace(name="w"))
         with run_source_scope(RunSource.DEMO):
-            await executor.execute(workflow)
-        assert seen == [RunSource.WORKFLOW, RunSource.DEMO]
+            await executor.execute(SimpleNamespace(name="w"))
+        assert seen == [RunSource.CHAT, RunSource.DEMO]

@@ -51,6 +51,7 @@ from victor.ui.console import get_console
 from victor.config.settings import get_project_paths
 from victor.config.prompt_optimization_settings import frozen_prompts_enabled
 from victor.core.async_utils import run_sync
+from victor.observability.run_source import RunSource, tagged_source
 from victor.ui.commands.utils import setup_logging
 
 benchmark_app = typer.Typer(
@@ -1304,6 +1305,7 @@ async def _ensure_canonical_services(
     )
 
 
+@tagged_source(RunSource.BENCHMARK)
 async def _run_real_benchmark_async(
     *,
     runner,
@@ -1894,6 +1896,7 @@ def _record_benchmark_task_outcome(_tr: Any) -> None:
     )
 
 
+@tagged_source(RunSource.BENCHMARK)
 async def _run_benchmark_async(
     *,
     runner,

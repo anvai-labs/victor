@@ -63,7 +63,6 @@ if TYPE_CHECKING:
     from victor.workflows.definition import WorkflowDefinition
 from victor.framework.graph import MemoryCheckpointer
 from victor.framework.graph_runtime import NodeLifecycleObserver
-from victor.observability.run_source import RunSource, tagged_source
 from victor.workflows.compiler.boundary import (
     NativeWorkflowGraphCompiler,
     ParsedWorkflowDefinition,
@@ -289,7 +288,6 @@ class StateGraphExecutor:
             )
         return compiler.compile(parsed)
 
-    @tagged_source(RunSource.WORKFLOW)
     async def execute(
         self,
         workflow: "WorkflowDefinition",

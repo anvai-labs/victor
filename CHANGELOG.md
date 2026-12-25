@@ -9,7 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Every usage event records where the session came from in `run_source` (`chat`, `demo`,
   `workflow` or `benchmark`), separately from `run_kind`. `VICTOR_RUN_SOURCE` seeds it for a
-  whole process.
+  whole process. Nothing sets `workflow` yet: a workflow run is recorded as `chat`.
 
 ### Changed
 
@@ -26,8 +26,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and refuses an unknown `--type`. Neither the command nor the tool lists the target itself or
   the module that contains it as a dependent any more.
 - Prompt optimization no longer learns from demo sessions unless a caller names that source.
-  Demo sessions logged before this release are recognised by the demo harness's reference line,
-  and excluded sessions no longer push real ones out of the learner's window.
+  Excluded sessions no longer push real ones out of the learner's window. Demo sessions logged
+  before this release are recognised by the demo harness's reference line, and the runs of
+  2026-12-22 that predate that line by the opening of their task. An older demo run whose task
+  was worded differently, or that was made without the line at another time, is still used.
 - A chat without the optional embedding packages says so once, in plain words, instead of
   warning several times on every turn. It no longer promises to load them later, and the
   internal messages about a missing fulfillment strategy and about short replies moved to

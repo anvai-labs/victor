@@ -22,6 +22,11 @@ delegate or a workflow inside a demo is still ``demo``.
 ``chat`` is the default, not a claim. It never hides a more specific source, so
 a demo started from inside a chat scope is still recorded as a demo.
 
+Open a scope only where the whole session's origin is known, before the agent is
+built: ``session_start`` is logged during construction. No entry point sets
+``workflow`` yet, because a workflow can run inside a chat and is then only part
+of that session.
+
 The prompt learner filters on this field. Demo sessions run against a small
 invented world, and learning from them teaches the model that world.
 """
@@ -44,7 +49,7 @@ class RunSource:
 
     CHAT: Final = "chat"
     DEMO: Final = "demo"
-    WORKFLOW: Final = "workflow"
+    WORKFLOW: Final = "workflow"  # defined, but not set by any entry point yet
     BENCHMARK: Final = "benchmark"
 
     ALL: Final = frozenset({CHAT, DEMO, WORKFLOW, BENCHMARK})

@@ -917,6 +917,8 @@ class PromptOptimizerLearner(BaseLearner):
             provider: Provider scope (e.g., "xai", "ollama", "default")
             evidence_sources: Run sources to learn from (see ``RunSource``). None
                 uses every source except demos, which must be named to be used.
+                ``["chat"]`` returns no conversation-store evidence, because the store
+                records no source; add ``"unknown"`` to include it.
 
         Steps:
         1. Collect execution traces from usage.jsonl + evaluation results

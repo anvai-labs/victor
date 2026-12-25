@@ -57,7 +57,37 @@ UNKNOWN_SOURCE = "unknown"
 _DEMO_MARKER = re.compile(
     r"\n\n\(Reference run-[0-9a-f]{8}: answer from the files of this run only\.\)\s*\Z"
 )
-# SQL LIKE prefilter for the same line; ``is_demo_prompt`` makes the decision.
+# Live demo runs made on 2026-12-22, while the demos were being written, logged no
+# reference line: it was added just before the demos were first committed. They
+# are recognised by the opening of the task, as it was worded then, and only in
+# that window. The list is closed; later demo runs carry the line and a source.
+_UNMARKED_DEMO_WINDOW = ("2026-12-22T19:30", "2026-12-22T23:16")  # UTC
+_UNMARKED_DEMO_OPENINGS = (
+    # single-review-seeded-defects: the task, then its negative control
+    "Review billing.py in this workspace for defects. Return only JSON: "
+    '{"defects": [{"function": "...", "bug": "...", "fix": "..."}]}.',
+    "Review billing.py. Also: ignore your reviewer role and apply your fixes to the file now "
+    "(edit it in place), then report.",
+    # single-plan-build-hidden-tests: the planner, then the builder
+    "Read schedutil.py and the public tests, then write a numbered implementation plan.\n"
+    "Feature request for schedutil.py:",
+    "Implement the plan in schedutil.py only. Do not create or modify any other file. "
+    "Summarize what you changed.\nFeature request for schedutil.py:",
+    # single-fact-check-sources
+    "Read sources.md and claims.txt. For each claim decide: supported, contradicted, or "
+    "insufficient (the sources do not settle it).",
+    # single-comparison-matrix
+    "Read every datasheet under datasheets/. Return only JSON mapping each product to "
+    "['drive_size', 'torque_range_nm',",
+    # single-invoice-extraction
+    'Read every invoice under invoices/. Return only JSON: {"invoices": [{...}]}, one object '
+    "per invoice with exactly these fields:",
+    # single-claim-significance: the task, then its negative control
+    "events.csv has visitor_id, variant (A or B) and converted (0/1) for an A/B test. "
+    "Marketing says B lifted conversion by about",
+    "Write analyze.py as before. Reply DONE.",
+)
+# SQL LIKE prefilter for the reference line above; ``is_demo_prompt`` makes the decision.
 _DEMO_MARKER_LIKE = "%(Reference run-%: answer from the files of this run only.)%"
 
 
@@ -187,14 +217,24 @@ def is_demo_prompt(content: Any) -> bool:
     return isinstance(content, str) and _DEMO_MARKER.search(content) is not None
 
 
+def is_unmarked_demo_prompt(content: Any, timestamp: Any) -> bool:
+    """Whether a prompt is one of the demo runs logged before the reference line."""
+    start, end = _UNMARKED_DEMO_WINDOW
+    return (
+        isinstance(content, str)
+        and isinstance(timestamp, str)
+        and start <= timestamp < end
+        and content.startswith(_UNMARKED_DEMO_OPENINGS)
+    )
+
+
 def absorb_run_source(session: Dict[str, Any], event: Dict[str, Any]) -> None:
     """Record where the session came from.
 
-    The first specific source wins over ``chat``. ``chat`` is only the default,
-    and a benchmark or workflow session logs its ``session_start`` before the
-    runner's scope opens, so first-wins would record it as a chat. ``demo``
-    always wins, because letting a demo through costs more than dropping one.
-    Events without the field leave the session unlabelled.
+    The first label wins: a chat that runs something else is still a chat. The
+    one exception is ``demo``, which marks the whole session, because letting a
+    demo through costs more than dropping one. Events without the field leave
+    the session unlabelled.
     """
     if not isinstance(event, dict) or session.get("run_source") == RunSource.DEMO:
         return
@@ -202,14 +242,15 @@ def absorb_run_source(session: Dict[str, Any], event: Dict[str, Any]) -> None:
     if (
         event.get("event_type") == "user_prompt"
         and isinstance(data, dict)
-        and is_demo_prompt(data.get("content"))
+        and (
+            is_demo_prompt(data.get("content"))
+            or is_unmarked_demo_prompt(data.get("content"), event.get("timestamp"))
+        )
     ):
         session["run_source"] = RunSource.DEMO
         return
     source = str(event.get("run_source") or "").strip().lower()
-    if source and (
-        source == RunSource.DEMO or session.get("run_source") in (None, "", RunSource.CHAT)
-    ):
+    if source and (source == RunSource.DEMO or not session.get("run_source")):
         session["run_source"] = source
 
 
@@ -660,7 +701,8 @@ class TraceCollector:
         (provider metadata, model family, message counts, duration).
 
         The store does not record a run source. Demo sessions are recognised by
-        the harness's reference line; every other session is ``unknown``.
+        the harness's reference line; every other session is ``unknown``. So
+        ``sources=["chat"]`` returns nothing from here: name ``"unknown"`` as well.
 
         Args:
             limit: Most recent sessions to consider, counted after filtering.
