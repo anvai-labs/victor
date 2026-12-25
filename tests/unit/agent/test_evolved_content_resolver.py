@@ -2,6 +2,7 @@
 
 import pytest
 
+from victor.agent.optimization_injector import STATIC_FALLBACK_SOURCE
 from victor.agent.evolved_content_resolver import (
     EvolvedContentResolver,
     ResolvedContent,
@@ -216,6 +217,96 @@ class TestEvolvedContentResolver:
         assert result.source == "evolved"
         assert result.text == "EVOLVED CONCISE"
         assert result.metadata["prompt_candidate_hash"] == "cand-123"
+
+    def test_a_static_fallback_payload_is_not_reported_as_evolved(self):
+        """The injector lists ASI even with nothing evolved, as a payload that says so."""
+
+        class _Injector:
+            def get_section_payload(self, section_name, **_kwargs):
+                return None
+
+            def get_evolved_section_payloads(self, **_kwargs):
+                return [
+                    {
+                        "text": "the shipped text",
+                        "provider": "zai",
+                        "prompt_candidate_hash": None,
+                        "section_name": "ASI_TOOL_EFFECTIVENESS_GUIDANCE",
+                        "prompt_section_name": "ASI_TOOL_EFFECTIVENESS_GUIDANCE",
+                        "strategy_name": None,
+                        "strategy_chain": None,
+                        "source": "static_fallback",
+                    }
+                ]
+
+        resolver = EvolvedContentResolver(optimization_injector=_Injector())
+
+        result = resolver.resolve_section(
+            section_name="ASI_TOOL_EFFECTIVENESS_GUIDANCE",
+            provider="zai",
+            fallback_text="Static fallback text",
+        )
+
+        assert result.source == "static"
+        assert result.text == "Static fallback text"
+        assert result.metadata == {}
+
+    def test_a_static_payload_from_the_direct_lookup_is_not_evolved_either(self):
+        """Both lookup paths read the same vocabulary."""
+
+        class _Injector:
+            def get_section_payload(self, section_name, **_kwargs):
+                return {
+                    "text": "the shipped text",
+                    "provider": "zai",
+                    "prompt_candidate_hash": None,
+                    "source": STATIC_FALLBACK_SOURCE,
+                }
+
+            def get_evolved_section_payloads(self, **_kwargs):
+                return []
+
+        resolver = EvolvedContentResolver(optimization_injector=_Injector())
+
+        result = resolver.resolve_section(
+            section_name="ASI_TOOL_EFFECTIVENESS_GUIDANCE",
+            provider="zai",
+            fallback_text="Static fallback text",
+        )
+
+        assert result.source == "static"
+        assert result.text == "Static fallback text"
+
+    def test_with_the_real_injector_and_nothing_evolved_the_section_is_static(self, monkeypatch):
+        """End to end: the shipped ASI text reached the prompt labelled as evolved content."""
+        from victor.agent.optimization_injector import OptimizationInjector
+
+        # Nothing is bound on this machine either, whatever the local settings say.
+        monkeypatch.setattr(
+            OptimizationInjector, "_sample_evolved_payload", lambda self, *a, **k: None
+        )
+        monkeypatch.delenv("VICTOR_FROZEN_PROMPTS", raising=False)
+        resolver = EvolvedContentResolver(optimization_injector=OptimizationInjector())
+
+        result = resolver.resolve_section(
+            section_name="ASI_TOOL_EFFECTIVENESS_GUIDANCE",
+            provider="resolver-label-test",
+            model="m",
+            fallback_text="Static fallback text",
+        )
+
+        # The precondition: the injector really lists the section as a static payload,
+        # so this test exercises the resolver's skip and not an empty list.
+        listed = resolver._injector.get_evolved_section_payloads(
+            provider="resolver-label-test", model="m", task_type="default"
+        )
+        assert [
+            (p["prompt_section_name"], p["source"])
+            for p in listed
+            if p.get("prompt_section_name") == "ASI_TOOL_EFFECTIVENESS_GUIDANCE"
+        ] == [("ASI_TOOL_EFFECTIVENESS_GUIDANCE", "static_fallback")]
+        assert result.source == "static"
+        assert result.text == "Static fallback text"
 
     def test_resolved_content_immutability(self):
         """Test that ResolvedContent is immutable (frozen dataclass)."""
