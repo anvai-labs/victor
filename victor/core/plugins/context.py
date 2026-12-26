@@ -747,6 +747,19 @@ class _LazyCapabilityProxy:
         else:
             setattr(self._resolve(), name, value)
 
+    def __delattr__(self, name):
+        """Delegate attribute deletion to the resolved instance.
+
+        The mirror of ``__setattr__``: an attribute set through the proxy lives on
+        the instance, so removing it must reach the instance too. pytest 9.2's
+        ``monkeypatch`` undoes a patched attribute with ``delattr`` when the name
+        is absent from the target's ``__dict__``, which is always the case here.
+        """
+        if name in ("_factory", "_instance", "_resolved"):
+            object.__delattr__(self, name)
+        else:
+            delattr(self._resolve(), name)
+
     def __call__(self, *args, **kwargs):
         """Support calling the proxy as a constructor/factory."""
         resolved = self._resolve()
