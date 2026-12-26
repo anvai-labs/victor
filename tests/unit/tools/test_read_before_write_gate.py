@@ -22,6 +22,7 @@ over ``edit(create)``) and ``edit()`` directly.
 
 import os
 import tempfile
+import time
 
 import pytest
 
@@ -295,5 +296,191 @@ async def test_edit_replace_still_protected_by_exact_match():
         )
         assert result.get("success") is True
         assert "ALPHA" in open(path).read()
+    finally:
+        os.unlink(path)
+
+
+# ---------------------------------------------------------------------------
+# A file the agent wrote this session is content it has seen
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_write_can_revise_a_file_it_just_created():
+    """Creating a file and then rewriting it must not be refused as unread.
+
+    A small model that is refused repeats the same call until its retry budget
+    runs out; a live demo run failed exactly this way.
+    """
+    path = os.path.join(tempfile.mkdtemp(), "notes.txt")
+    first = await write(path, "first note\n")
+    second = await write(path, "first note\nsecond note\n")
+    assert isinstance(first, str) and "created" in first
+    assert isinstance(second, str) and "Successfully" in second
+    assert open(path).read() == "first note\nsecond note\n"
+
+
+@pytest.mark.asyncio
+async def test_own_write_does_not_cover_a_later_external_change():
+    """Recording a write keeps the guard's other promise: a change made on disk
+    afterwards still requires a fresh read."""
+    path = os.path.join(tempfile.mkdtemp(), "notes.txt")
+    await write(path, "mine\n")
+    time.sleep(0.01)
+    with open(path, "w") as external:
+        external.write("changed elsewhere\n")
+    st = os.stat(path)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    result = await write(path, "clobber\n")
+    assert isinstance(result, dict) and result.get("success") is False
+    assert open(path).read() == "changed elsewhere\n"
+
+
+@pytest.mark.asyncio
+@requires_editor
+async def test_edit_can_revise_a_file_it_just_created():
+    path = os.path.join(tempfile.mkdtemp(), "new.txt")
+    first = await edit(ops=[{"type": "create", "path": path, "content": "v1\n"}])
+    # ``create`` refuses an existing file by design; a rewrite of one is ``modify``,
+    # which is also what ``write()`` delegates to for an existing file.
+    second = await edit(ops=[{"type": "modify", "path": path, "new_content": "v2\n"}])
+    assert first.get("success") is True
+    assert second.get("success") is True
+    assert open(path).read() == "v2\n"
+
+
+@pytest.mark.asyncio
+@requires_editor
+async def test_edit_can_modify_the_same_file_twice_in_a_row():
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
+        f.write("original\n")
+        path = f.name
+    try:
+        await read(path=path)
+        first = await edit(ops=[{"type": "modify", "path": path, "new_content": "once\n"}])
+        second = await edit(ops=[{"type": "modify", "path": path, "new_content": "twice\n"}])
+        assert first.get("success") is True
+        assert second.get("success") is True
+        assert open(path).read() == "twice\n"
+    finally:
+        os.unlink(path)
+
+
+# ---------------------------------------------------------------------------
+# Recording must mean the agent saw what it would overwrite
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_forced_blind_overwrite_does_not_count_as_read():
+    """``force`` bypasses the gate; it does not satisfy it. The agent has still
+    not seen the file it overwrote blind."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
+        f.write("original\n")
+        path = f.name
+    try:
+        blind = await write(path, "blind\n", force=True)
+        assert isinstance(blind, str) and "Successfully" in blind
+        again = await write(path, "again\n")
+        assert isinstance(again, dict) and again.get("success") is False
+        assert open(path).read() == "blind\n"
+    finally:
+        os.unlink(path)
+
+
+@pytest.mark.asyncio
+@requires_editor
+async def test_edit_records_only_the_files_it_committed():
+    """One failed op rolls its whole file back; that file stays unseen."""
+    d = tempfile.mkdtemp()
+    a, b = os.path.join(d, "a.txt"), os.path.join(d, "b.txt")
+    with open(a, "w") as f:
+        f.write("alpha\n")
+    with open(b, "w") as f:
+        f.write("beta\n")
+    await read(path=a)
+    result = await edit(
+        ops=[
+            {"type": "modify", "path": a, "new_content": "ALPHA\n"},
+            {"type": "replace", "path": b, "old_str": "not present", "new_str": "x"},
+        ]
+    )
+    assert result.get("failed"), result
+    assert open(a).read() == "ALPHA\n"
+    assert open(b).read() == "beta\n"
+    unseen = await write(b, "clobber\n")
+    assert isinstance(unseen, dict) and unseen.get("success") is False
+    seen = await write(a, "again\n")
+    assert isinstance(seen, str) and "Successfully" in seen
+
+
+@pytest.mark.asyncio
+@requires_editor
+async def test_preview_records_nothing():
+    """A preview queues and shows an edit without writing it."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
+        f.write("original\n")
+        path = f.name
+    try:
+        result = await edit(
+            ops=[{"type": "modify", "path": path, "new_content": "x\n", "force": True}],
+            preview=True,
+            commit=False,
+        )
+        assert result.get("operations_applied") == 0
+        assert open(path).read() == "original\n"
+        again = await write(path, "clobber\n")
+        assert isinstance(again, dict) and again.get("success") is False
+    finally:
+        os.unlink(path)
+
+
+@pytest.mark.asyncio
+@requires_editor
+async def test_edit_forced_blind_overwrite_does_not_count_as_read():
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
+        f.write("original\n")
+        path = f.name
+    try:
+        blind = await edit(
+            ops=[{"type": "modify", "path": path, "new_content": "blind\n", "force": True}]
+        )
+        assert blind.get("success") is True
+        again = await write(path, "again\n")
+        assert isinstance(again, dict) and again.get("success") is False
+    finally:
+        os.unlink(path)
+
+
+@pytest.mark.asyncio
+@requires_editor
+async def test_refused_edit_records_nothing():
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
+        f.write("original\n")
+        path = f.name
+    try:
+        refused = await edit(ops=[{"type": "modify", "path": path, "new_content": "x\n"}])
+        assert refused.get("success") is False
+        again = await write(path, "clobber\n")
+        assert isinstance(again, dict) and again.get("success") is False
+        assert open(path).read() == "original\n"
+    finally:
+        os.unlink(path)
+
+
+@pytest.mark.asyncio
+async def test_append_passes_through_the_same_gate():
+    """Appending shows the model none of the existing content, so it is gated
+    like any other overwrite and a forced append stays unseen."""
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
+        f.write("original\n")
+        path = f.name
+    try:
+        refused = await write(path, "more\n", mode="append")
+        assert isinstance(refused, dict) and refused.get("success") is False
+        blind = await write(path, "more\n", mode="append", force=True)
+        assert isinstance(blind, str) and "Successfully" in blind
+        again = await write(path, "clobber\n")
+        assert isinstance(again, dict) and again.get("success") is False
     finally:
         os.unlink(path)
