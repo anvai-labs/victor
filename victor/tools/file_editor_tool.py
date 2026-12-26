@@ -417,7 +417,11 @@ def _is_file_editor_available() -> bool:
 
 
 from victor.tools.decorators import tool
-from victor.tools.filesystem import enforce_read_before_write, enforce_sandbox_path
+from victor.tools.filesystem import (
+    enforce_read_before_write,
+    enforce_sandbox_path,
+    record_read,
+)
 
 
 @tool(
@@ -822,6 +826,7 @@ async def edit(
                     continue
                 # read-before-overwrite guard: overwriting an existing file
                 # (mode != "new") requires it was read this session.
+                _op["__existed_before__"] = bool(_fp.exists())
                 if _op_mode != "new" and _fp.exists():
                     try:
                         enforce_read_before_write(_fp, force=bool(_op.get("force", False)))
@@ -1165,6 +1170,16 @@ async def edit(
         _capture_stdout(_do_commit)
         success = success_ref[0]
         if success:
+            # The agent wrote these files, so it has seen their content: a later
+            # edit of the same file must not be refused as unread or changed. A
+            # forced overwrite of an existing file is the exception: the gate was
+            # bypassed, not satisfied, and the agent wrote blind. Each record
+            # captures the mtime the commit left, so a change made on disk
+            # afterwards still requires a fresh read.
+            for _op in ops:
+                if _op.get("force") and _op.get("__existed_before__", True):
+                    continue
+                record_read(_op_file_key(_op))
             # Commit the change group for undo/redo. The files are ALREADY written
             # to disk at this point (editor.commit above), so this is /undo-history
             # bookkeeping only — it must NEVER fail an applied edit. A project.db

@@ -2406,6 +2406,13 @@ async def _write_impl(
         async with aiofiles.open(file_path, "w", encoding="utf-8") as f:
             await f.write(final_content)
         tracker.commit_change_group()
+        # The agent wrote this content, so it has seen it: a later rewrite of the
+        # same file is not an overwrite of unread content. A forced overwrite of an
+        # existing file is the exception: the gate was bypassed, not satisfied, and
+        # the agent wrote blind. Recording the new mtime keeps the guard's other
+        # promise (a change on disk still needs a read).
+        if not force or not existed_before:
+            record_read(str(file_path))
 
         if is_file_cache_enabled():
             get_file_content_cache().invalidate(str(file_path))
