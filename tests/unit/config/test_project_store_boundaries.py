@@ -67,11 +67,38 @@ def test_a_fresh_index_root_without_ancestors_initializes_in_place(tmp_path):
     assert not (root / ".victor").exists()
 
 
+def test_an_empty_git_directory_does_not_hide_the_enclosing_store(tmp_path):
+    """A stale ``.git`` inside a repository is not a boundary: the store at the real
+    repository root still owns the directories below it."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "HEAD").touch()
+    (repo / ".victor").mkdir()
+    (repo / ".victor" / "project.db").touch()
+    stale = repo / "vendor" / "checkout"
+    (stale / ".git").mkdir(parents=True)
+    (stale / "src").mkdir()
+
+    assert _find_existing_project_dir((stale / "src").resolve()) == (repo / ".victor").resolve()
+    assert resolve_project_db_root((stale / "src").resolve()) == repo.resolve()
+
+
+def test_a_home_with_an_empty_git_directory_is_still_a_boundary(home):
+    """The home boundary must not depend on a ``.git`` directory being a repository."""
+    (home / ".git").mkdir()
+    tree = home / ".local" / "share" / "sources" / "tree"
+    tree.mkdir(parents=True)
+
+    assert _find_existing_project_dir(tree.resolve()) is None
+    assert find_project_root(tree) != home
+
+
 def test_a_home_that_is_a_git_repository_is_a_normal_project(tmp_path, monkeypatch):
     """Containers and dotfiles repos run with HOME at a repository root; its
     store and .git boundary must keep working for subdirectories."""
     repo = tmp_path / "repo-home"
     (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "HEAD").touch()
     (repo / ".victor").mkdir()
     (repo / ".victor" / "project.db").touch()
     (repo / "src").mkdir()
