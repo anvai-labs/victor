@@ -19,6 +19,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   A third test passed only when another test had warmed a cache first; it no longer depends on
   that.
 
+### Documentation
+
+- FEP-0047 records what of it is built. The shipped default checkpointer differs from the
+  proposal in storage, compression and checkpoint boundaries; there is no fallback on a
+  failed write; and YAML-compiled workflows are not durable by default.
+
 ## [0.36.1] - Source candidate, 2026-12-25
 
 A patch release. **Upgrade if you use `victor chat`:** in 0.35.1 and 0.36.0 a chat stops working
