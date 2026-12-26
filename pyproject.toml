@@ -982,6 +982,7 @@ module = [
     "victor.agent.runtime.coordination_runtime",
     "victor.agent.runtime.provider_runtime",
     "victor.core.events.protocols",
+    "victor.core.git_root",
     "victor.core.migrations",
     "victor.core.schema",
     "victor.core.registry.protocols",

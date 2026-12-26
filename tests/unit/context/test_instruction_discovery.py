@@ -36,6 +36,28 @@ def test_the_nearest_git_root_wins(tmp_path: Path):
     assert _find_git_root(sibling) == outer.resolve()
 
 
+def test_an_empty_git_directory_is_not_a_root(tmp_path: Path):
+    """Git opens no repository in a ``.git`` directory without a ``HEAD``."""
+    outer = tmp_path / "outer"
+    (outer / ".git").mkdir(parents=True)
+    (outer / ".git" / "HEAD").touch()
+    inner = outer / "inner"
+    inner.mkdir()
+    (inner / ".git").mkdir()
+    (inner / "pkg").mkdir()
+
+    assert _find_git_root(inner / "pkg") == outer.resolve()
+
+
+def test_a_git_file_is_a_root(tmp_path: Path):
+    """A worktree or a submodule keeps a ``.git`` file that points at its git directory."""
+    work = tmp_path / "work"
+    (work / "pkg").mkdir(parents=True)
+    (work / ".git").write_text("gitdir: ../main/.git/worktrees/work\n")
+
+    assert _find_git_root(work / "pkg") == work.resolve()
+
+
 def test_a_file_between_the_workspace_and_the_git_root_is_project_scope(tmp_path: Path):
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "HEAD").touch()

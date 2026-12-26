@@ -7,6 +7,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- An empty `.git` directory no longer counts as a repository boundary; git opens no repository
+  in one. It used to make the directory that held it a project root, hide the database of the
+  repository around it, switch off the home-directory boundary, and label instruction files
+  there as project files. A `.git` file, and a `.git` directory holding a `HEAD`, count as
+  before. A directory that holds a Victor store of its own, or a repository of its own
+  (`git init`), stays a project of its own.
 - A test that starts a live renderer and never ends it no longer silences the console output of every
   later test on the same parallel worker. The test conftest now restores the live-console registration
   after each test; two tool-service tests failed only in a whole-suite parallel run because of it.

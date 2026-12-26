@@ -87,6 +87,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from victor.core.git_root import is_git_repository_root
+
 logger = logging.getLogger(__name__)
 
 
@@ -540,15 +542,13 @@ def _find_existing_project_dir(start: Path) -> Optional[Path]:
     subdirectory (e.g. ``src/network``) must therefore reuse the repository's
     project database rather than fabricate a fresh empty one under the subdir.
 
-    Only an *existing* ``project.db`` is matched, so a brand-new project still
-    initializes in place. The search is bounded at the git repository root: it
-    never ascends past a directory that contains ``.git`` without first finding
-    a project database there. It is also bounded at the system temp root: the
-    temp dir is world-writable, so a stray ``/tmp/.victor`` — planted by
-    another user, or left behind by a past process — must never own every
-    resolution under it (pytest tmp dirs have no ``.git`` bound and would all
-    silently share that one polluted database).
-
+    Only an *existing* ``project.db`` is matched, so a brand-new project still initializes in place.
+    The search is bounded at the git repository root: it never ascends past a directory that is one
+    (its ``.git`` is a file or holds a ``HEAD``) without first finding a project database there. It
+    is also bounded at the system temp root: the temp dir is world-writable, so a stray
+    ``/tmp/.victor`` — planted by another user, or left behind by a past process — must never own
+    every resolution under it (pytest tmp dirs have no ``.git`` bound and would all silently share
+    that one polluted database).
     Args:
         start: Directory to begin the upward search from (already resolved).
 
@@ -575,7 +575,7 @@ def _find_existing_project_dir(start: Path) -> Optional[Path]:
             home is not None
             and ancestor == home
             and ancestor != start
-            and not (home / ".git").exists()
+            and not is_git_repository_root(home)
         ):
             break
         victor_dir = ancestor / ".victor"
@@ -583,7 +583,7 @@ def _find_existing_project_dir(start: Path) -> Optional[Path]:
             return victor_dir
         # Stop at the repository boundary: a subdir of a not-yet-indexed repo
         # should initialize at the repo root via the caller, not somewhere above.
-        if (ancestor / ".git").exists():
+        if is_git_repository_root(ancestor):
             break
     return None
 

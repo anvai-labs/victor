@@ -120,11 +120,19 @@ class TestClassifyScope:
     def test_scopes(self, tmp_path):
         repo = tmp_path / "repo"
         (repo / ".git").mkdir(parents=True)
+        (repo / ".git" / "HEAD").touch()
         work = repo / "pkg"
         work.mkdir()
         assert _classify_scope(work, work) == "workspace"
         assert _classify_scope(repo, work) == "project"
         assert _classify_scope(tmp_path, work) == "user"
+
+    def test_an_empty_git_directory_is_not_a_project_root(self, tmp_path):
+        """Git opens no repository in a ``.git`` directory without a ``HEAD``."""
+        stale = tmp_path / "vendor"
+        (stale / ".git").mkdir(parents=True)
+
+        assert _classify_scope(stale, tmp_path / "work") == "user"
 
 
 class TestRunGit:

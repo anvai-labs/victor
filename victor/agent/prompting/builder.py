@@ -1206,9 +1206,13 @@ def _classify_scope(file_dir: Path, workspace_dir: Path) -> PromptScope:
     Returns:
         One of "workspace", "project", or "user".
     """
+    # Imported here, not at module level, so that importing this module does not pull
+    # in ``victor.core``.
+    from victor.core.git_root import is_git_repository_root
+
     if file_dir == workspace_dir:
         return "workspace"
-    if (file_dir / ".git").exists():
+    if is_git_repository_root(file_dir):
         return "project"
     return "user"
 
@@ -1273,7 +1277,11 @@ class ProjectContextDiscovery:
         if current_date is None:
             current_date = _date.today().isoformat()
 
-        is_git = (cwd / ".git").exists()
+        # Imported here, not at module level, so that importing this module does not pull
+        # in ``victor.core``.
+        from victor.core.git_root import is_git_repository_root
+
+        is_git = is_git_repository_root(cwd)
 
         if is_git:
             branch, status, diff_summary = await asyncio.gather(
@@ -1308,7 +1316,7 @@ class ProjectContextDiscovery:
         Each discovered file is labelled with a scope:
 
         - ``workspace`` -- lives in *cwd* itself
-        - ``project`` -- lives in a parent containing ``.git``
+        - ``project`` -- lives at or below the nearest git repository root
         - ``user`` -- everything else (e.g. home directory)
 
         Files with identical content are deduplicated; only the

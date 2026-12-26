@@ -41,6 +41,7 @@ def _fresh_dir(tmp_path: Path, name: str) -> Path:
 
 def _make_indexed_repo(root: Path) -> None:
     (root / ".git").mkdir(exist_ok=True)
+    (root / ".git" / "HEAD").touch()
     (root / ".victor").mkdir(exist_ok=True)
     (root / ".victor" / "project.db").write_text("")
 
@@ -84,6 +85,7 @@ def test_fresh_repo_initializes_in_place(tmp_path: Path) -> None:
     """A not-yet-indexed repo still initializes its DB at the requested path."""
     root = _fresh_dir(tmp_path, "repo")
     (root / ".git").mkdir()  # repo boundary, but no project.db yet
+    (root / ".git" / "HEAD").touch()
     sub = root / "a" / "b"
     sub.mkdir(parents=True)
 
@@ -103,6 +105,7 @@ def test_walk_up_stops_at_git_boundary(tmp_path: Path) -> None:
     repo = outer / "repo"
     repo.mkdir()
     (repo / ".git").mkdir()  # inner repo boundary, no project.db
+    (repo / ".git" / "HEAD").touch()
     sub = repo / "src"
     sub.mkdir()
 
