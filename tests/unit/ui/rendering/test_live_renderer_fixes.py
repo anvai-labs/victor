@@ -95,7 +95,8 @@ class TestLiveDisplayRendererContentDisplay:
         # Content should be returned even if Live wasn't updated
         assert result == "Buffered content in thinking mode"
 
-    def test_thinking_end_updates_live_display(self):
+    @patch("victor.ui.rendering.live_renderer.Live")
+    def test_thinking_end_updates_live_display(self, _mock_live_class):
         """on_thinking_end() should resume Live display with buffered content.
 
         This verifies the fix that resume() recreates Live display with
@@ -222,7 +223,8 @@ class TestLiveDisplayRendererFailSafe:
         # Content should be in result
         assert "Content without Live" in result
 
-    def test_fail_safe_preserves_content_on_error(self):
+    @patch("victor.ui.rendering.live_renderer.Live")
+    def test_fail_safe_preserves_content_on_error(self, _mock_live_class):
         """Content should be preserved even if Live update fails."""
         console = Console(theme=victor_theme)
         renderer = LiveDisplayRenderer(console)

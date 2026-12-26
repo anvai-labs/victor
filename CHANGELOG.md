@@ -7,6 +7,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A test that starts a live renderer and never ends it no longer silences the console output of every
+  later test on the same parallel worker. The test conftest now restores the live-console registration
+  after each test; two tool-service tests failed only in a whole-suite parallel run because of it.
 - `tests/unit/framework` runs to the end under `pytest-xdist`, where two defects had stopped it,
   and no CI job runs these tests in parallel: a test whose generated ID changed from one process
   to the next, which makes workers collect different tests and `pytest-xdist` refuse the whole
