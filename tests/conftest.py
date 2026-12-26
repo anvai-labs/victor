@@ -62,6 +62,25 @@ def reset_safety_checker_singleton():
 
 
 @pytest.fixture(autouse=True)
+def restore_live_console_registry():
+    """Give back the live-console registration each test started with.
+
+    ``LiveDisplayRenderer.start()`` registers its console process-wide and
+    ``cleanup()`` clears it. A test that starts a renderer and never ends it
+    leaves the registry set for the rest of the worker, and every later test
+    that expects console output then sees none: tool errors are not printed
+    while a live display is active. That is how two tool-service tests failed
+    only in a whole-suite parallel run. Restore it around every test, unit and
+    integration alike.
+    """
+    from victor.runtime.live_console import get_live_console, register_live_console
+
+    previous = get_live_console()
+    yield
+    register_live_console(previous)
+
+
+@pytest.fixture(autouse=True)
 def reset_tool_message_cleanup_stats():
     """Keep openai_compat tool-history-repair stats from leaking between tests.
 
