@@ -4,7 +4,7 @@ title: "Durable-by-Default Graph Checkpointing"
 type: Standards Track
 status: Draft
 created: 2026-11-16
-modified: 2026-11-18
+modified: 2026-12-25
 authors:
   - name: Vijaykumar Singh
     email: vijay@anvaiops.com
@@ -36,6 +36,44 @@ installations without the `aiosqlite` extra degrade loudly to the in-memory chec
 rather than silently losing durability. Who is affected: every user of the agentic-loop graph
 executor and YAML-compiled workflows; backward compatibility is preserved because the
 framework API surface does not change and the opt-out restores today's behavior exactly.
+
+## Implementation status (updated 2026-12-25)
+
+This section tracks what has landed against the proposal below; read the rest with it.
+
+- **Merged.** The adapter over the SQLite checkpoint backend (#1879), and a durable
+  default for the agentic-loop graph executor, with the opt-out (#1881).
+- **The default is not the adapter.** It is `ProjectDatabaseGraphCheckpointer`, which
+  writes to the project's `project.db` through `sqlite3`, or to
+  `workflow_checkpoint_db_path` when that is set. So, against the text below:
+  - there is no `aiosqlite` dependency, and the missing-extra fallback and its warning
+    are moot;
+  - checkpoints go to their own `workflow_checkpoint` table, keyed by the bare
+    `thread_id`: no `wf::` keys, no `parent_id` forks, and nothing for the checkpoint
+    tree to read;
+  - state is stored as plain JSON, so the compression knobs do not apply;
+  - each `run()` and `stream()` writes under a fresh thread id, not the session id, and
+    the id is not returned; `run()` takes none to resume with;
+  - with the opt-out, the executor does no checkpointing at all; the text below calls
+    that the in-memory default;
+  - the per-thread retention runs after every save, and the retention-days sweep once
+    per checkpointer, of which the executor builds a new one each time it is constructed.
+    Since every run is a new thread, only the days sweep bounds the table across runs.
+- **Fewer boundaries, and no fallback.** The executor compiles with
+  `checkpoint_after_nodes={"act"}` (FEP-0050) and configures no interrupt boundaries, so a
+  run is checkpointed after `act` and when it reaches the end, not at every node boundary,
+  and it never pauses. The executor has no way to resume a run: its durable rows can be
+  read only through the compiled graph, with an id the caller captured elsewhere. A failed
+  checkpoint write ends the run with an error; nothing falls back to the in-memory
+  checkpointer.
+- **Not built.** Reporting durability in `/system`: there is no `/system` route, and
+  `/status` reports none of the checkpoint settings. And the workflow construction
+  path: workflow compilation uses the in-memory checkpointer unless the caller passes
+  one, so a YAML-compiled workflow is not durable by default. A graph compiled directly
+  with `StateGraph.compile()` has no checkpointer unless the caller passes one.
+
+Despite the Implementation Plan, the status did not move with that merge. This FEP stays
+Draft until it is reviewed; merged code is not acceptance.
 
 ## Motivation
 
@@ -213,7 +251,8 @@ conversation checkpoints are untouched. Python 3.12+ / aiosqlite-optional status
 
 Per FEP-0001: this Draft enters 14-day review on merge; acceptance requires two maintainer
 approvals and no blocking objections. Implementation evidence (RED/GREEN, smoke) is tracked in
-the FOU ledger, not here.
+the FOU ledger, not here. How the merged code deviates from this proposal is recorded under
+Implementation status, above.
 
 ## Acceptance Criteria
 
