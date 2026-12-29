@@ -1231,10 +1231,10 @@
     "@types/node": "^24.19.5",
     "@types/vscode": "^1.85.0",
     "@types/ws": "^8.18.2",
-    "@typescript-eslint/eslint-plugin": "^8.75.0",
+    "@typescript-eslint/eslint-plugin": "^8.76.0",
     "@typescript-eslint/parser": "^8.0.0",
     "@vitest/coverage-v8": "5.1.2",
-    "@vscode/test-electron": "^3.1.0",
+    "@vscode/test-electron": "^4.0.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
@@ -1246,7 +1246,7 @@
   "dependencies": {
     "axios": "^1.22.0",
     "form-data": "^4.0.7",
-    "ws": "^8.23.2"
+    "ws": "^8.23.4"
   },
   "overrides": {
     "@azure/identity": "4.14.1",
