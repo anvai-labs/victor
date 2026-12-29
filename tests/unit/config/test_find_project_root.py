@@ -34,6 +34,7 @@ class TestFindProjectRootGitRepo:
         root = tmp_path / "repo"
         root.mkdir()
         (root / ".git").mkdir()
+        (root / ".git" / "HEAD").touch()
         sub = root / "src" / "deep"
         sub.mkdir(parents=True)
 
@@ -43,8 +44,20 @@ class TestFindProjectRootGitRepo:
         root = tmp_path / "repo"
         root.mkdir()
         (root / ".git").mkdir()
+        (root / ".git" / "HEAD").touch()
 
         assert find_project_root(root) == root
+
+    def test_an_empty_git_directory_is_not_a_boundary(self, tmp_path: Path) -> None:
+        """Git opens no repository in a ``.git`` directory without a ``HEAD``."""
+        root = tmp_path / "repo"
+        (root / ".git").mkdir(parents=True)
+        (root / ".git" / "HEAD").touch()
+        nested = root / "vendor" / "checkout"
+        nested.mkdir(parents=True)
+        (nested / ".git").mkdir()
+
+        assert find_project_root(nested / "src") == root
 
 
 class TestFindProjectRootSubmodule:
@@ -54,6 +67,7 @@ class TestFindProjectRootSubmodule:
         root = tmp_path / "parent"
         root.mkdir()
         (root / ".git").mkdir()
+        (root / ".git" / "HEAD").touch()
 
         submodule = root / "sub"
         submodule.mkdir()
@@ -68,6 +82,7 @@ class TestFindProjectRootSubmodule:
         root = tmp_path / "parent"
         root.mkdir()
         (root / ".git").mkdir()
+        (root / ".git" / "HEAD").touch()
         (root / ".victor").mkdir()
         (root / ".victor" / "project.db").write_text("")
 
@@ -88,10 +103,12 @@ class TestFindProjectRootNestedRepos:
         outer = tmp_path / "outer"
         outer.mkdir()
         (outer / ".git").mkdir()
+        (outer / ".git" / "HEAD").touch()
 
         inner = outer / "vendor" / "lib"
         inner.mkdir(parents=True)
         (inner / ".git").mkdir()
+        (inner / ".git" / "HEAD").touch()
         deep = inner / "src"
         deep.mkdir()
 
@@ -101,12 +118,14 @@ class TestFindProjectRootNestedRepos:
         outer = tmp_path / "outer"
         outer.mkdir()
         (outer / ".git").mkdir()
+        (outer / ".git" / "HEAD").touch()
         (outer / ".victor").mkdir()
         (outer / ".victor" / "project.db").write_text("")
 
         inner = outer / "nested"
         inner.mkdir()
         (inner / ".git").mkdir()
+        (inner / ".git" / "HEAD").touch()
         deep = inner / "src"
         deep.mkdir()
 
@@ -149,6 +168,7 @@ class TestFindProjectRootExistingVictor:
         root = tmp_path / "repo"
         root.mkdir()
         (root / ".git").mkdir()
+        (root / ".git" / "HEAD").touch()
         (root / ".victor").mkdir()
         (root / ".victor" / "project.db").write_text("")
         sub = root / "src"
@@ -161,6 +181,7 @@ class TestFindProjectRootExistingVictor:
         root = tmp_path / "repo"
         root.mkdir()
         (root / ".git").mkdir()
+        (root / ".git" / "HEAD").touch()
         (root / ".victor").mkdir()
         (root / ".victor" / "project.db").write_text("")
 

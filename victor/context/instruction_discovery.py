@@ -108,10 +108,14 @@ def build_instruction_signature(
 
 def _find_git_root(start: Path) -> Path | None:
     """Return the nearest git root containing *start*, if any."""
+    # Imported here, not at module level: this module is otherwise standard-library
+    # only, and importing ``victor.core`` costs about 150 ms on a cold start.
+    from victor.core.git_root import is_git_repository_root
+
     current = start
     root = Path(current.anchor)
     while True:
-        if (current / ".git").exists():
+        if is_git_repository_root(current):
             return current
         if current == root:
             return None

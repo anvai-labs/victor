@@ -44,6 +44,7 @@ from victor.config.conversation_settings import (
     DEFAULT_MAX_SESSION_PREFILL_TOKENS,
 )
 from victor.core.constants import DEFAULT_VERTICAL
+from victor.core.git_root import is_git_repository_root
 from victor.config.secrets import reveal_secret, unwrap_secrets
 
 # =============================================================================
@@ -106,8 +107,8 @@ def find_project_root(start: Optional[Path] = None) -> Path:
     Resolution order:
     1. If an existing ``.victor/project.db`` is found in an ancestor, use its
        parent (the project that already owns state).
-    2. If a ``.git`` boundary is hit (directory = regular repo or submodule;
-       file = submodule/worktree), use that directory as the project root.
+    2. If a ``.git`` boundary is hit (a directory holding a ``HEAD``, or a file
+       for a submodule or a worktree), use that directory as the project root.
     3. If a project marker is found (pyproject.toml, package.json, setup.py,
        Cargo.toml, go.mod, CLAUDE.md, QWEN.md), use its directory.
     4. Fall back to *start* (cwd).
@@ -116,7 +117,7 @@ def find_project_root(start: Optional[Path] = None) -> Path:
     ``/tmp/.victor`` planted by another process.
 
     Handles:
-    - Regular git repos (``.git/`` directory)
+    - Regular git repos (``.git/`` directory with a ``HEAD``)
     - Submodules (``.git`` file pointing to parent's modules dir)
     - Git worktrees (``.git`` file pointing to main worktree)
     - Nested repos (each ``.git`` is a separate project boundary)
@@ -155,17 +156,16 @@ def find_project_root(start: Optional[Path] = None) -> Path:
         # ``~/.victor`` is Victor's GLOBAL state directory, never an ancestor
         # project (same boundary as the project database lookup) — unless the
         # home directory is itself a git repository, which is a real project.
-        if ancestor == home_root and ancestor != resolved and not (ancestor / ".git").exists():
+        if ancestor == home_root and ancestor != resolved and not is_git_repository_root(ancestor):
             break
 
         # Existing Victor state — strongest signal
         if (ancestor / ".victor" / "project.db").exists():
             return ancestor
 
-        # Git boundary — .git can be a directory (regular repo) or a file
-        # (submodule / worktree).  Both are project boundaries.
-        git_path = ancestor / ".git"
-        if git_path.exists():
+        # Git boundary: a ``.git`` file (submodule or worktree) or a ``.git``
+        # directory holding a ``HEAD``. An empty ``.git`` directory is not one.
+        if is_git_repository_root(ancestor):
             return ancestor
 
         # Track the first project marker as a fallback
